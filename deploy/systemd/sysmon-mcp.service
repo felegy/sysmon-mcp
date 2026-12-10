@@ -1,0 +1,68 @@
+[Unit]
+Description=sysmon-mcp read-only system health MCP server
+After=network.target
+
+[Service]
+# The server sends READY=1 once the listener is bound, and STOPPING=1 when it shuts down.
+Type=notify
+ExecStart=/opt/sysmon/sysmon-mcp --http
+
+# ---- TCP variant (active): a dynamic user, loopback only ----
+Environment=SYSMON_LISTEN=tcp://127.0.0.1:8765
+DynamicUser=yes
+# earlyoom lines come from the journal. NOT the docker group: it is root-equivalent.
+SupplementaryGroups=systemd-journal
+
+# ---- Unix socket variant: replace the TCP block above with this one ----
+# A static user (see deploy/sysusers.d/sysmon.conf) whose group is the agent's group, so the agent can
+# connect but cannot stop or modify the service. The 0750 runtime directory is owned by the service and
+# closes the window between bind() and chmod() of the socket (the server also sets the mode before listen()).
+#User=sysmon
+#Group=<agent group>
+#SupplementaryGroups=systemd-journal
+#RuntimeDirectory=sysmon
+#RuntimeDirectoryMode=0750
+#Environment=SYSMON_LISTEN=unix:///run/sysmon/sysmon.sock
+#Environment=SYSMON_SOCKET_MODE=660
+
+# Optional bearer token for the HTTP transports (do not put the value in the unit; use a drop-in or a credential):
+#Environment=SYSMON_TOKEN=...
+
+Restart=on-failure
+RestartSec=2s
+
+# ---- Resource limits: the monitor must survive the pressure it reports ----
+OOMScoreAdjust=-500
+MemoryMax=64M
+
+# ---- Hardening (spec section 8) ----
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Deliberately NO ProcSubset=pid and NO ProtectProc=invisible: they hide /proc/meminfo, /proc/pressure,
+# /proc/vmstat and the processes of other users, which is exactly what this service reads.
+
+# ---- Extra hardening (does not touch /proc, /sys, the journal or systemctl) ----
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+# Native AOT has no JIT, so no writable+executable mappings are needed.
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
