@@ -13,14 +13,14 @@ public class CommandRunner
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             using var proc = Process.Start(psi);
-            if (proc is null) return new CommandResult(false, "error: could not start process");
+            if (proc is null) return new CommandResult(false, "error: could not start process", NotRun: true);
 
             var stdout = proc.StandardOutput.ReadToEndAsync();
             var stderr = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(timeout))
             {
                 proc.Kill(entireProcessTree: true);
-                return new CommandResult(false, "error: timeout");
+                return new CommandResult(false, "error: timeout", NotRun: true);
             }
 
             // WaitForExit(TimeSpan) does not wait for the redirected streams to drain.
@@ -31,7 +31,7 @@ public class CommandRunner
         }
         catch (Exception e)
         {
-            return new CommandResult(false, "error: " + e.Message);
+            return new CommandResult(false, "error: " + e.Message, NotRun: true);
         }
     }
 }

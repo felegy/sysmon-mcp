@@ -28,6 +28,22 @@ public class CommandRunnerTests
     }
 
     [Fact]
+    public void EarlyOom_active_is_unknown_when_systemctl_cannot_run()
+    {
+        Assert.Equal("unknown", new EarlyOomReader(new FakeRunner(new(false, "error: boom", NotRun: true))).Active());
+        Assert.Equal("unknown", new EarlyOomReader(new FakeRunner(new(false, "error: timeout", NotRun: true))).Active());
+    }
+
+    [Fact]
+    public void Missing_and_timed_out_commands_are_marked_not_run()
+    {
+        var runner = new CommandRunner();
+        Assert.True(runner.Run("/nonexistent/sysmon-test-binary", [], Timeout).NotRun);
+        Assert.True(runner.Run("sleep", ["5"], TimeSpan.FromMilliseconds(200)).NotRun);
+        Assert.False(runner.Run("false", [], Timeout).NotRun);
+    }
+
+    [Fact]
     public void EarlyOom_recent_log_is_empty_on_failure()
     {
         Assert.Equal("", new EarlyOomReader(new FakeRunner(new(false, "error: timeout"))).RecentLog());

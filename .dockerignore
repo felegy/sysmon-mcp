@@ -1,0 +1,8 @@
+# Allow-list: nothing goes into the build context unless it is re-included below.
+*
+!global.json
+!Directory.Build.props
+!Directory.Packages.props
+!src/
+**/bin
+**/obj
