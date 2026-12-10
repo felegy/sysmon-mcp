@@ -4,8 +4,10 @@ namespace SysMon.Transports.Http;
 /// <param name="Target">The request target including any query.</param>
 /// <param name="Path">The target without its query.</param>
 /// <param name="Headers">Lowercase names; repeated headers are joined with ", " (Content-Length may not repeat).</param>
+/// <param name="Body">Exactly Content-Length bytes. With a pooled buffer it is valid only until the read result's
+/// lease is disposed.</param>
 public sealed record HttpRequest(
-    string Method, string Target, string Path, IReadOnlyDictionary<string, string> Headers, byte[] Body)
+    string Method, string Target, string Path, IReadOnlyDictionary<string, string> Headers, ReadOnlyMemory<byte> Body)
 {
     public string? Header(string lowercaseName) => Headers.TryGetValue(lowercaseName, out var v) ? v : null;
 }

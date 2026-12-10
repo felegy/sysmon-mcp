@@ -424,7 +424,9 @@ public sealed class McpHttpServer(
         }
 
         var outcome = server.Handle(request.Body, new McpRequestContext(TransportKind.Http, request.Headers));
-        lease?.Dispose(); // the body is parsed: a long-lived listen stream must not keep its bytes reserved
+        // The outcome holds its own copies (reply body, raw id), so the pooled buffer can go back now: a long-lived
+        // listen stream must not keep it.
+        lease?.Dispose();
         switch (outcome)
         {
             case Reply reply:

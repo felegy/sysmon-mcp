@@ -70,7 +70,7 @@ public class HttpRequestReaderTests
         Assert.Equal("/mcp", r.Path);
         Assert.Equal("text/event-stream", r.Header("accept"));
         Assert.Equal("1, 2", r.Header("x-y"));
-        Assert.Empty(r.Body);
+        Assert.True(r.Body.IsEmpty);
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public class HttpRequestReaderTests
         await Task.Delay(20, TestContext.Current.CancellationToken);
         await s.FeedAsync("llo");
         var r = (await task).Request!;
-        Assert.Equal("hello", Encoding.UTF8.GetString(r.Body));
+        Assert.Equal("hello", Encoding.UTF8.GetString(r.Body.Span));
     }
 
     [Fact]
@@ -92,7 +92,7 @@ public class HttpRequestReaderTests
     {
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcEXTRA");
-        Assert.Equal("abc", Encoding.UTF8.GetString((await Read(s)).Request!.Body));
+        Assert.Equal("abc", Encoding.UTF8.GetString((await Read(s)).Request!.Body.Span));
     }
 
     [Fact]
@@ -179,14 +179,14 @@ public class HttpRequestReaderTests
         for (var i = 0; i < 200 && accepted.Written.Length == 0; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
         Assert.Equal("HTTP/1.1 100 Continue\r\n\r\n", Encoding.ASCII.GetString(accepted.Written.ToArray()));
         await accepted.FeedAsync("ok");
-        Assert.Equal("ok", Encoding.UTF8.GetString((await task).Request!.Body));
+        Assert.Equal("ok", Encoding.UTF8.GetString((await task).Request!.Body.Span));
     }
 
     [Fact]
     public async Task Body_over_the_shared_budget_is_503_and_takes_nothing()
     {
         var budget = new ByteBudget(1000);
-        using var held = budget.TryReserve(900);
+        using var held = budget.TryRent(900);
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 200\r\n\r\n");
         var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
@@ -203,6 +203,8 @@ public class HttpRequestReaderTests
         var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.NotNull(r.Request);
         Assert.Equal(995, budget.Available);
+        Assert.Same(r.Lease!.Buffer, System.Runtime.InteropServices.MemoryMarshal.TryGetArray(r.Request.Body, out var seg) ? seg.Array : null);
+        Assert.Equal("hello", Encoding.UTF8.GetString(r.Request.Body.Span));
         r.Lease!.Dispose();
         Assert.Equal(1000, budget.Available);
     }

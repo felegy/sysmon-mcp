@@ -72,11 +72,13 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, 
             return HttpReadResult.Fail(411);
         }
 
-        var lease = budget?.TryReserve(length);
+        var lease = budget?.TryRent(length);
         if (lease is { IsRejected: true }) return HttpReadResult.Fail(503);
         try
         {
-            var result = await ReadBodyAsync(method, target, headers, buffer, filled, headerEnd, length, ct).ConfigureAwait(false);
+            var body = lease?.Buffer ?? new byte[length];
+            var result = await ReadBodyAsync(method, target, headers, buffer, filled, headerEnd, body, length, ct)
+                .ConfigureAwait(false);
             if (result.Request is null) return result; // nothing to hold on to: the finally below returns the bytes
             var held = result with { Lease = lease };
             lease = null;
@@ -90,9 +92,8 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, 
 
     private async Task<HttpReadResult> ReadBodyAsync(
         string method, string target, Dictionary<string, string> headers, byte[] buffer, int filled, int headerEnd,
-        int length, CancellationToken ct)
+        byte[] body, int length, CancellationToken ct)
     {
-        var body = new byte[length];
         var have = Math.Min(filled - headerEnd, length);
         Buffer.BlockCopy(buffer, headerEnd, body, 0, have);
 
@@ -111,7 +112,7 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, 
 
                 while (have < length)
                 {
-                    var n = await stream.ReadAsync(body.AsMemory(have), deadline.Token).ConfigureAwait(false);
+                    var n = await stream.ReadAsync(body.AsMemory(have, length - have), deadline.Token).ConfigureAwait(false);
                     if (n == 0) return HttpReadResult.Closed; // the client left mid-body
                     have += n;
                 }
@@ -125,7 +126,7 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, 
         var path = target;
         var q = target.IndexOf('?');
         if (q >= 0) path = target[..q];
-        return new HttpReadResult(new HttpRequest(method, target, path, headers, body));
+        return new HttpReadResult(new HttpRequest(method, target, path, headers, body.AsMemory(0, length)));
     }
 
     private readonly record struct Head(int Error, string? Method, string? Target, Dictionary<string, string>? Headers);
