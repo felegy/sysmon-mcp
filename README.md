@@ -225,6 +225,9 @@ Or pull the multi-arch (amd64, arm64) image from GitHub Container Registry:
 `docker pull ghcr.io/felegy/sysmon-mcp:<tag>`. Tags: `edge` and `sha-<short>` follow `main`; a release `vX.Y.Z` gets
 `X.Y.Z`, `X.Y` and `latest`.
 
+The Kairos bundle (the binary and a yip file, see [Kairos](#kairos-immutable-os)) is a separate multi-arch package,
+`ghcr.io/felegy/sysmon-mcp-bundle:<tag>`, with the same tags.
+
 Two stages: `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` (clang and zlib preinstalled) builds the binary, and
 `mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
 no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. It runs as the non-root `app` user
@@ -404,6 +407,19 @@ Notes from the VM:
 - **The agent user cannot read the system journal** (`journalctl` hides it without error unless the user is in `adm`
   or `systemd-journal`). The agent sees earlyoom kills only through the `earlyoom` tool, which reads the journal as the
   service.
+
+### Kairos (immutable OS)
+
+On an immutable [Kairos](https://kairos.io) the unit and the binary cannot live in `/usr` or `/etc`. The container
+bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` and a yip file into
+`/usr/local/cloud-config`, which writes the unit and starts the service at every boot:
+
+```bash
+sudo kairos-agent install-bundle container://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
+```
+
+Offline install, configuration (`/usr/local/etc/sysmon-mcp.env`), update and removal:
+[`deploy/kairos-bundle/README.md`](deploy/kairos-bundle/README.md).
 
 ## Client setup
 

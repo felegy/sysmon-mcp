@@ -69,6 +69,11 @@ jobs:
       - name: Integration tests
         run: bash tests/integration.sh out/sysmon-mcp
 
+      # Static checks of the Kairos bundle (yip file shape, unit drift). yq is preinstalled on the runner.
+      - name: Check the Kairos bundle
+        if: matrix.arch == 'x64'
+        run: bash deploy/kairos-bundle/check.sh
+
       - name: Check binary and version
         id: version
         env:
@@ -140,7 +145,9 @@ jobs:
         id: name
         env:
           REPO: ${{ github.repository }}
-        run: echo "image=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "image=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+          echo "bundle=ghcr.io/${REPO,,}-bundle" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -212,6 +219,56 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # The Kairos bundle image (the binary and a yip file), same pattern as the image above. It shares the
+      # build stage cache with the main image.
+      - name: Build the bundle (no push)
+        if: env.PUBLISH != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/kairos-bundle/Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: sysmon-mcp-bundle:ci
+          cache-from: |
+            type=gha,scope=image-${{ matrix.arch }}
+            type=gha,scope=bundle-${{ matrix.arch }}
+          cache-to: type=gha,scope=bundle-${{ matrix.arch }},mode=max
+
+      - name: Check the bundle image
+        if: env.PUBLISH != 'true'
+        run: bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle:ci
+
+      - name: Push the bundle by digest
+        id: push-bundle
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/kairos-bundle/Dockerfile
+          platforms: ${{ matrix.platform }}
+          cache-from: |
+            type=gha,scope=image-${{ matrix.arch }}
+            type=gha,scope=bundle-${{ matrix.arch }}
+          cache-to: type=gha,scope=bundle-${{ matrix.arch }},mode=max
+          outputs: type=image,name=${{ steps.name.outputs.bundle }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export the bundle digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push-bundle.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/bundle-digests"
+          touch "${RUNNER_TEMP}/bundle-digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUBLISH == 'true'
+        with:
+          name: bundle-digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/bundle-digests/*
+          if-no-files-found: error
+          retention-days: 1
+
   image-merge:
     needs: image
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -227,12 +284,20 @@ jobs:
         id: name
         env:
           REPO: ${{ github.repository }}
-        run: echo "image=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "image=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+          echo "bundle=ghcr.io/${REPO,,}-bundle" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digests-*
           path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-digests-*
+          path: ${{ runner.temp }}/bundle-digests
           merge-multiple: true
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -247,6 +312,18 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.name.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=edge,branch=main
+            type=sha,prefix=sha-,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      - id: meta-bundle
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.bundle }}
           flavor: latest=false
           tags: |
             type=edge,branch=main
@@ -276,6 +353,29 @@ jobs:
         with:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: Create the multi-arch index (bundle)
+        id: index-bundle
+        working-directory: ${{ runner.temp }}/bundle-digests
+        env:
+          IMAGE: ${{ steps.name.outputs.bundle }}
+          META: ${{ steps.meta-bundle.outputs.json }}
+        run: |
+          mapfile -t tags < <(jq -r '.tags[]' <<<"$META")
+          args=()
+          for t in "${tags[@]}"; do args+=(-t "$t"); done
+          sources=()
+          for d in *; do sources+=("${IMAGE}@sha256:${d}"); done
+          docker buildx imagetools create "${args[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${tags[0]}"
+          digest=$(docker buildx imagetools inspect "${tags[0]}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.bundle }}
+          subject-digest: ${{ steps.index-bundle.outputs.digest }}
           push-to-registry: true
 
   release:
