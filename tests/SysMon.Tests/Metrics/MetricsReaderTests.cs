@@ -27,6 +27,22 @@ public sealed class MetricsReaderTests : IDisposable
     }
 
     [Fact]
+    public void MemoryPressure_reads_only_the_memory_file()
+    {
+        var p = _reader.MemoryPressure();
+        Assert.NotNull(p);
+        Assert.Equal(37.12, p.Some!.Avg10);
+        Assert.Equal(31.05, p.Full!.Avg10);
+    }
+
+    [Fact]
+    public void MemoryPressure_is_null_when_the_file_is_missing()
+    {
+        Directory.CreateDirectory(_tmp);
+        Assert.Null(new MetricsReader(new ProcFs(_tmp)).MemoryPressure());
+    }
+
+    [Fact]
     public void Zram_discovers_devices_in_order()
     {
         var z = _reader.Zram();
