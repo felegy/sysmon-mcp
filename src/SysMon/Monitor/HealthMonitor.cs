@@ -1,0 +1,109 @@
+namespace SysMon.Monitor;
+
+/// <summary>
+/// Samples, assesses, applies hysteresis, records peaks and raises <see cref="Changed"/> on effective status changes.
+/// <see cref="Tick"/> must be driven by a single thread (<see cref="RunAsync"/> or the caller).
+/// </summary>
+public sealed class HealthMonitor(
+    Func<Sample> sample,
+    Thresholds thresholds,
+    PeakRing peaks,
+    TimeProvider time,
+    int calmSamplesRequired = 5,
+    Action<Exception>? onError = null)
+{
+    private readonly Hysteresis _hysteresis = new(calmSamplesRequired);
+    private volatile HealthSnapshot? _current;
+
+    /// <summary>Latest published snapshot; null before the first successful tick.</summary>
+    public HealthSnapshot? Current => _current;
+
+    public PeakRing Peaks => peaks;
+
+    /// <summary>
+    /// Raised synchronously on the tick thread, once per effective status change. Handlers must not block (the push
+    /// hub enqueues to bounded queues). A throwing handler is reported to onError and does not affect the others.
+    /// </summary>
+    public event Action<HealthChange>? Changed;
+
+    /// <summary>One sampling step. Never throws: any failure goes to onError and leaves the state unchanged.</summary>
+    public void Tick()
+    {
+        try
+        {
+            var s = sample();
+            var raw = HealthAssessor.Assess(s, thresholds);
+            peaks.Add(s, raw.Status);
+
+            var before = _hysteresis.Current;
+            var changed = _hysteresis.Step(raw.Status);
+            var snapshot = new HealthSnapshot(s, raw, _hysteresis.Current, time.GetUtcNow());
+
+            if (changed)
+            {
+                peaks.AddTransition(new Transition(snapshot.At, before, snapshot.Effective, raw.Reasons));
+                Raise(new HealthChange(before, snapshot.Effective, snapshot));
+            }
+
+            _current = snapshot;
+        }
+        catch (Exception ex)
+        {
+            ReportError(ex);
+        }
+    }
+
+    /// <summary>
+    /// One Tick immediately, then one per <paramref name="interval"/> until cancellation; returns normally when
+    /// cancelled. The loop runs on its own dedicated (LongRunning) thread and waits synchronously: the sampler does
+    /// blocking file I/O and may stall, which must never occupy or starve a thread-pool thread.
+    /// </summary>
+    public Task RunAsync(TimeSpan interval, CancellationToken ct) =>
+        Task.Factory.StartNew(() => Loop(interval, ct), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private void Loop(TimeSpan interval, CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(interval, time);
+            while (!ct.IsCancellationRequested)
+            {
+                Tick();
+                if (!timer.WaitForNextTickAsync(ct).AsTask().GetAwaiter().GetResult()) break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void Raise(HealthChange change)
+    {
+        var handlers = Changed;
+        if (handlers is null) return;
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<HealthChange>)handler)(change);
+            }
+            catch (Exception ex)
+            {
+                ReportError(ex);
+            }
+        }
+    }
+
+    private void ReportError(Exception ex)
+    {
+        try
+        {
+            onError?.Invoke(ex);
+        }
+        catch
+        {
+            // The error sink itself failed; nothing left to do and the loop must survive.
+        }
+    }
+}
