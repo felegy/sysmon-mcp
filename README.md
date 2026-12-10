@@ -319,14 +319,60 @@ The service manager reads `EnvironmentFile=` itself, before the process starts, 
 dynamic user (systemd.exec(5): it is read "before any file system changes"). `LoadCredential=` would be better still,
 but the server reads the token only from `SYSMON_TOKEN`.
 
-**Not yet verified on a real VM:**
+**Verified on a test VM** (2026-12-10): Ubuntu 24.04.5 built as an immutable Kairos image, kernel 7.0, systemd 255,
+8 GB RAM, 3.9 GiB zram swap, earlyoom `-m 5 -s 10`, 2 CPUs. The unit from this repo was installed unchanged; a drop-in
+only moved `ExecStart` to `/usr/local/bin` (see Notes below).
 
-- `ProtectControlGroups` versus reading `/proc/<pid>/cgroup` (the `container_id` field);
-- journal access with `DynamicUser` plus `SupplementaryGroups=systemd-journal` (the `earlyoom` tool);
-- `Type=notify` start (the sd_notify code is covered by `tests/integration.sh` against a fake socket);
-- `MemoryMax=64M` behavior under real pressure;
-- the Unix socket variant (user, group, runtime directory);
-- `tests/pressure.sh`.
+| Check | Result |
+|---|---|
+| `systemd-analyze verify` | clean, for both variants |
+| `systemd-analyze security sysmon-mcp` | 1.7 OK, for both variants |
+| `Type=notify` start | `active (running)` in about 0.4 s, so `READY=1` arrived; `systemctl restart` logs `msg=stopped reason=signal` and starts again in 0.1 s |
+| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test (`MemoryMax=64M` was never approached, so behavior at the cap is not tested) |
+| `ProtectControlGroups` | `/proc/<pid>/cgroup` stays readable: `top_memory_processes` reports `/system.slice/docker-<id>.scope` and `container_id` equal to the `docker run` ID |
+| Journal with `DynamicUser` + `systemd-journal` | readable: the `earlyoom` tool returns the last 10 lines |
+| `systemctl is-active earlyoom` with `DynamicUser` | **fails** on this VM (see Notes); the tool falls back to `/proc` and reports `active` |
+| `SystemCallFilter`, `MemoryDenyWriteExecute` | enforced by systemd with no failure in any test |
+| Unix socket variant | `/run/sysmon` is `0750 sysmon:<agent group>`, the socket `0660`; the agent user connects, another user without the group cannot; no TCP listener; `systemctl is-active` works with the static user |
+| Agent user stops the service | refused (`Interactive authentication required`) |
+| `tests/integration.sh` against the installed binary, as the agent user | 56/56 |
+| `tests/pressure.sh`, 10 x 900 MiB | see below |
+
+Pressure test (10 hogs of 900 MiB, incompressible data, 120 s):
+
+| Time (UTC) | Event |
+|---|---|
+| 12:14:00 | hogs start |
+| 12:14:35.04 | `warn` push on both streams ("RAM available 17.7% (< 20%)") |
+| 12:14:36.03 | `critical` push ("RAM available 8.3% (< 10%)") |
+| 12:15:06 | first earlyoom kill (SIGTERM, SIGKILL 6 s later), RAM 3.9%, swap 7% free |
+| 12:15:13 to 12:16:37 | four more earlyoom kills, all of them hogs |
+
+The agent had about **30 s between the `critical` push and the first kill**. Minimum available RAM was 1.5% and swap
+reached 0%. The kernel OOM killer never ran (`oom_kill 0`). The service stayed up (`NRestarts=0`) and answered every
+health sample; under pressure the sampling interval stretched from 1 s to 1 to 1.8 s.
+
+Notes from the VM:
+
+- **D-Bus refuses `DynamicUser` clients.** Under `DynamicUser=yes` (even with no other hardening),
+  `systemctl is-active earlyoom` fails with "Failed to retrieve unit state: Transport endpoint is not connected";
+  `User=nobody` or a static user works. The cause on the D-Bus side was not found. The `earlyoom` tool therefore
+  accepts only real unit states from systemctl and otherwise checks `/proc` for an `earlyoom` process.
+- **Immutable images (Kairos).** `/usr` is read-only; `/usr/local` is writable, so the binary went to
+  `/usr/local/bin` with this drop-in (`/etc/systemd/system/sysmon-mcp.service.d/path.conf`):
+
+  ```ini
+  [Service]
+  ExecStart=
+  ExecStart=/usr/local/bin/sysmon-mcp --http
+  ```
+
+  `/etc` is rebuilt on every boot except a few persistent paths such as `/etc/systemd`. `/etc/sysusers.d` did not
+  exist and is not persistent there, so install the sysusers.d snippet (and the binary) from the image build rather
+  than by hand.
+- **The agent user cannot read the system journal** (`journalctl` hides it without error unless the user is in `adm`
+  or `systemd-journal`). The agent sees earlyoom kills only through the `earlyoom` tool, which reads the journal as the
+  service.
 
 ## Client setup
 
@@ -340,9 +386,11 @@ claude  mcp add --transport http sysmon http://127.0.0.1:8765/mcp --header "Auth
 copilot mcp add --transport http --header "Authorization: Bearer <token>" sysmon http://127.0.0.1:8765/mcp
 ```
 
-The `claude` syntax matches `claude mcp add --help`. The `copilot` syntax is from the GitHub Copilot CLI docs
-("Adding MCP servers"); it was not run here. Verify it with `copilot mcp add --help`. Copilot stores the server in
-`~/.copilot/mcp-config.json`.
+Codex CLI: `codex mcp add sysmon --url http://127.0.0.1:8765/mcp`.
+
+The syntax matches `claude mcp add --help` (Claude Code 2.1.335), `copilot mcp add --help` (Copilot CLI 1.0.120) and
+`codex mcp add --help` (Codex CLI 0.174.0). Copilot stores the server in `~/.copilot/mcp-config.json`. None of the three
+has an option for a Unix socket.
 
 stdio (the client starts its own copy of the binary, so no service is needed, and `peaks` only covers that session):
 
@@ -357,17 +405,24 @@ If a client cannot reach a Unix socket, bridge it to loopback TCP:
 socat TCP-LISTEN:8765,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/sysmon/sysmon.sock
 ```
 
-(The address syntax was checked against socat 1.8.1.1. Run the bridge as a user that may open the socket.) Test the
+(Tested on the VM with socat 1.8.1.3, run as the agent user, with Claude Code connected through it.) Test the
 socket directly with `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp ...`.
 
 ### Observed client behavior
 
+Measured on the test VM on 2026-12-10 (HTTP, from the server's request log):
+
 | Client | MCP era | Opens push stream | Unix socket |
 |---|---|---|---|
-| Claude Code | TBD | TBD | TBD |
-| Copilot CLI | TBD | TBD | TBD |
+| Claude Code 2.1.335 | modern `2026-07-28` (`client=claude-code/2.1.335` in `_meta`) | **no**, neither `subscriptions/listen` nor a legacy `GET`, in `-p` or interactive mode, although discover advertises `resources.subscribe` | no; works through the socat bridge |
+| Copilot CLI 1.0.120 | not measured (not signed in) | not measured | no option for it |
+| Codex CLI 0.174.0 | not measured (not signed in) | not measured | no option for it |
 
-To fill the table, run this on the VM, once per client:
+Claude Code calls `server/discover`, `tools/list` and `resources/list` at start, then `tools/call` for tools and
+`resources/read` for an `@sysmon:sysmon://health` mention. Because it never subscribes, an agent learns about memory
+pressure only when it calls `health` itself: the agent guidance below is what makes the warning reach it.
+
+To measure a client (again), run this on the VM, once per client:
 
 1. Start the server with request logging: set `SYSMON_LOG_LEVEL=info` (the default; make it explicit with a drop-in
    `Environment=SYSMON_LOG_LEVEL=info`), then `sudo systemctl restart sysmon-mcp`.
@@ -393,7 +448,7 @@ To fill the table, run this on the VM, once per client:
    the socket URL (or the bridge's loopback URL), and repeat steps 2 to 4. Lines with `transport=unix` show a direct
    connection. If the client cannot connect, it cannot use a Unix socket directly. Also test as the agent user:
    `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp` must not return a permission error.
-6. Write the three values into the table.
+6. Write the values into the table.
 
 ## Agent guidance
 
@@ -401,7 +456,9 @@ Add this to `AGENTS.md` / `CLAUDE.md` on agent VMs:
 
 > Before starting heavy parallel work (many containers, parallel builds/tests), call `sysmon.health`. If the status is `warn`, reduce parallelism; if `critical`, stop starting new work and wait until it is `ok`.
 
-The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field.
+The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field. This
+guidance matters: Claude Code does not open a push stream (see Observed client behavior), so it sees pressure only when
+it asks.
 
 ## Security
 
@@ -434,14 +491,17 @@ The tool is named `health` on the server `sysmon`. The server sends the same adv
 - **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
 - The server reads only the variables listed above and never enumerates the environment.
+- **The `docker` group is root-equivalent.** "The agent cannot stop or change the service" holds only if the agent user
+  is not in the `docker` group. On VMs where agents run containers it is, so the service then guards against mistakes,
+  not against a hostile agent.
 
 ## Tests
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 505 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 512 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 56 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
-| `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first |
+| `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout
 
@@ -483,7 +543,8 @@ specification leaves open:
 - **Stretch goal not implemented:** following the earlyoom journal (see Features).
 - **No `-aot` runtime-deps tag:** the Dockerfile uses `10.0-noble-chiseled` because `10.0-noble-chiseled-aot` does not exist.
 - **Version string:** `--version` includes `+<commit>` in a git checkout.
-- Not verified on a real VM or with real clients: see the lists above.
+- Verified on a test VM and with Claude Code: see Deployment and Observed client behavior. Copilot and Codex are not
+  measured yet.
 
 ## License
 
