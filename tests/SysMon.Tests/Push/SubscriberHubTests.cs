@@ -65,6 +65,51 @@ public class SubscriberHubTests
     }
 
     [Fact]
+    public void Legacy_push_while_recovering_says_why_the_status_is_held()
+    {
+        var hub = Hub(out _);
+        Assert.True(hub.TryAdd(SubscriptionKind.LegacyStream, null, out var stream));
+
+        // De-escalation critical -> warn held by hysteresis while the fresh sample is already ok (90% RAM free).
+        hub.OnChanged(Change(HealthStatus.Critical, HealthStatus.Warn, pct: 90));
+
+        using var d = Doc(Read(stream));
+        var data = d.RootElement.GetProperty("params").GetProperty("data");
+        Assert.Equal("warn", data.GetProperty("status").GetString());
+        var reasons = data.GetProperty("reasons").EnumerateArray().Select(r => r.GetString()).ToList();
+        Assert.Equal(
+            ["recovering: status held at warn until 5 calmer samples", HealthAssessor.Advice],
+            reasons);
+    }
+
+    [Fact]
+    public void Legacy_push_back_to_ok_has_no_reasons()
+    {
+        var hub = Hub(out _);
+        Assert.True(hub.TryAdd(SubscriptionKind.LegacyStream, null, out var stream));
+
+        hub.OnChanged(Change(HealthStatus.Warn, HealthStatus.Ok, pct: 90));
+
+        using var d = Doc(Read(stream));
+        Assert.Empty(d.RootElement.GetProperty("params").GetProperty("data").GetProperty("reasons").EnumerateArray());
+    }
+
+    [Fact]
+    public void Legacy_push_has_the_advice_line_exactly_once()
+    {
+        var hub = Hub(out _);
+        Assert.True(hub.TryAdd(SubscriptionKind.LegacyStream, null, out var stream));
+
+        hub.OnChanged(Change(HealthStatus.Ok, HealthStatus.Critical, pct: 5));
+
+        using var d = Doc(Read(stream));
+        var reasons = d.RootElement.GetProperty("params").GetProperty("data").GetProperty("reasons")
+            .EnumerateArray().Select(r => r.GetString()).ToList();
+        Assert.Single(reasons, r => r == HealthAssessor.Advice);
+        Assert.Equal(HealthAssessor.Advice, reasons[^1]);
+    }
+
+    [Fact]
     public void Numeric_listen_id_is_echoed_exactly()
     {
         var hub = Hub(out _);

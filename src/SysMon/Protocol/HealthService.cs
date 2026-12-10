@@ -18,9 +18,6 @@ public sealed record HealthReport(
 /// <summary>Combines a fresh sample with the monitor's state into the payload of the health tool and resource.</summary>
 public sealed class HealthService(Sampler sampler, Thresholds thresholds, HealthMonitor? monitor)
 {
-    /// <summary>Matches the monitor's default hysteresis (5 consecutive calmer samples).</summary>
-    private const int CalmSamples = 5;
-
     public HealthReport Check()
     {
         var sample = sampler.Take();
@@ -28,11 +25,7 @@ public sealed class HealthService(Sampler sampler, Thresholds thresholds, Health
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 
-        // The advice line is last and appears exactly once whenever the final status is not ok.
-        var reasons = fresh.Reasons.Where(r => r != HealthAssessor.Advice).ToList();
-        if (held is { } worse && worse > fresh.Status)
-            reasons.Add($"recovering: status held at {worse.ToWire()} until {CalmSamples} calmer samples");
-        if (status != HealthStatus.Ok) reasons.Add(HealthAssessor.Advice);
+        var reasons = HealthReasons.Combine(status, fresh, held);
 
         return new HealthReport(status, fresh.Status, held, reasons, sample);
     }
