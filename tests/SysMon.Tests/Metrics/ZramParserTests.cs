@@ -38,6 +38,27 @@ public class ZramParserTests
         Assert.Equal(0, z.DiskSizeBytes);
     }
 
+    [Fact]
+    public void One_page_device_has_null_ratio()
+    {
+        var z = ZramParser.Parse("zram0", Fixture.Read("zram-mm_stat-one-page.txt"), "1048576");
+        Assert.NotNull(z);
+        Assert.Equal(4096, z.OrigDataBytes);
+        Assert.Equal(64, z.ComprDataBytes);
+        Assert.Null(z.Ratio);
+    }
+
+    [Theory]
+    [InlineData("zram-mm_stat-empty.txt")]
+    [InlineData("zram-mm_stat-empty-nonzero-used.txt")]
+    public void Empty_device_has_null_ratio(string fixture)
+    {
+        var z = ZramParser.Parse("zram0", Fixture.Read(fixture), "1048576");
+        Assert.NotNull(z);
+        Assert.Equal(0, z.OrigDataBytes);
+        Assert.Null(z.Ratio);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("zram-mm_stat-2col.txt")]

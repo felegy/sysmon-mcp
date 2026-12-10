@@ -54,7 +54,7 @@ internal static class Schemas
         "{'type':'object','properties':{'processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':'integer'},'cgroup':{'type':['string','null']},'container_id':{'type':['string','null']}},'required':['pid','name','rss_mib','cgroup','container_id']}}},'required':['processes']}");
 
     public static readonly string EarlyOomOutput = Q(
-        "{'type':'object','properties':{'active':{'type':'string'},'kernel_oom_kill_total':{'type':['integer','null']},'recent_log':{'type':'string'}},'required':['active','kernel_oom_kill_total','recent_log']}");
+        "{'type':'object','properties':{'active':{'type':'string'},'kernel_oom_kill_total':{'type':['integer','null']},'recent_log':{'type':'string'},'kills_in_log':{'type':'integer'},'kills':{'type':'array','items':{'type':'object','properties':{'at':{'type':['string','null']},'signal':{'type':'string','enum':['SIGTERM','SIGKILL']},'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':['integer','null']}},'required':['at','signal','pid','name','rss_mib']}}},'required':['active','kernel_oom_kill_total','recent_log','kills_in_log','kills']}");
 
     public static readonly string PeaksOutput = Q(
         "{'type':'object','properties':{'window_s':{'type':'integer'},'sample_count':{'type':'integer'},'min_ram_available_pct':{'type':['number','null']},'min_ram_available_mib':{'type':['integer','null']},'min_swap_free_pct':{'type':['number','null']},'max_psi_some_avg10':{'type':['number','null']},'max_psi_full_avg10':{'type':['number','null']},'worst_status':" + Status

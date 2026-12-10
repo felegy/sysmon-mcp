@@ -94,6 +94,53 @@ public sealed class ToolTests : IDisposable
     }
 
     [Fact]
+    public void Zram_payload_writes_null_ratio_for_empty_device()
+    {
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+            SysMon.Protocol.Payloads.ZramPayload.Write(w, [new ZramDevice("zram0", 1048576, 0, 0, 65536)]);
+        using var doc = JsonDocument.Parse(ms.ToArray());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("devices")[0].GetProperty("ratio").ValueKind);
+    }
+
+    [Fact]
+    public void Earlyoom_payload_with_kills_matches_schema_shape()
+    {
+        var journal = Fixture.Read("earlyoom-journal.txt");
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", 7, journal);
+        using var doc = JsonDocument.Parse(ms.ToArray());
+        var p = doc.RootElement;
+        Assert.Equal(5, p.GetProperty("kills_in_log").GetInt32());
+        var kills = p.GetProperty("kills");
+        Assert.Equal(5, kills.GetArrayLength());
+        Assert.Equal("stress-ng", kills[0].GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, kills[4].GetProperty("at").ValueKind);
+        Assert.Equal(JsonValueKind.Null, kills[3].GetProperty("rss_mib").ValueKind);
+        var lines = p.GetProperty("recent_log").GetString()!.Split('\n');
+        Assert.Equal(9, lines.Length);
+        Assert.Equal("process 1234 exited", lines[^1]);
+        Assert.DoesNotContain("earlyoom[", string.Join('\n', lines), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Earlyoom_kills_are_capped_at_20_newest_last()
+    {
+        var journal = string.Join('\n', Enumerable.Range(1, 30)
+            .Select(i => $"2026-12-10T12:00:00+0000 vm earlyoom[1]: sending SIGTERM to process {i} \"p\": badness 1, VmRSS 1 MiB"));
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms))
+            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", null, journal);
+        using var doc = JsonDocument.Parse(ms.ToArray());
+        Assert.Equal(30, doc.RootElement.GetProperty("kills_in_log").GetInt32());
+        var kills = doc.RootElement.GetProperty("kills");
+        Assert.Equal(20, kills.GetArrayLength());
+        Assert.Equal(11, kills[0].GetProperty("pid").GetInt32());
+        Assert.Equal(30, kills[19].GetProperty("pid").GetInt32());
+    }
+
+    [Fact]
     public void Load_payload_has_averages_and_cpus()
     {
         var p = Payload("load");

@@ -51,10 +51,10 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `sampled_at`. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
-  | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio |
+  | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id |
-  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total`, `recent_log` (last 10 journal lines) |
+  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`; older kills are not covered, use `kernel_oom_kill_total` for the total) |
   | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, kernel OOM kills and status transitions in the window |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
@@ -78,7 +78,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   dropped, so a slow client never blocks the loop. A new subscriber over the cap gets HTTP 503
   (`Retry-After: 1`) or, over stdio, a JSON-RPC error.
 - **Not implemented:** the stretch goal of following the earlyoom journal, pushing at once on a real kill and
-  recording the victim in `peaks`. The `earlyoom` tool only reads the last 10 journal lines on demand.
+  recording the victim in `peaks`. The `earlyoom` tool only reads the last 50 journal lines on demand.
 
 ## Health assessment
 
