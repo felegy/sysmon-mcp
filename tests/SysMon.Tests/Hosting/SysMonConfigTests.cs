@@ -1,0 +1,166 @@
+using SysMon.Hosting;
+
+namespace SysMon.Tests.Hosting;
+
+public class SysMonConfigTests
+{
+    private static (SysMonConfig? Config, IReadOnlyList<string> Errors, List<string> Asked) Load(
+        string[] args, Dictionary<string, string>? env = null)
+    {
+        var asked = new List<string>();
+        var (c, e) = SysMonConfig.Load(args, name =>
+        {
+            asked.Add(name);
+            return env is not null && env.TryGetValue(name, out var v) ? v : null;
+        });
+        return (c, e, asked);
+    }
+
+    [Fact]
+    public void Defaults_are_stdio()
+    {
+        var (c, e, _) = Load([]);
+        Assert.Empty(e);
+        Assert.Equal(RunMode.Stdio, c!.Mode);
+        Assert.Null(c.Listen);
+        Assert.Equal(Convert.ToInt32("660", 8), c.SocketMode);
+        Assert.Null(c.Token);
+        Assert.Equal(1000, c.IntervalMs);
+        Assert.Equal(LogLevel.Info, c.LogLevel);
+    }
+
+    [Fact]
+    public void Getenv_is_called_only_with_the_six_names()
+    {
+        var (_, _, asked) = Load(["--http"]);
+        Assert.NotEmpty(asked);
+        Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
+        Assert.Equal(6, SysMonConfig.EnvNames.Length);
+    }
+
+    [Fact]
+    public void Http_flag_without_address_uses_default()
+    {
+        var (c, _, _) = Load(["--http"]);
+        Assert.Equal(RunMode.Http, c!.Mode);
+        Assert.Equal("tcp://127.0.0.1:8765", c.Listen!.ToString());
+    }
+
+    [Fact]
+    public void Http_address_overrides_env()
+    {
+        var (c, _, _) = Load(["--http", "tcp://127.0.0.1:1234"], new() { ["SYSMON_LISTEN"] = "tcp://127.0.0.1:9999" });
+        Assert.Equal("tcp://127.0.0.1:1234", c!.Listen!.ToString());
+    }
+
+    [Fact]
+    public void Env_listen_alone_means_http()
+    {
+        var (c, _, _) = Load([], new() { ["SYSMON_LISTEN"] = "/tmp/s.sock" });
+        Assert.Equal(RunMode.Http, c!.Mode);
+        Assert.IsType<ListenAddress.Unix>(c.Listen);
+    }
+
+    [Fact]
+    public void Env_listen_is_used_with_bare_http_flag()
+    {
+        var (c, _, _) = Load(["--http"], new() { ["SYSMON_LISTEN"] = "tcp://localhost:5000" });
+        Assert.Equal("tcp://127.0.0.1:5000", c!.Listen!.ToString());
+    }
+
+    [Fact]
+    public void Empty_values_count_as_unset()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_LISTEN"] = "", ["SYSMON_TOKEN"] = "" });
+        Assert.Empty(e);
+        Assert.Equal(RunMode.Stdio, c!.Mode);
+        Assert.Null(c.Token);
+    }
+
+    [Theory]
+    [InlineData("660", "660")]
+    [InlineData("0660", "660")]
+    [InlineData("600", "600")]
+    [InlineData("0777", "777")]
+    public void Socket_mode_octal(string text, string expectedOctal)
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_SOCKET_MODE"] = text });
+        Assert.Empty(e);
+        Assert.Equal(Convert.ToInt32(expectedOctal, 8), c!.SocketMode);
+    }
+
+    [Theory]
+    [InlineData("rw")]
+    [InlineData("689")]
+    [InlineData("1777")]
+    [InlineData("-1")]
+    public void Socket_mode_invalid_is_fatal(string text)
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_SOCKET_MODE"] = text });
+        Assert.Null(c);
+        Assert.Single(e);
+    }
+
+    [Theory]
+    [InlineData("5", 200)]
+    [InlineData("200", 200)]
+    [InlineData("1500", 1500)]
+    [InlineData("999999", 60000)]
+    public void Interval_is_clamped(string text, int expected)
+    {
+        var (c, _, _) = Load([], new() { ["SYSMON_INTERVAL_MS"] = text });
+        Assert.Equal(expected, c!.IntervalMs);
+    }
+
+    [Fact]
+    public void Interval_non_number_is_fatal()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_INTERVAL_MS"] = "fast" });
+        Assert.Null(c);
+        Assert.Single(e);
+    }
+
+    [Theory]
+    [InlineData("debug", LogLevel.Debug)]
+    [InlineData("INFO", LogLevel.Info)]
+    [InlineData("warn", LogLevel.Warn)]
+    [InlineData("error", LogLevel.Error)]
+    public void Log_level(string text, LogLevel expected)
+    {
+        var (c, _, _) = Load([], new() { ["SYSMON_LOG_LEVEL"] = text });
+        Assert.Equal(expected, c!.LogLevel);
+    }
+
+    [Fact]
+    public void Log_level_invalid_is_fatal()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_LOG_LEVEL"] = "chatty" });
+        Assert.Null(c);
+        Assert.Single(e);
+    }
+
+    [Fact]
+    public void Threshold_errors_are_warnings()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_THRESHOLDS"] = "ram_warn=abc,ram_crit=5" });
+        Assert.Empty(e);
+        Assert.NotEmpty(c!.Warnings);
+        Assert.Equal(5, c.Thresholds.RamCritPct);
+    }
+
+    [Fact]
+    public void Bad_listen_and_unknown_argument_are_fatal_and_never_echo_the_token()
+    {
+        var (c, e, _) = Load(["--bogus", "--http", "tcp://example.com:1"], new() { ["SYSMON_TOKEN"] = "s3cret-token" });
+        Assert.Null(c);
+        Assert.Equal(2, e.Count);
+        Assert.DoesNotContain(e, x => x.Contains("s3cret-token"));
+    }
+
+    [Fact]
+    public void Token_is_kept()
+    {
+        var (c, _, _) = Load([], new() { ["SYSMON_TOKEN"] = "abc" });
+        Assert.Equal("abc", c!.Token);
+    }
+}

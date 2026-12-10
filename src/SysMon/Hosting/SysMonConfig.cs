@@ -1,0 +1,128 @@
+using System.Globalization;
+using SysMon.Monitor;
+
+namespace SysMon.Hosting;
+
+public enum RunMode
+{
+    Stdio,
+    Http,
+}
+
+/// <summary>Validated runtime configuration (spec section 4).</summary>
+public sealed record SysMonConfig(
+    RunMode Mode,
+    ListenAddress? Listen,
+    int SocketMode,
+    string? Token,
+    int IntervalMs,
+    LogLevel LogLevel,
+    Thresholds Thresholds,
+    IReadOnlyList<string> Warnings)
+{
+    public const string DefaultListen = "tcp://127.0.0.1:8765";
+
+    /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
+    internal static readonly string[] EnvNames =
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS"];
+
+    public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
+    {
+        var errors = new List<string>();
+        var warnings = new List<string>();
+
+        string? Env(string name)
+        {
+            var value = getenv(name);
+            return string.IsNullOrEmpty(value) ? null : value;
+        }
+
+        // ---- arguments ----
+        var http = false;
+        string? argAddress = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--http")
+            {
+                http = true;
+                if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) argAddress = args[++i];
+            }
+            else
+            {
+                errors.Add($"unknown argument '{args[i]}'");
+            }
+        }
+
+        var envListen = Env("SYSMON_LISTEN");
+        var mode = http || envListen is not null ? RunMode.Http : RunMode.Stdio;
+
+        ListenAddress? listen = null;
+        if (mode == RunMode.Http)
+        {
+            listen = ListenAddress.Parse(argAddress ?? envListen ?? DefaultListen, out var listenError);
+            if (listen is null) errors.Add(listenError!);
+        }
+
+        // ---- socket mode ----
+        var socketMode = Convert.ToInt32("660", 8);
+        if (Env("SYSMON_SOCKET_MODE") is { } modeText)
+        {
+            if (!TryParseOctalMode(modeText, out socketMode))
+            {
+                errors.Add($"SYSMON_SOCKET_MODE '{modeText}' is not an octal mode between 0 and 0777");
+                socketMode = Convert.ToInt32("660", 8);
+            }
+        }
+
+        // ---- interval ----
+        var interval = 1000;
+        if (Env("SYSMON_INTERVAL_MS") is { } intervalText)
+        {
+            if (long.TryParse(intervalText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var ms))
+                interval = (int)Math.Clamp(ms, 200, 60_000);
+            else
+                errors.Add($"SYSMON_INTERVAL_MS '{intervalText}' is not a number");
+        }
+
+        // ---- log level ----
+        var level = LogLevel.Info;
+        if (Env("SYSMON_LOG_LEVEL") is { } levelText)
+        {
+            switch (levelText.Trim().ToLowerInvariant())
+            {
+                case "debug": level = LogLevel.Debug; break;
+                case "info": level = LogLevel.Info; break;
+                case "warn": level = LogLevel.Warn; break;
+                case "error": level = LogLevel.Error; break;
+                default: errors.Add($"SYSMON_LOG_LEVEL '{levelText}' must be debug, info, warn or error"); break;
+            }
+        }
+
+        // ---- thresholds: problems are warnings, the defaults stay ----
+        var (thresholds, thresholdErrors) = Thresholds.Parse(Env("SYSMON_THRESHOLDS"));
+        warnings.AddRange(thresholdErrors);
+
+        // The token is never echoed in errors or warnings.
+        var token = Env("SYSMON_TOKEN");
+
+        if (errors.Count > 0) return (null, errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, warnings), errors);
+    }
+
+    private static bool TryParseOctalMode(string text, out int mode)
+    {
+        mode = 0;
+        text = text.Trim();
+        if (text.Length is 0 or > 4) return false;
+        var value = 0;
+        foreach (var c in text)
+        {
+            if (c is < '0' or > '7') return false;
+            value = value * 8 + (c - '0');
+        }
+
+        if (value > Convert.ToInt32("777", 8)) return false;
+        mode = value;
+        return true;
+    }
+}
