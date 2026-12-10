@@ -1,5 +1,7 @@
 # sysmon-mcp
 
+[![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
+
 A small, read-only **MCP server** that reports Linux system health (memory, swap, PSI, zram, load,
 earlyoom) to AI coding agents such as **Claude Code** and **GitHub Copilot CLI**. It also pushes a notification
 when the health status changes. Agents can then reduce parallel work (Docker containers, builds, test suites)
@@ -208,11 +210,20 @@ start, no clients). `--version` prints `0.1.0`, plus `+<git commit>` when built 
 dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)
 ```
 
+Prebuilt `linux-x64` and `linux-arm64` binaries are attached to each
+[GitHub Release](https://github.com/felegy/sysmon-mcp/releases) as `sysmon-mcp-<version>-linux-<arch>.tar.gz`,
+together with `SHA256SUMS`. Verify a download with `sha256sum -c --ignore-missing SHA256SUMS` and
+`gh attestation verify <tarball> --repo felegy/sysmon-mcp` (build provenance).
+
 ## Container image
 
 ```bash
 docker build -t sysmon-mcp .
 ```
+
+Or pull the multi-arch (amd64, arm64) image from GitHub Container Registry:
+`docker pull ghcr.io/felegy/sysmon-mcp:<tag>`. Tags: `edge` and `sha-<short>` follow `main`; a release `vX.Y.Z` gets
+`X.Y.Z`, `X.Y` and `latest`.
 
 Two stages: `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` (clang and zlib preinstalled) builds the binary, and
 `mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
