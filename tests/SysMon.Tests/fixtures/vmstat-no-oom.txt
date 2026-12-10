@@ -1,0 +1,2 @@
+nr_free_pages 12345
+pgfault 99
