@@ -416,16 +416,20 @@ Measured on the test VM on 2026-12-10 (HTTP, from the server's request log):
 |---|---|---|---|
 | Claude Code 2.1.335 | modern `2026-07-28` (`client=claude-code/2.1.335` in `_meta`) | **no**, neither `subscriptions/listen` nor a legacy `GET`, in `-p` or interactive mode, although discover advertises `resources.subscribe` | no; works through the socat bridge |
 | Copilot CLI 1.0.124 | modern `2026-07-28` (`client=copilot-cli/1.0.124` in `_meta`) | **no**, in `-p` or interactive mode | no option for it |
-| Codex CLI 0.174.0 | not measured (not signed in) | not measured | no option for it |
+| Codex CLI 0.174.0 | **legacy `2025-06-18`** (`initialize`, `clientInfo` `codex-mcp-client/0.174.0`) | **no** legacy `GET`, in `exec` or interactive mode | no option for it |
 
 Claude Code calls `server/discover`, `tools/list` and `resources/list` at start, then `tools/call` for tools and
 `resources/read` for an `@sysmon:sysmon://health` mention. Copilot CLI calls `server/discover` and `tools/list` at
-start, then `tools/call`; it does not list resources. Because neither client subscribes, an agent learns about memory
+start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
+`notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
+legacy path. Because none of the three clients subscribes, an agent learns about memory
 pressure only when it calls `health` itself: the agent guidance below is what makes the warning reach it.
 
 Copilot can be tried without touching its configuration:
 `copilot --additional-mcp-config @mcp.json --allow-tool sysmon`, with
-`{"mcpServers":{"sysmon":{"type":"http","url":"http://127.0.0.1:8765/mcp","tools":["*"]}}}` in `mcp.json`.
+`{"mcpServers":{"sysmon":{"type":"http","url":"http://127.0.0.1:8765/mcp","tools":["*"]}}}` in `mcp.json`. Codex the
+same way: `codex exec -c 'mcp_servers.sysmon.url="http://127.0.0.1:8765/mcp"' "..."` (also works for the interactive
+`codex`).
 
 To measure a client (again), run this on the VM, once per client:
 
@@ -462,7 +466,7 @@ Add this to `AGENTS.md` / `CLAUDE.md` on agent VMs:
 > Before starting heavy parallel work (many containers, parallel builds/tests), call `sysmon.health`. If the status is `warn`, reduce parallelism; if `critical`, stop starting new work and wait until it is `ok`.
 
 The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field. This
-guidance matters: neither Claude Code nor Copilot CLI opens a push stream (see Observed client behavior), so an agent
+guidance matters: none of Claude Code, Copilot CLI and Codex CLI opens a push stream (see Observed client behavior), so an agent
 sees pressure only when it asks.
 
 ## Security
@@ -548,8 +552,7 @@ specification leaves open:
 - **Stretch goal not implemented:** following the earlyoom journal (see Features).
 - **No `-aot` runtime-deps tag:** the Dockerfile uses `10.0-noble-chiseled` because `10.0-noble-chiseled-aot` does not exist.
 - **Version string:** `--version` includes `+<commit>` in a git checkout.
-- Verified on a test VM and with Claude Code and Copilot CLI: see Deployment and Observed client behavior. Codex is not
-  measured yet.
+- Verified on a test VM and with Claude Code, Copilot CLI and Codex CLI: see Deployment and Observed client behavior.
 
 ## License
 
