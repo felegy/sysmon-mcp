@@ -14,6 +14,13 @@ internal static class Program
             return 0;
         }
 
+        if (args.Length == 1 && args[0] == "--check")
+        {
+            // Only this one variable is read; the environment is never enumerated.
+            return CheckCommand.Run("/", Environment.GetEnvironmentVariable("SYSMON_THRESHOLDS"),
+                Console.Out, Console.Error);
+        }
+
         Console.Error.WriteLine("not implemented yet");
         return 2;
     }
