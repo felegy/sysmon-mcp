@@ -27,6 +27,12 @@ public sealed record HttpServerOptions
 
     public int MaxConnections { get; init; } = 64;
 
+    /// <summary>
+    /// Request body bytes held at once across all connections (8 MiB). A request that would exceed it gets 503 with
+    /// Retry-After. Never less than one maximum body (1,000,000 bytes), so a single request always fits.
+    /// </summary>
+    public long MaxBodyBytesInFlight { get; init; } = 8 * 1024 * 1024;
+
     public int Backlog { get; init; } = 64;
 }
 
@@ -56,6 +62,7 @@ public sealed class McpHttpServer(
     private readonly ConcurrentDictionary<Task, byte> _tasks = new();
     private readonly ConcurrentDictionary<Socket, byte> _sockets = new();
     private readonly SemaphoreSlim _rejectSlots = new(16, 16);
+    private ByteBudget? _bodyBudget;
     private SemaphoreSlim? _slots;
     private Socket? _listener;
     private bool _createdUnixSocket;
@@ -69,6 +76,7 @@ public sealed class McpHttpServer(
     public void Start()
     {
         _slots = new SemaphoreSlim(_options.MaxConnections, _options.MaxConnections);
+        _bodyBudget = new ByteBudget(Math.Max(_options.MaxBodyBytesInFlight, HttpReaderOptions.Default.MaxBodyBytes));
         switch (address)
         {
             case ListenAddress.Tcp tcp:
@@ -271,16 +279,20 @@ public sealed class McpHttpServer(
             using var ns = new NetworkStream(client, ownsSocket: false);
             var started = Stopwatch.GetTimestamp();
             var writer = new HttpResponseWriter(ns, _options.WriteTimeout);
-            var read = await new HttpRequestReader(ns, new HttpReaderOptions(_options.HeaderTimeout, _options.BodyTimeout))
+            var read = await new HttpRequestReader(ns, new HttpReaderOptions(_options.HeaderTimeout, _options.BodyTimeout), _bodyBudget)
                 .ReadAsync(ct).ConfigureAwait(false);
 
             if (read.Request is { } request)
             {
-                await ServeAsync(ns, writer, request, started, ct).ConfigureAwait(false);
+                using var lease = read.Lease;
+                await ServeAsync(ns, writer, request, lease, started, ct).ConfigureAwait(false);
             }
             else if (read.ErrorStatus != 0)
             {
-                await writer.WriteResponseAsync(read.ErrorStatus, null, null, ct).ConfigureAwait(false);
+                if (read.ErrorStatus == 503)
+                    await writer.WriteResponseAsync(503, null, null, ct, "Retry-After: 1").ConfigureAwait(false);
+                else
+                    await writer.WriteResponseAsync(read.ErrorStatus, null, null, ct).ConfigureAwait(false);
                 log.Request(_transportName, null, null, null, RequestLog.Empty, read.ErrorStatus, Stopwatch.GetElapsedTime(started));
                 await LingerAsync(client, ns, ct).ConfigureAwait(false);
             }
@@ -342,7 +354,8 @@ public sealed class McpHttpServer(
     }
 
     private async Task ServeAsync(
-        NetworkStream ns, HttpResponseWriter writer, HttpRequest request, long started, CancellationToken ct)
+        NetworkStream ns, HttpResponseWriter writer, HttpRequest request, BodyLease? lease, long started,
+        CancellationToken ct)
     {
         var protocolHeader = request.Header("mcp-protocol-version");
 
@@ -374,7 +387,7 @@ public sealed class McpHttpServer(
         switch (request.Method)
         {
             case "POST":
-                await ServePostAsync(ns, writer, request, started, protocolHeader, FinishAsync, ct).ConfigureAwait(false);
+                await ServePostAsync(ns, writer, request, lease, started, protocolHeader, FinishAsync, ct).ConfigureAwait(false);
                 break;
             case "GET":
                 await ServeGetAsync(ns, writer, request, started, protocolHeader, FinishAsync, ct).ConfigureAwait(false);
@@ -396,7 +409,7 @@ public sealed class McpHttpServer(
     private delegate Task Finish(int status, RequestLog rl, string? contentType = null, byte[]? body = null);
 
     private async Task ServePostAsync(
-        NetworkStream ns, HttpResponseWriter writer, HttpRequest request, long started,
+        NetworkStream ns, HttpResponseWriter writer, HttpRequest request, BodyLease? lease, long started,
         string? protocolHeader, Finish finish, CancellationToken ct)
     {
         if (request.Header("content-type") is { } contentType)
@@ -411,6 +424,7 @@ public sealed class McpHttpServer(
         }
 
         var outcome = server.Handle(request.Body, new McpRequestContext(TransportKind.Http, request.Headers));
+        lease?.Dispose(); // the body is parsed: a long-lived listen stream must not keep its bytes reserved
         switch (outcome)
         {
             case Reply reply:

@@ -8,8 +8,10 @@ namespace SysMon.Transports.Http;
 /// <see cref="HttpReaderOptions.HeaderTimeout"/> (one deadline for the whole block, not per read, so a client
 /// trickling bytes cannot hold the connection) and the body within <see cref="HttpReaderOptions.BodyTimeout"/>.
 /// The terminator is searched incrementally: only newly received bytes (plus three bytes of overlap) are scanned.
+/// With a <paramref name="budget"/>, the body buffer is taken from it before it is allocated: a request that does not
+/// fit gets 503, and the returned <see cref="HttpReadResult.Lease"/> gives the bytes back when disposed.
 /// </summary>
-public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options)
+public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, ByteBudget? budget = null)
 {
     private static ReadOnlySpan<byte> Terminator => "\r\n\r\n"u8;
 
@@ -70,6 +72,26 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options)
             return HttpReadResult.Fail(411);
         }
 
+        var lease = budget?.TryReserve(length);
+        if (lease is { IsRejected: true }) return HttpReadResult.Fail(503);
+        try
+        {
+            var result = await ReadBodyAsync(method, target, headers, buffer, filled, headerEnd, length, ct).ConfigureAwait(false);
+            if (result.Request is null) return result; // nothing to hold on to: the finally below returns the bytes
+            var held = result with { Lease = lease };
+            lease = null;
+            return held;
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
+
+    private async Task<HttpReadResult> ReadBodyAsync(
+        string method, string target, Dictionary<string, string> headers, byte[] buffer, int filled, int headerEnd,
+        int length, CancellationToken ct)
+    {
         var body = new byte[length];
         var have = Math.Min(filled - headerEnd, length);
         Buffer.BlockCopy(buffer, headerEnd, body, 0, have);

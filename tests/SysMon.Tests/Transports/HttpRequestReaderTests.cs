@@ -183,6 +183,49 @@ public class HttpRequestReaderTests
     }
 
     [Fact]
+    public async Task Body_over_the_shared_budget_is_503_and_takes_nothing()
+    {
+        var budget = new ByteBudget(1000);
+        using var held = budget.TryReserve(900);
+        var s = new DuplexStream();
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 200\r\n\r\n");
+        var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(503, r.ErrorStatus);
+        Assert.Equal(100, budget.Available);
+    }
+
+    [Fact]
+    public async Task Budget_is_held_by_the_lease_and_returned_on_dispose()
+    {
+        var budget = new ByteBudget(1000);
+        var s = new DuplexStream();
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
+        var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.NotNull(r.Request);
+        Assert.Equal(995, budget.Available);
+        r.Lease!.Dispose();
+        Assert.Equal(1000, budget.Available);
+    }
+
+    [Fact]
+    public async Task Budget_is_returned_when_the_body_never_completes()
+    {
+        var budget = new ByteBudget(1000);
+        var s = new DuplexStream();
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc");
+        var timedOut = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(408, timedOut.ErrorStatus);
+        Assert.Equal(1000, budget.Available);
+
+        var closed = new DuplexStream();
+        await closed.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc");
+        closed.Complete();
+        var eof = await new HttpRequestReader(closed, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Null(eof.Request);
+        Assert.Equal(1000, budget.Available);
+    }
+
+    [Fact]
     public async Task Silent_connection_is_closed_without_an_error_response()
     {
         var r = await Read(new DuplexStream());

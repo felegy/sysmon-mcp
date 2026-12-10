@@ -12,9 +12,10 @@ public sealed record HttpRequest(
 
 /// <summary>
 /// Either a request, a protocol error to answer with <see cref="ErrorStatus"/>, or (both null/0) a connection that
-/// closed before sending anything.
+/// closed before sending anything. <see cref="Lease"/> holds the request's body bytes in the server's
+/// <see cref="ByteBudget"/>; the caller disposes it when the body is no longer needed.
 /// </summary>
-public sealed record HttpReadResult(HttpRequest? Request, int ErrorStatus = 0)
+public sealed record HttpReadResult(HttpRequest? Request, int ErrorStatus = 0, BodyLease? Lease = null)
 {
     public static HttpReadResult Closed { get; } = new((HttpRequest?)null);
 
