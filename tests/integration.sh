@@ -252,6 +252,8 @@ legacy_out=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"health","arguments":{}}}' | run_stdio) || true
+# A legacy session also gets a status push when the host is not ok (IO pressure and disk now count): keep responses only.
+legacy_out=$(jq -c 'select(has("id"))' <<<"$legacy_out")
 if [[ $(wc -l <<<"$legacy_out") == 2 ]] \
   && jq -e '.id == 1 and .result.protocolVersion == "2025-06-18"' >/dev/null 2>&1 <<<"$(sed -n 1p <<<"$legacy_out")" \
   && jq -e '.id == 2 and (.result.content[0].text | fromjson | .status | IN("ok","warn","critical"))' >/dev/null 2>&1 <<<"$(sed -n 2p <<<"$legacy_out")"; then

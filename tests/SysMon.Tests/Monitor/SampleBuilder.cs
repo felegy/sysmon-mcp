@@ -10,7 +10,8 @@ internal static class SampleBuilder
     /// <summary>Total 1000 B so that availablePct maps directly onto bytes. swapFreePct null means no swap.</summary>
     public static Sample Make(
         double availablePct = 50, double? swapFreePct = 100, double? some = 0, double? full = 0,
-        bool memory = true, bool psi = true, long? oom = null, DateTimeOffset? at = null)
+        bool memory = true, bool psi = true, long? oom = null, DateTimeOffset? at = null,
+        double? ioFull = null, double? ioSome = 0, IReadOnlyList<DiskMount>? disks = null)
     {
         MemInfo? mem = null;
         if (memory)
@@ -23,6 +24,15 @@ internal static class SampleBuilder
         PsiResource? p = psi
             ? new PsiResource(some is null ? null : new PsiLine(some.Value, 0, 0, 0), full is null ? null : new PsiLine(full.Value, 0, 0, 0))
             : null;
-        return new Sample(at ?? T0, mem, p, oom);
+        PsiResource? io = ioFull is null
+            ? null
+            : new PsiResource(ioSome is null ? null : new PsiLine(ioSome.Value, 0, 0, 0), new PsiLine(ioFull.Value, 0, 0, 0));
+        return new Sample(at ?? T0, mem, p, oom, io, disks ?? []);
     }
+
+    /// <summary>A visible disk with the given free percentages (inodes null like btrfs unless given).</summary>
+    public static DiskMount Disk(string mount, double? availPct = 50, double? inodesFreePct = 50, bool visible = true,
+        string? error = null, bool docker = false) =>
+        new(mount, "ext4", visible, visible ? 1L << 30 : null, visible && availPct is { } a ? (long)(a * (1L << 30) / 100) : null,
+            availPct, inodesFreePct is null ? null : 1000, inodesFreePct, 0, docker, error);
 }

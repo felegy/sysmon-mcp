@@ -20,7 +20,7 @@ public sealed class HealthService(Sampler sampler, Thresholds thresholds, Health
 {
     public HealthReport Check()
     {
-        var sample = sampler.Take();
+        var sample = sampler.Take(freshDisks: true);
         var fresh = HealthAssessor.Assess(sample, thresholds);
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;

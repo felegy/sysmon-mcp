@@ -12,10 +12,13 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
     public PressureInfo Pressure() => new(
         Parse("proc/pressure/cpu", PsiParser.Parse),
         MemoryPressure(),
-        Parse("proc/pressure/io", PsiParser.Parse));
+        IoPressure());
 
     /// <summary>Reads only /proc/pressure/memory (what the monitor needs every tick).</summary>
     public PsiResource? MemoryPressure() => Parse("proc/pressure/memory", PsiParser.Parse);
+
+    /// <summary>Reads only /proc/pressure/io (the monitor reads it every tick).</summary>
+    public PsiResource? IoPressure() => Parse("proc/pressure/io", PsiParser.Parse);
 
     public IReadOnlyList<ZramDevice> Zram()
     {

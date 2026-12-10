@@ -48,15 +48,15 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `sampled_at`. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id |
   | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`; older kills are not covered, use `kernel_oom_kill_total` for the total) |
-  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, kernel OOM kills and status transitions in the window |
-  | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. **`health` does not use disk data yet** |
+  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; `null` without data), kernel OOM kills and status transitions in the window |
+  | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible disks only) |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
 - **Resource:** `sysmon://health` (`application/json`): the same payload as the `health` tool.
@@ -90,10 +90,27 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
+| IO PSI `full avg10` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills) |
+| A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
+| A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
+| A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
 
-The comparisons are strict. The status is the worst of all matching rows. For a status other than `ok`, the last
-reason is the advice: *"reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10%
-free swap"*. These thresholds fire **before** earlyoom does.
+The comparisons are strict (`>` for PSI, `<` for RAM, swap and disks). The status is the worst of all matching rows.
+Reasons show one decimal rounded away from the limit, so the text never contradicts the rule (for example
+`disk /usr/local available 4.9% (< 5%)` for 4.96). Disk rules look only at the filesystems of the `disk` tool
+that are `visible` and have no `error`: hidden filesystems (`visible: false`) and failed `statvfs` calls are ignored.
+Each disk is checked on its own and named in the reason.
+
+For a status other than `ok`, the last reasons are advice lines, one per category that raised, in this order:
+memory (*"reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap"*),
+IO (*"reduce parallel disk-heavy work (image pulls, layer extraction, builds)"*) and disk (*"free disk space before
+starting builds; ask the user before pruning images, volumes or build caches"*). A status that is only held by the
+monitor, with nothing raised in the fresh sample, carries the memory advice. The memory thresholds fire **before**
+earlyoom does.
+
+**Disk data freshness.** Reading mountinfo and calling `statvfs` for every filesystem costs more than a 1 s tick, so
+the monitor loop refreshes its disk list at most every 10 s (the IO pressure and memory are read every tick). Every
+`health` call, read of `sysmon://health` and `--check` reads the disks fresh.
 
 **Worse of fresh sample and monitor state.** Every `health` call (and every read of `sysmon://health`) takes a
 fresh sample. The reported `status` is the worse of that sample and the monitor's hysteresis-held status. If the
@@ -118,12 +135,17 @@ allowed). Spaces around items, keys and values are ignored.
 | `swap_warn` | 15 | `warn` when swap free is below this |
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
+| `io_full_warn` | 10 | `warn` when IO PSI `full avg10` is above this (warn only) |
+| `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
+| `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
+| `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
 
 Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
 warning.
 
 - An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 is skipped.
-- If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults.
+- If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
+  `disk_crit` and `disk_warn`.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
   they are printed to stderr. A bad `SYSMON_THRESHOLDS` never stops the server and never gives exit code 2.
 
@@ -132,7 +154,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -574,7 +596,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 521 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 628 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 56 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

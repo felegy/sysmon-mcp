@@ -10,4 +10,7 @@ public sealed record PeakSummary(
     double? MaxPsiFullAvg10,
     HealthStatus WorstStatus,
     long? KernelOomKills,
-    IReadOnlyList<Transition> Transitions);
+    IReadOnlyList<Transition> Transitions,
+    double? MaxPsiIoFullAvg10 = null,
+    double? MinDiskAvailablePct = null,
+    string? MinDiskMount = null);

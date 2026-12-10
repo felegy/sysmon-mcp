@@ -182,4 +182,148 @@ public sealed class HealthAssessorTests
         Assert.Equal("critical", HealthStatus.Critical.ToWire());
         Assert.True(HealthStatus.Critical > HealthStatus.Warn && HealthStatus.Warn > HealthStatus.Ok);
     }
+
+    [Theory]
+    [InlineData(10.0, HealthStatus.Ok)]
+    [InlineData(10.04, HealthStatus.Warn)]
+    [InlineData(4.4, HealthStatus.Ok)]
+    [InlineData(99.0, HealthStatus.Warn)]
+    public void Io_full_boundary_is_strictly_greater_and_never_critical(double full, HealthStatus expected) =>
+        Assert.Equal(expected, A(Make(ioFull: full)).Status);
+
+    [Fact]
+    public void Io_reason_rounds_up_and_carries_io_advice_only()
+    {
+        var a = A(Make(ioFull: 10.04));
+        Assert.Equal(["IO PSI full avg10=10.1 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.Equal("reduce parallel disk-heavy work (image pulls, layer extraction, builds)", HealthAssessor.IoAdvice);
+    }
+
+    [Fact]
+    public void Io_psi_missing_or_without_full_line_is_skipped()
+    {
+        Assert.Empty(A(Make(ioFull: null)).Reasons);
+        var s = Make() with { IoPressure = new SysMon.Metrics.PsiResource(new SysMon.Metrics.PsiLine(99, 0, 0, 0), null) };
+        Assert.Empty(A(s).Reasons);
+    }
+
+    [Fact]
+    public void Io_threshold_is_configurable()
+    {
+        var t = Thresholds.Default with { IoFullWarn = 2 };
+        Assert.Equal(HealthStatus.Warn, A(Make(ioFull: 4.4), t).Status);
+    }
+
+    [Theory]
+    [InlineData(10.0, HealthStatus.Ok)]
+    [InlineData(9.9, HealthStatus.Warn)]
+    [InlineData(5.0, HealthStatus.Warn)]
+    [InlineData(4.9, HealthStatus.Critical)]
+    [InlineData(0.0, HealthStatus.Critical)]
+    public void Disk_boundaries_are_strictly_less(double avail, HealthStatus expected) =>
+        Assert.Equal(expected, A(Make(disks: [Disk("/usr/local", avail)])).Status);
+
+    [Fact]
+    public void Disk_reason_texts_and_advice()
+    {
+        var crit = A(Make(disks: [Disk("/usr/local", 4.2)]));
+        Assert.Equal(["disk /usr/local available 4.2% (< 5%)", HealthAssessor.DiskAdvice], crit.Reasons);
+        var warn = A(Make(disks: [Disk("/usr/local", 7.5)]));
+        Assert.Equal(["disk /usr/local available 7.5% (< 10%)", HealthAssessor.DiskAdvice], warn.Reasons);
+        Assert.Equal(
+            "free disk space before starting builds; ask the user before pruning images, volumes or build caches",
+            HealthAssessor.DiskAdvice);
+    }
+
+    [Fact]
+    public void Disk_rounding_never_contradicts_the_rule()
+    {
+        var a = A(Make(disks: [Disk("/d", 4.96)]));
+        Assert.Equal("disk /d available 4.9% (< 5%)", a.Reasons[0]);
+        var i = A(Make(disks: [Disk("/d", 50, 9.99)]));
+        Assert.Equal("disk /d inodes free 9.9% (< 10%)", i.Reasons[0]);
+    }
+
+    [Theory]
+    [InlineData(10.0, HealthStatus.Ok)]
+    [InlineData(9.9, HealthStatus.Warn)]
+    [InlineData(0.0, HealthStatus.Warn)]
+    public void Inode_boundary_is_warn_only(double free, HealthStatus expected) =>
+        Assert.Equal(expected, A(Make(disks: [Disk("/d", 50, free)])).Status);
+
+    [Fact]
+    public void Inode_reason_text()
+    {
+        var a = A(Make(disks: [Disk("/usr/local", 50, 3.1)]));
+        Assert.Equal(["disk /usr/local inodes free 3.1% (< 10%)", HealthAssessor.DiskAdvice], a.Reasons);
+    }
+
+    [Fact]
+    public void Invisible_disks_and_disks_with_errors_are_ignored()
+    {
+        var a = A(Make(disks:
+        [
+            Disk("/hidden", null, null, visible: false),
+            Disk("/err", 1, 1, error: "EIO"),
+            Disk("/ok", 60, 60),
+        ]));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+    }
+
+    [Fact]
+    public void Null_inodes_btrfs_and_null_avail_are_not_checked()
+    {
+        var a = A(Make(disks: [Disk("/btrfs", 50, null), Disk("/odd", null, null)]));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+    }
+
+    [Fact]
+    public void Each_disk_is_reported_and_status_is_the_max()
+    {
+        var a = A(Make(disks: [Disk("/a", 8), Disk("/b", 2, 5)]));
+        Assert.Equal(HealthStatus.Critical, a.Status);
+        Assert.Equal(
+        [
+            "disk /a available 8.0% (< 10%)",
+            "disk /b available 2.0% (< 5%)",
+            "disk /b inodes free 5.0% (< 10%)",
+            HealthAssessor.DiskAdvice,
+        ], a.Reasons);
+    }
+
+    [Fact]
+    public void Advice_lines_come_one_per_category_in_memory_io_disk_order()
+    {
+        var a = A(Make(availablePct: 15, ioFull: 20, disks: [Disk("/d", 3), Disk("/e", 50, 1)]));
+        Assert.Equal(HealthStatus.Critical, a.Status);
+        Assert.Equal(
+        [
+            "RAM available 15.0% (< 20%)",
+            "IO PSI full avg10=20.0 (> 10)",
+            "disk /d available 3.0% (< 5%)",
+            "disk /e inodes free 1.0% (< 10%)",
+            HealthAssessor.Advice,
+            HealthAssessor.IoAdvice,
+            HealthAssessor.DiskAdvice,
+        ], a.Reasons);
+    }
+
+    [Fact]
+    public void Only_the_raised_categories_get_advice()
+    {
+        var io = A(Make(ioFull: 20));
+        Assert.DoesNotContain(HealthAssessor.Advice, io.Reasons);
+        Assert.DoesNotContain(HealthAssessor.DiskAdvice, io.Reasons);
+        var mem = A(Make(availablePct: 15, ioFull: 1, disks: [Disk("/d", 90)]));
+        Assert.Equal([ "RAM available 15.0% (< 20%)", HealthAssessor.Advice], mem.Reasons);
+    }
+
+    [Fact]
+    public void Missing_meminfo_alone_earns_no_memory_advice_but_io_still_does()
+    {
+        var a = A(Make(memory: false, ioFull: 30));
+        Assert.Equal(["meminfo unavailable", "IO PSI full avg10=30.0 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+    }
 }

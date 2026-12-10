@@ -15,6 +15,10 @@ public static class PeaksPayload
         PayloadUtil.Number(w, "min_swap_free_pct", s.MinSwapFreePct);
         PayloadUtil.Number(w, "max_psi_some_avg10", s.MaxPsiSomeAvg10);
         PayloadUtil.Number(w, "max_psi_full_avg10", s.MaxPsiFullAvg10);
+        PayloadUtil.Number(w, "max_psi_io_full_avg10", s.MaxPsiIoFullAvg10);
+        PayloadUtil.Number(w, "min_disk_avail_pct", s.MinDiskAvailablePct);
+        if (s.MinDiskMount is null) w.WriteNull("min_disk_mount");
+        else w.WriteString("min_disk_mount", s.MinDiskMount);
         w.WriteString("worst_status", s.WorstStatus.ToWire());
         PayloadUtil.Long(w, "kernel_oom_kills", s.KernelOomKills);
         w.WriteStartArray("transitions");

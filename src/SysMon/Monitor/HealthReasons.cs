@@ -9,15 +9,18 @@ public static class HealthReasons
     public const int CalmSamples = 5;
 
     /// <summary>
-    /// The fresh reasons without the advice line; a "recovering" line when <paramref name="held"/> is worse than the
-    /// fresh status; then the advice line, exactly once, whenever <paramref name="status"/> is not ok.
+    /// The fresh reasons without the advice lines; a "recovering" line when <paramref name="held"/> is worse than the
+    /// fresh status; then the fresh cause-specific advice lines (memory, IO, disk order). If the status is not ok but
+    /// the fresh assessment raised nothing (a held status), the memory advice stands in, so there is always advice.
     /// </summary>
     public static List<string> Combine(HealthStatus status, Assessment fresh, HealthStatus? held)
     {
-        var reasons = fresh.Reasons.Where(r => r != HealthAssessor.Advice).ToList();
+        var reasons = fresh.Reasons.Where(r => !HealthAssessor.IsAdvice(r)).ToList();
         if (held is { } worse && worse > fresh.Status)
             reasons.Add($"recovering: status held at {worse.ToWire()} until {CalmSamples} calmer samples");
-        if (status != HealthStatus.Ok) reasons.Add(HealthAssessor.Advice);
+        var advice = fresh.Reasons.Where(HealthAssessor.IsAdvice).ToList();
+        if (status != HealthStatus.Ok && advice.Count == 0) advice.Add(HealthAssessor.Advice);
+        reasons.AddRange(advice);
         return reasons;
     }
 }
