@@ -1,0 +1,775 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using SysMon.Hosting;
+using SysMon.Push;
+using SysMon.Tests.Protocol;
+using SysMon.Transports.Http;
+
+namespace SysMon.Tests.Transports;
+
+internal sealed record RawResponse(int Status, Dictionary<string, string> Headers, string Body, string Raw);
+
+/// <summary>A minimal raw-socket HTTP client (TCP or Unix) so the server sees exactly the bytes the test sends.</summary>
+internal sealed class RawClient : IDisposable
+{
+    private readonly Socket _socket;
+    private readonly StringBuilder _received = new();
+    private readonly byte[] _buffer = new byte[8192];
+
+    private RawClient(Socket socket) => _socket = socket;
+
+    public static async Task<RawClient> ConnectAsync(EndPoint endpoint)
+    {
+        var family = endpoint is UnixDomainSocketEndPoint ? AddressFamily.Unix : endpoint.AddressFamily;
+        var socket = new Socket(family, SocketType.Stream, family == AddressFamily.Unix ? ProtocolType.Unspecified : ProtocolType.Tcp);
+        await socket.ConnectAsync(endpoint, TestContext.Current.CancellationToken);
+        return new RawClient(socket);
+    }
+
+    public string Received => _received.ToString();
+
+    public async Task SendAsync(string text) =>
+        await _socket.SendAsync(Encoding.UTF8.GetBytes(text), TestContext.Current.CancellationToken);
+
+    public static string Request(string method, string path, string? body = null, params string[] headers)
+    {
+        var sb = new StringBuilder();
+        sb.Append(method).Append(' ').Append(path).Append(" HTTP/1.1\r\nHost: localhost\r\n");
+        foreach (var h in headers) sb.Append(h).Append("\r\n");
+        if (body is not null) sb.Append("Content-Length: ").Append(Encoding.UTF8.GetByteCount(body)).Append("\r\n");
+        sb.Append("\r\n").Append(body);
+        return sb.ToString();
+    }
+
+    /// <summary>Reads until the peer closes (a Connection: close response) and parses it.</summary>
+    public async Task<RawResponse> ReadResponseAsync()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            var n = await _socket.ReceiveAsync(_buffer, cts.Token);
+            if (n == 0) break;
+            _received.Append(Encoding.UTF8.GetString(_buffer, 0, n));
+        }
+
+        return Parse(_received.ToString());
+    }
+
+    /// <summary>Reads until the received text contains <paramref name="marker"/>; fails the test after 5 s.</summary>
+    public async Task<string> ReadUntilAsync(string marker)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(5));
+        while (!_received.ToString().Contains(marker, StringComparison.Ordinal))
+        {
+            var n = await _socket.ReceiveAsync(_buffer, cts.Token);
+            if (n == 0) Assert.Fail($"connection closed before '{marker}'; received: {_received}");
+            _received.Append(Encoding.UTF8.GetString(_buffer, 0, n));
+        }
+
+        return _received.ToString();
+    }
+
+    /// <summary>The data: payloads received so far, parsed.</summary>
+    public List<JsonDocument> Events() => [.. BodyText().Split("\n\n")
+        .Select(e => e.Trim()).Where(e => e.StartsWith("data: ", StringComparison.Ordinal))
+        .Select(e => JsonDocument.Parse(e["data: ".Length..]))];
+
+    private string BodyText()
+    {
+        var text = _received.ToString();
+        var split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        return split < 0 ? "" : text[(split + 4)..];
+    }
+
+    public async Task<JsonDocument> NextEventAsync(int index)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Events().Count <= index)
+        {
+            if (DateTime.UtcNow > deadline) Assert.Fail($"no event #{index}; received: {_received}");
+            await ReadMoreAsync();
+        }
+
+        return Events()[index];
+    }
+
+    private async Task ReadMoreAsync()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(5));
+        var n = await _socket.ReceiveAsync(_buffer, cts.Token);
+        if (n == 0) Assert.Fail($"connection closed; received: {_received}");
+        _received.Append(Encoding.UTF8.GetString(_buffer, 0, n));
+    }
+
+    /// <summary>True when the peer has closed the connection (reads until EOF within the timeout).</summary>
+    public async Task<bool> ReachesEofAsync(TimeSpan timeout)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            while (true)
+            {
+                var n = await _socket.ReceiveAsync(_buffer, cts.Token);
+                if (n == 0) return true;
+                _received.Append(Encoding.UTF8.GetString(_buffer, 0, n));
+            }
+        }
+        catch (OperationCanceledException) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    public static RawResponse Parse(string raw)
+    {
+        var split = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        var head = split < 0 ? raw : raw[..split];
+        var body = split < 0 ? "" : raw[(split + 4)..];
+        var lines = head.Split("\r\n");
+        var status = int.Parse(lines[0].Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in lines.Skip(1))
+        {
+            var c = line.IndexOf(':');
+            headers[line[..c]] = line[(c + 1)..].Trim();
+        }
+
+        return new RawResponse(status, headers, body, raw);
+    }
+
+    public void Dispose() => _socket.Dispose();
+}
+
+internal sealed class HttpHarness : IAsyncDisposable
+{
+    private readonly string? _dir;
+    private readonly CancellationTokenSource _stop = new();
+
+    private HttpHarness(TestRig rig, bool unix, string? token, HttpServerOptions? options, int socketMode)
+    {
+        Rig = rig;
+        LogOut = new StringWriter();
+        Log = new Log(LogOut, LogLevel.Debug);
+        Hub = new SubscriberHub(Log);
+        if (rig.Monitor is { } monitor) monitor.Changed += Hub.OnChanged;
+
+        ListenAddress address;
+        if (unix)
+        {
+            _dir = Path.Combine(Path.GetTempPath(), "sysmon-t-" + Guid.NewGuid().ToString("N")[..10]);
+            Directory.CreateDirectory(_dir);
+            SocketPath = Path.Combine(_dir, "s.sock");
+            address = new ListenAddress.Unix(SocketPath);
+        }
+        else
+        {
+            address = new ListenAddress.Tcp(IPAddress.Loopback, 0);
+        }
+
+        Server = new McpHttpServer(address, socketMode, token, rig.Server, Hub, rig.Health, rig.Monitor, Log, options);
+    }
+
+    public TestRig Rig { get; }
+
+    public StringWriter LogOut { get; }
+
+    public Log Log { get; }
+
+    public SubscriberHub Hub { get; }
+
+    public McpHttpServer Server { get; }
+
+    public string? SocketPath { get; }
+
+    public Task? Run { get; private set; }
+
+    public EndPoint Endpoint => SocketPath is not null ? new UnixDomainSocketEndPoint(SocketPath) : Server.LocalEndPoint!;
+
+    public static HttpHarness Start(
+        bool unix, TestRig? rig = null, string? token = null, HttpServerOptions? options = null,
+        int socketMode = 0x1B0 /* 0660 */)
+    {
+        var h = new HttpHarness(rig ?? new TestRig(calmRoot: true), unix, token, options, socketMode);
+        h.Server.Start();
+        h.Run = h.Server.RunAsync(h._stop.Token);
+        return h;
+    }
+
+    public Task<RawClient> ConnectAsync() => RawClient.ConnectAsync(Endpoint);
+
+    public async Task<RawResponse> SendAsync(string method, string path, string? body = null, params string[] headers)
+    {
+        using var c = await ConnectAsync();
+        await c.SendAsync(RawClient.Request(method, path, body, headers));
+        return await c.ReadResponseAsync();
+    }
+
+    public async Task StopAsync()
+    {
+        await _stop.CancelAsync();
+        if (Run is not null) await Run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        if (Run is not null)
+        {
+            try
+            {
+                await Run.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+
+        Server.Dispose();
+        Rig.Dispose();
+        _stop.Dispose();
+        if (_dir is not null && Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    // ---- request helpers ----
+
+    public static string[] Modern(string method, params string[] more) =>
+        ["Content-Type: application/json", "MCP-Protocol-Version: " + TestRig.M, "Mcp-Method: " + method, .. more];
+
+    public static string Json(RawResponse r) => r.Body;
+}
+
+public class McpHttpServerTests
+{
+    public static TheoryData<bool> Transports => new() { false, true };
+
+    private static HttpServerOptions Fast => new()
+    {
+        Keepalive = TimeSpan.FromMilliseconds(150),
+        HeaderTimeout = TimeSpan.FromMilliseconds(300),
+        BodyTimeout = TimeSpan.FromMilliseconds(300),
+        WriteTimeout = TimeSpan.FromSeconds(1),
+        DrainTimeout = TimeSpan.FromSeconds(1),
+    };
+
+    private static readonly string Discover = TestRig.ModernBody("server/discover");
+
+    private static string ListenBody(string id = "1") =>
+        TestRig.ModernBody("subscriptions/listen", "\"notifications\":{\"resourceSubscriptions\":[\"sysmon://health\"]},", id);
+
+    // ---- plain request/response ----
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Post_modern_discover(bool unix)
+    {
+        await using var h = HttpHarness.Start(unix, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+        Assert.Equal(200, r.Status);
+        Assert.Equal("application/json", r.Headers["Content-Type"]);
+        Assert.Equal("close", r.Headers["Connection"]);
+        using var doc = JsonDocument.Parse(r.Body);
+        Assert.Equal("complete", doc.RootElement.GetProperty("result").GetProperty("resultType").GetString());
+        Assert.Equal(r.Body.Length, int.Parse(r.Headers["Content-Length"], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains($"transport={(unix ? "unix" : "tcp")} http_method=POST path=/mcp mcp_protocol_version={TestRig.M} rpc_method=server/discover",
+            h.LogOut.ToString());
+        Assert.Contains("status=200", h.LogOut.ToString());
+    }
+
+    [Fact]
+    public async Task Query_string_is_ignored_for_routing()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp?x=1", Discover, HttpHarness.Modern("server/discover"));
+        Assert.Equal(200, r.Status);
+    }
+
+    [Fact]
+    public async Task Modern_header_mismatch_is_400_with_the_jsonrpc_error()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("tools/list"));
+        Assert.Equal(400, r.Status);
+        using var doc = JsonDocument.Parse(r.Body);
+        Assert.Equal(-32020, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task Legacy_initialize_over_http()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}";
+        var r = await h.SendAsync("POST", "/mcp", body, "Content-Type: application/json");
+        Assert.Equal(200, r.Status);
+        Assert.False(r.Headers.ContainsKey("Mcp-Session-Id"));
+    }
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Wrong_path_is_404(bool unix)
+    {
+        await using var h = HttpHarness.Start(unix, options: Fast);
+        Assert.Equal(404, (await h.SendAsync("POST", "/other", Discover, HttpHarness.Modern("server/discover"))).Status);
+        Assert.Equal(404, (await h.SendAsync("GET", "/")).Status);
+        Assert.Equal(404, (await h.SendAsync("POST", "/mcp/", Discover, HttpHarness.Modern("server/discover"))).Status);
+    }
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Origin_header_is_403(bool unix)
+    {
+        await using var h = HttpHarness.Start(unix, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp", Discover,
+            [.. HttpHarness.Modern("server/discover"), "Origin: http://evil.example"]);
+        Assert.Equal(403, r.Status);
+        Assert.DoesNotContain("evil.example", h.LogOut.ToString()); // only present/absent matters
+    }
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Token_is_enforced(bool unix)
+    {
+        const string token = "s3cr3t-token-value";
+        await using var h = HttpHarness.Start(unix, token: token, options: Fast);
+        var modern = HttpHarness.Modern("server/discover");
+
+        var missing = await h.SendAsync("POST", "/mcp", Discover, modern);
+        Assert.Equal(401, missing.Status);
+        Assert.Equal("Bearer", missing.Headers["WWW-Authenticate"]);
+
+        Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: Bearer wrong"])).Status);
+        Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: Bearer " + token + "x"])).Status);
+        Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: Bearer " + token[..^1]])).Status);
+        Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: " + token])).Status);
+        Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: bearer " + token])).Status);
+        Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: Bearer " + token])).Status);
+
+        var log = h.LogOut.ToString();
+        Assert.DoesNotContain(token, log);
+        Assert.DoesNotContain("Bearer", log);
+        Assert.DoesNotContain("wrong", log);
+    }
+
+    [Fact]
+    public async Task Check_order_is_path_then_origin_then_token_then_method()
+    {
+        await using var h = HttpHarness.Start(false, token: "t", options: Fast);
+        Assert.Equal(404, (await h.SendAsync("DELETE", "/nope", null, "Origin: x")).Status);
+        Assert.Equal(403, (await h.SendAsync("DELETE", "/mcp", null, "Origin: x")).Status);
+        Assert.Equal(401, (await h.SendAsync("DELETE", "/mcp")).Status);
+        var r = await h.SendAsync("DELETE", "/mcp", null, "Authorization: Bearer t");
+        Assert.Equal(405, r.Status);
+        Assert.Equal("GET, POST", r.Headers["Allow"]);
+    }
+
+    [Theory]
+    [InlineData("PUT")]
+    [InlineData("DELETE")]
+    [InlineData("OPTIONS")]
+    [InlineData("HEAD")]
+    public async Task Other_methods_are_405(string method)
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var r = await h.SendAsync(method, "/mcp");
+        Assert.Equal(405, r.Status);
+        Assert.Equal("GET, POST", r.Headers["Allow"]);
+    }
+
+    [Fact]
+    public async Task Wrong_content_type_is_415_and_parameters_are_allowed()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var plain = await h.SendAsync("POST", "/mcp", Discover, "Content-Type: text/plain", "MCP-Protocol-Version: " + TestRig.M, "Mcp-Method: server/discover");
+        Assert.Equal(415, plain.Status);
+        var charset = await h.SendAsync("POST", "/mcp", Discover, "Content-Type: Application/JSON; charset=utf-8",
+            "MCP-Protocol-Version: " + TestRig.M, "Mcp-Method: server/discover");
+        Assert.Equal(200, charset.Status);
+    }
+
+    [Fact]
+    public async Task Notification_is_202_with_an_empty_body()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+            "Content-Type: application/json");
+        Assert.Equal(202, r.Status);
+        Assert.Equal("", r.Body);
+        Assert.Equal("0", r.Headers["Content-Length"]);
+    }
+
+    [Fact]
+    public async Task Cancel_notification_over_http_is_202()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var r = await h.SendAsync("POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}",
+            "Content-Type: application/json");
+        Assert.Equal(202, r.Status);
+    }
+
+    [Fact]
+    public async Task Too_large_and_chunked_and_missing_length()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using (var c = await h.ConnectAsync())
+        {
+            await c.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n");
+            Assert.Equal(413, (await c.ReadResponseAsync()).Status);
+        }
+
+        using (var c = await h.ConnectAsync())
+        {
+            await c.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n");
+            Assert.Equal(411, (await c.ReadResponseAsync()).Status);
+        }
+
+        using (var c = await h.ConnectAsync())
+        {
+            await c.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\n\r\n");
+            Assert.Equal(411, (await c.ReadResponseAsync()).Status);
+        }
+
+        var big = await h.SendAsync("POST", "/mcp", null, "X-Big: " + new string('a', 17_000));
+        Assert.Equal(431, big.Status);
+    }
+
+    [Fact]
+    public async Task Garbage_is_400_and_the_server_keeps_serving()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using (var c = await h.ConnectAsync())
+        {
+            await c.SendAsync("\u0001\u0002 nonsense\r\n\r\n");
+            Assert.Equal(400, (await c.ReadResponseAsync()).Status);
+        }
+
+        Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
+    }
+
+    [Fact]
+    public async Task Expect_100_continue_works_end_to_end()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using var c = await h.ConnectAsync();
+        var head = RawClient.Request("POST", "/mcp", Discover, [.. HttpHarness.Modern("server/discover"), "Expect: 100-continue"]);
+        var split = head.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
+        await c.SendAsync(head[..split]);
+        await c.ReadUntilAsync("100 Continue\r\n\r\n");
+        await c.SendAsync(head[split..]);
+        var r = await c.ReadResponseAsync();
+        Assert.Contains("200 OK", r.Raw);
+    }
+
+    // ---- slowloris and limits ----
+
+    [Fact]
+    public async Task Slow_header_is_cut_off_by_the_overall_deadline()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using var c = await h.ConnectAsync();
+        await c.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\n");
+        var r = await c.ReadResponseAsync();
+        Assert.Equal(408, r.Status);
+    }
+
+    [Fact]
+    public async Task Silent_connection_is_closed_quietly()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using var c = await h.ConnectAsync();
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal("", c.Received);
+    }
+
+    [Fact]
+    public async Task Connection_limit_answers_503_with_retry_after()
+    {
+        var options = Fast with { MaxConnections = 2, HeaderTimeout = TimeSpan.FromSeconds(5) };
+        await using var h = HttpHarness.Start(false, options: options);
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        await Task.Delay(100, TestContext.Current.CancellationToken); // let the server accept both
+
+        var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+        Assert.Equal(503, r.Status);
+        Assert.Equal("1", r.Headers["Retry-After"]);
+    }
+
+    // ---- SSE: modern listen ----
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Listen_streams_ack_push_and_completion(bool unix)
+    {
+        var rig = new TestRig(monitorScript: TestRig.CritThenOk());
+        await using var h = HttpHarness.Start(unix, rig, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        using var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody("7"), HttpHarness.Modern("subscriptions/listen")));
+
+        using var ack = await c.NextEventAsync(0);
+        var head = c.Received;
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", head);
+        Assert.Contains("Content-Type: text/event-stream\r\n", head);
+        Assert.Contains("Cache-Control: no-cache\r\n", head);
+        Assert.Contains("X-Accel-Buffering: no\r\n", head);
+        Assert.Contains("Connection: close\r\n", head);
+        Assert.DoesNotContain("Content-Length", head);
+        Assert.DoesNotContain("chunked", head);
+        Assert.Equal("notifications/subscriptions/acknowledged", ack.RootElement.GetProperty("method").GetString());
+        Assert.Equal(1, h.Hub.Count);
+
+        rig.Monitor!.Tick(); // ok -> critical
+        using var push = await c.NextEventAsync(1);
+        Assert.Equal("notifications/resources/updated", push.RootElement.GetProperty("method").GetString());
+        Assert.Equal(7, push.RootElement.GetProperty("params").GetProperty("_meta")
+            .GetProperty("io.modelcontextprotocol/subscriptionId").GetInt32());
+
+        await h.StopAsync();
+        using var done = await c.NextEventAsync(2);
+        Assert.Equal(7, done.RootElement.GetProperty("id").GetInt32());
+        Assert.Equal("complete", done.RootElement.GetProperty("result").GetProperty("resultType").GetString());
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.Contains("msg=push kind=resources_updated", h.LogOut.ToString());
+        Assert.Contains("reason=shutdown", h.LogOut.ToString());
+    }
+
+    [Fact]
+    public async Task Keepalive_comment_is_sent_when_idle()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        using var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen")));
+        await c.ReadUntilAsync("\n\n:\n\n");
+    }
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Client_disconnect_removes_the_subscription(bool unix)
+    {
+        await using var h = HttpHarness.Start(unix, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen")));
+        using (await c.NextEventAsync(0))
+        {
+        }
+
+        Assert.Equal(1, h.Hub.Count);
+        c.Dispose();
+        for (var i = 0; i < 300 && h.Hub.Count != 0; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.Equal(0, h.Hub.Count);
+        Assert.Contains("reason=client_closed", h.LogOut.ToString());
+    }
+
+    [Fact]
+    public async Task Listen_with_a_full_hub_is_503()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        for (var i = 0; i < 32; i++) Assert.True(h.Hub.TryAdd(SubscriptionKind.LegacyStream, null, out _));
+        var r = await h.SendAsync("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen"));
+        Assert.Equal(503, r.Status);
+        Assert.Equal("1", r.Headers["Retry-After"]);
+    }
+
+    // ---- SSE: legacy GET ----
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task Get_stream_starts_with_the_current_status_then_pushes(bool unix)
+    {
+        var rig = new TestRig(calmRoot: true, monitorScript: TestRig.CritThenOk());
+        await using var h = HttpHarness.Start(unix, rig, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        using var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream"));
+
+        using var first = await c.NextEventAsync(0);
+        Assert.Equal("notifications/message", first.RootElement.GetProperty("method").GetString());
+        Assert.Equal("ok", first.RootElement.GetProperty("params").GetProperty("data").GetProperty("status").GetString());
+        Assert.Contains("Content-Type: text/event-stream", c.Received);
+        Assert.DoesNotContain("\nid:", c.Received); // no event ids
+
+        rig.Monitor!.Tick();
+        using var push = await c.NextEventAsync(1);
+        Assert.Equal("critical", push.RootElement.GetProperty("params").GetProperty("data").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Get_first_event_uses_the_monitors_effective_status_when_there_is_one()
+    {
+        var rig = new TestRig(calmRoot: true, monitorScript: TestRig.CritThenOk(), ticks: 1);
+        await using var h = HttpHarness.Start(false, rig, options: Fast);
+        using var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream", "Last-Event-ID: 5"));
+        using var first = await c.NextEventAsync(0);
+        Assert.Equal("critical", first.RootElement.GetProperty("params").GetProperty("data").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Get_without_event_stream_accept_is_406()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        Assert.Equal(406, (await h.SendAsync("GET", "/mcp")).Status);
+        Assert.Equal(406, (await h.SendAsync("GET", "/mcp", null, "Accept: application/json")).Status);
+    }
+
+    [Fact]
+    public async Task Get_stream_ends_cleanly_on_shutdown_without_a_completion_message()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        using var c = await h.ConnectAsync();
+        await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream"));
+        using (await c.NextEventAsync(0))
+        {
+        }
+
+        await h.StopAsync();
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.Single(c.Events());
+    }
+
+    // ---- shutdown and sockets ----
+
+    [Fact]
+    public async Task Stop_closes_the_listener_so_new_connections_fail()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var endpoint = h.Endpoint;
+        await h.StopAsync();
+        await Assert.ThrowsAnyAsync<SocketException>(async () =>
+        {
+            using var c = await RawClient.ConnectAsync(endpoint);
+        });
+    }
+
+    [Fact]
+    public async Task Unix_socket_has_the_requested_mode_and_is_removed_on_dispose()
+    {
+        var h = HttpHarness.Start(true, options: Fast, socketMode: 0x180 /* 0600 */);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(h.SocketPath!));
+        await h.DisposeAsync();
+        Assert.Equal(UnixFile.Kind.Missing, UnixFile.GetKind(h.SocketPath!));
+    }
+
+    [Fact]
+    public async Task A_stale_socket_file_is_replaced()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sysmon-stale-" + Guid.NewGuid().ToString("N")[..10]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "s.sock");
+            var original = Path.Combine(dir, "original.sock");
+            using (var stale = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+            {
+                stale.Bind(new UnixDomainSocketEndPoint(original));
+                // .NET unlinks a bound socket's path on dispose; a hard link keeps the (now dead) inode, like a crash would.
+                using var ln = System.Diagnostics.Process.Start("ln", [original, path])!;
+                await ln.WaitForExitAsync(TestContext.Current.CancellationToken);
+                Assert.Equal(0, ln.ExitCode);
+            }
+
+            Assert.Equal(UnixFile.Kind.Socket, UnixFile.GetKind(path));
+
+            using var rig = new TestRig(calmRoot: true);
+            var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
+            using var server = new McpHttpServer(new ListenAddress.Unix(path), 0x1B0, null, rig.Server, hub, rig.Health, null,
+                new Log(TextWriter.Null, LogLevel.Error), Fast);
+            server.Start();
+            using var cts = new CancellationTokenSource();
+            var run = server.RunAsync(cts.Token);
+
+            using var c = await RawClient.ConnectAsync(new UnixDomainSocketEndPoint(path));
+            await c.SendAsync(RawClient.Request("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
+            Assert.Equal(200, (await c.ReadResponseAsync()).Status);
+
+            await cts.CancelAsync();
+            await run.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_regular_file_at_the_socket_path_makes_startup_fail_and_is_kept()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sysmon-file-" + Guid.NewGuid().ToString("N")[..10]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "precious.txt");
+            File.WriteAllText(path, "keep me");
+            using var rig = new TestRig(calmRoot: true);
+            var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
+            using var server = new McpHttpServer(new ListenAddress.Unix(path), 0x1B0, null, rig.Server, hub, rig.Health, null,
+                new Log(TextWriter.Null, LogLevel.Error));
+            var ex = Assert.Throws<InvalidOperationException>(server.Start);
+            Assert.Contains("not a socket", ex.Message);
+            Assert.Equal("keep me", File.ReadAllText(path));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void A_directory_at_the_socket_path_makes_startup_fail()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sysmon-dir-" + Guid.NewGuid().ToString("N")[..10]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var rig = new TestRig(calmRoot: true);
+            var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
+            using var server = new McpHttpServer(new ListenAddress.Unix(dir), 0x1B0, null, rig.Server, hub, rig.Health, null,
+                new Log(TextWriter.Null, LogLevel.Error));
+            Assert.Throws<InvalidOperationException>(server.Start);
+            Assert.True(Directory.Exists(dir));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task A_live_socket_is_not_stolen()
+    {
+        await using var first = HttpHarness.Start(true, options: Fast);
+        using var rig = new TestRig(calmRoot: true);
+        var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
+        using var second = new McpHttpServer(new ListenAddress.Unix(first.SocketPath!), 0x1B0, null, rig.Server, hub, rig.Health, null,
+            new Log(TextWriter.Null, LogLevel.Error));
+        Assert.Throws<InvalidOperationException>(second.Start);
+        Assert.Equal(UnixFile.Kind.Socket, UnixFile.GetKind(first.SocketPath!));
+        Assert.Equal(200, (await first.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
+    }
+
+    [Fact]
+    public async Task A_server_that_did_not_create_the_socket_does_not_delete_it_on_dispose()
+    {
+        await using var first = HttpHarness.Start(true, options: Fast);
+        using var rig = new TestRig(calmRoot: true);
+        var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
+        var second = new McpHttpServer(new ListenAddress.Unix(first.SocketPath!), 0x1B0, null, rig.Server, hub, rig.Health, null,
+            new Log(TextWriter.Null, LogLevel.Error));
+        Assert.Throws<InvalidOperationException>(second.Start);
+        second.Dispose();
+        Assert.Equal(UnixFile.Kind.Socket, UnixFile.GetKind(first.SocketPath!));
+    }
+
+    [Fact]
+    public async Task Concurrent_requests_all_succeed()
+    {
+        await using var h = HttpHarness.Start(false, options: Fast);
+        var tasks = Enumerable.Range(0, 30).Select(_ =>
+            h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
+        var all = await Task.WhenAll(tasks);
+        Assert.All(all, r => Assert.Equal(200, r.Status));
+    }
+}

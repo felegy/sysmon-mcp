@@ -10,6 +10,8 @@
     <PublishAot>true</PublishAot>
     <IsAotCompatible>true</IsAotCompatible>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Only for the source-generated LibraryImport stub of statx (see UnixFile); no unsafe code of our own -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OptimizationPreference>Size</OptimizationPreference>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <StripSymbols>true</StripSymbols>

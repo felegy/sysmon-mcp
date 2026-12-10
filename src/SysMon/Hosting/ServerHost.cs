@@ -4,6 +4,7 @@ using SysMon.Protocol;
 using SysMon.Protocol.Tools;
 using SysMon.Push;
 using SysMon.Transports;
+using SysMon.Transports.Http;
 
 namespace SysMon.Hosting;
 
@@ -64,6 +65,7 @@ public sealed class ServerHost
         using var onStop = stop.Register(() => Hub.CompleteAll(EndReason.Shutdown));
 
         var exit = 0;
+        McpHttpServer? http = null;
         try
         {
             // Step 2: the transport flushes the endings (it waits at most 2 s) and returns.
@@ -73,7 +75,10 @@ public sealed class ServerHost
                 await transport.RunAsync(stop).ConfigureAwait(false);
             }
             else
-                exit = await RunHttpAsync(stop).ConfigureAwait(false);
+            {
+                http = new McpHttpServer(_config.Listen!, _config.SocketMode, _config.Token, Server, Hub, Health, Monitor, _log);
+                exit = await RunHttpAsync(http, stop).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -90,15 +95,30 @@ public sealed class ServerHost
                 _log.Warn("monitor did not stop in time");
             }
 
-            _log.Info("stopped", ("reason", stop.IsCancellationRequested ? "signal" : "stdin_eof"));
+            // Step 4: close the listener and remove the Unix socket file.
+            http?.Dispose();
+
+            _log.Info("stopped", ("reason", exit != 0 ? "error" : stop.IsCancellationRequested || _config.Mode == RunMode.Http ? "signal" : "stdin_eof"));
         }
 
         return exit;
     }
 
-    private Task<int> RunHttpAsync(CancellationToken stop)
+    private async Task<int> RunHttpAsync(McpHttpServer http, CancellationToken stop)
     {
-        _log.Error("http transport is not available yet");
-        return Task.FromResult(2);
+        try
+        {
+            http.Start();
+        }
+        catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or InvalidOperationException
+                                      or UnauthorizedAccessException)
+        {
+            _log.Error("cannot listen", ("listen", _config.Listen?.ToString()), ("error", e.Message));
+            return 1;
+        }
+
+        _log.Info("listening", ("endpoint", http.LocalEndPoint?.ToString()));
+        await http.RunAsync(stop).ConfigureAwait(false);
+        return 0;
     }
 }
