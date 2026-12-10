@@ -15,13 +15,17 @@ internal sealed class StdioHarness : IDisposable
     private readonly StreamReader _reader;
     private readonly CancellationTokenSource _stop = new();
     private readonly StdioTransport _transport;
+    private readonly TextWriter _logSync;
 
     public StdioHarness(TestRig rig)
     {
         Log = new StringWriter();
-        Hub = new SubscriberHub(new Log(Log, LogLevel.Debug));
+        // Writes go through a synchronized wrapper (it locks on itself), so LogText can read under the same lock.
+        _logSync = TextWriter.Synchronized(Log);
+        var log = new Log(_logSync, LogLevel.Debug);
+        Hub = new SubscriberHub(log);
         if (rig.Monitor is { } monitor) monitor.Changed += Hub.OnChanged;
-        _transport = new StdioTransport(_in.Reader.AsStream(), _out.Writer.AsStream(), rig.Server, Hub, new Log(Log, LogLevel.Debug));
+        _transport = new StdioTransport(_in.Reader.AsStream(), _out.Writer.AsStream(), rig.Server, Hub, log);
         Run = _transport.RunAsync(_stop.Token);
         _reader = new StreamReader(_out.Reader.AsStream(), Encoding.UTF8);
     }
@@ -55,6 +59,22 @@ internal sealed class StdioHarness : IDisposable
     public async Task<string?> ReadRawAsync() =>
         await _reader.ReadLineAsync(TestContext.Current.CancellationToken)
             .AsTask().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// Waits up to 5 s for <paramref name="text"/> in the log. The transport logs a line after writing its stdout
+    /// message, so a test that has just read that message can be ahead of the log.
+    /// </summary>
+    public async Task WaitForLogAsync(string text)
+    {
+        for (var i = 0; i < 500 && !LogText().Contains(text, StringComparison.Ordinal); i++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.Contains(text, LogText());
+    }
+
+    private string LogText()
+    {
+        lock (_logSync) return Log.ToString();
+    }
 
     public async Task WaitForSubscribersAsync(int count)
     {
@@ -120,7 +140,7 @@ public class StdioTransportTests
         using var push = await h.ReadAsync();
         Assert.Equal("notifications/message", push.RootElement.GetProperty("method").GetString());
         Assert.Equal("critical", push.RootElement.GetProperty("params").GetProperty("data").GetProperty("status").GetString());
-        Assert.Contains("msg=push kind=legacy_message", h.Log.ToString());
+        await h.WaitForLogAsync("msg=push kind=legacy_message");
     }
 
     [Fact]
@@ -200,7 +220,7 @@ public class StdioTransportTests
         using var push = await h.ReadAsync();
         Assert.Equal("notifications/resources/updated", push.RootElement.GetProperty("method").GetString());
         Assert.Equal("sysmon://health", push.RootElement.GetProperty("params").GetProperty("uri").GetString());
-        Assert.Contains("msg=\"subscription opened\" kind=modern_listen", h.Log.ToString());
+        await h.WaitForLogAsync("msg=\"subscription opened\" kind=modern_listen");
     }
 
     [Fact]
@@ -220,7 +240,7 @@ public class StdioTransportTests
         await h.SendAsync(TestRig.ModernBody("server/discover", id: "6"));
         using var next = await h.ReadAsync();
         Assert.Equal(6, next.RootElement.GetProperty("id").GetInt32()); // not a push, and no ListenComplete either
-        Assert.Contains("reason=cancelled", h.Log.ToString());
+        await h.WaitForLogAsync("reason=cancelled");
     }
 
     [Fact]
@@ -293,8 +313,8 @@ public class StdioTransportTests
         {
         }
 
-        Assert.Contains("msg=request transport=stdio rpc_method=server/discover", h.Log.ToString());
-        Assert.Contains("status=-", h.Log.ToString());
+        await h.WaitForLogAsync("msg=request transport=stdio rpc_method=server/discover");
+        await h.WaitForLogAsync("status=-");
     }
 }
 
