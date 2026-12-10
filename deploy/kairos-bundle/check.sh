@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the Kairos bundle.
 #   check.sh                 static: the yip file shape, and the embedded unit against deploy/systemd/sysmon-mcp.service
-#   check.sh --image <ref>   also inspect a built bundle image (needs docker)
+#   check.sh --image <ref>   also inspect a built bundle image and run its run.sh against temp roots (needs docker)
 # Needs yq (mikefarah, v4).
 set -euo pipefail
 
@@ -85,8 +85,11 @@ command -v docker >/dev/null || fail "docker is required for --image"
 version=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' "$root/src/SysMon/SysMon.csproj" | head -n 1)
 [[ -n $version ]] || fail "could not read <Version> from the csproj"
 
+# The installer must at least parse (dash if available, else sh).
+if command -v dash >/dev/null; then dash -n "$root/deploy/kairos-bundle/run.sh"; else sh -n "$root/deploy/kairos-bundle/run.sh"; fi
+
 docker rm -f "$cname" >/dev/null 2>&1 || true
-docker create --name "$cname" "$image" /usr/local/bin/sysmon-mcp >/dev/null
+docker create --name "$cname" "$image" /run.sh >/dev/null
 docker export "$cname" > "$work/image.tar"
 tar -tvf "$work/image.tar" > "$work/listing"
 cat "$work/listing"
@@ -98,21 +101,54 @@ bad=$(awk '
     mode = $1; name = $6
     if (name == ".dockerenv" || name == "dev/" || name ~ /^dev\// || name == "proc/" || name == "sys/") next
     if (name == "etc/" || name == "etc/hostname" || name == "etc/hosts" || name == "etc/mtab" || name == "etc/resolv.conf") next
-    if ((name == "usr/" || name == "usr/local/" || name == "usr/local/bin/" || name == "usr/local/cloud-config/") && mode == "drwxr-xr-x") next
-    if (name == "usr/local/bin/sysmon-mcp" && mode == "-rwxr-xr-x") next
-    if (name == "usr/local/cloud-config/90_sysmon-mcp.yaml" && mode == "-rw-r--r--") next
+    if (name == "payload/" && mode == "drwxr-xr-x") next
+    if (name == "run.sh" && mode == "-rwxr-xr-x") next
+    if (name == "payload/sysmon-mcp" && mode == "-rwxr-xr-x") next
+    if (name == "payload/90_sysmon-mcp.yaml" && mode == "-rw-r--r--") next
     print
   }' "$work/listing")
 [[ -z $bad ]] || fail "unexpected entries in the bundle image:"$'\n'"$bad"
-for f in usr/local/bin/sysmon-mcp usr/local/cloud-config/90_sysmon-mcp.yaml; do
+for f in run.sh payload/ payload/sysmon-mcp payload/90_sysmon-mcp.yaml; do
   grep -q " ${f}\$" "$work/listing" || fail "missing ${f} in the bundle image"
 done
 
 mkdir "$work/x"
-tar -xf "$work/image.tar" -C "$work/x" usr/local/bin/sysmon-mcp usr/local/cloud-config/90_sysmon-mcp.yaml
-cmp "$work/x/usr/local/cloud-config/90_sysmon-mcp.yaml" "$yaml" || fail "the yip file in the image differs from the repository copy"
-printed=$("$work/x/usr/local/bin/sysmon-mcp" --version)
+tar -xf "$work/image.tar" -C "$work/x" run.sh payload
+cmp "$work/x/payload/90_sysmon-mcp.yaml" "$yaml" || fail "the yip file in the image differs from the repository copy"
+printed=$("$work/x/payload/sysmon-mcp" --version)
 echo "$printed"
 printed=${printed#sysmon-mcp }
 [[ $printed == "$version" || $printed == "$version+"* ]] || fail "--version does not match the csproj version ${version}"
+
+# Run the extracted installer the way kairos-agent does (cwd = the extract dir, CONTAINERDIR set), against temp roots.
+run_installer() { (cd "$work/x" && CONTAINERDIR="$work/x" SYSMON_BUNDLE_ROOT="$1" ./run.sh); }
+mode_of() { stat -c '%a' "$1"; }
+expect_mode() { [[ $(mode_of "$1") == "$2" ]] || fail "$1 has mode $(mode_of "$1"), expected $2"; }
+
+# (a) empty root: files and created directories.
+ra="$work/root-a"; mkdir "$ra"
+run_installer "$ra"
+expect_mode "$ra/usr/local/bin/sysmon-mcp" 755
+expect_mode "$ra/usr/local/cloud-config/90_sysmon-mcp.yaml" 644
+expect_mode "$ra/usr/local/bin" 755
+expect_mode "$ra/usr/local/cloud-config" 700
+cmp "$ra/usr/local/cloud-config/90_sysmon-mcp.yaml" "$yaml" || fail "(a) installed yip file differs"
+echo "ok: (a) empty root"
+
+# (b) existing cloud-config dir with mode 0770 and another file: mode and file stay.
+rb="$work/root-b"; mkdir -p "$rb/usr/local/cloud-config"
+chmod 0770 "$rb/usr/local/cloud-config"
+echo secret > "$rb/usr/local/cloud-config/10_other.yaml"
+run_installer "$rb"
+expect_mode "$rb/usr/local/cloud-config" 770
+[[ $(cat "$rb/usr/local/cloud-config/10_other.yaml") == secret ]] || fail "(b) the other file was touched"
+expect_mode "$rb/usr/local/cloud-config/90_sysmon-mcp.yaml" 644
+echo "ok: (b) existing 0770 directory untouched"
+
+# (c) second run over (b): idempotent, no .new leftovers.
+run_installer "$rb"
+expect_mode "$rb/usr/local/cloud-config" 770
+[[ -z $(find "$rb" -name '*.new') ]] || fail "(c) .new leftovers"
+cmp "$rb/usr/local/cloud-config/90_sysmon-mcp.yaml" "$yaml" || fail "(c) installed yip file differs"
+echo "ok: (c) idempotent second run"
 echo "ok: bundle image contents"

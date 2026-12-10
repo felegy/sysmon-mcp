@@ -410,13 +410,16 @@ Notes from the VM:
 
 ### Kairos (immutable OS)
 
-On an immutable [Kairos](https://kairos.io) the unit and the binary cannot live in `/usr` or `/etc`. The container
+On an immutable [Kairos](https://kairos.io) the unit and the binary cannot live in `/usr` or `/etc`. The `run://`
 bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` and a yip file into
 `/usr/local/cloud-config`, which writes the unit and starts the service at every boot:
 
 ```bash
-sudo kairos-agent install-bundle container://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
 ```
+
+A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
+directories (details in the bundle README).
 
 Offline install, configuration (`/usr/local/etc/sysmon-mcp.env`), update and removal:
 [`deploy/kairos-bundle/README.md`](deploy/kairos-bundle/README.md).

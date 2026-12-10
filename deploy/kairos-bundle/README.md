@@ -1,20 +1,35 @@
 # sysmon-mcp Kairos bundle
 
-A [Kairos](https://kairos.io) container bundle that installs `sysmon-mcp` as a systemd service on an immutable OS.
+A [Kairos](https://kairos.io) `run://` bundle that installs `sysmon-mcp` as a systemd service on an immutable OS.
 Image: `ghcr.io/felegy/sysmon-mcp-bundle` (multi-arch, same tags as the main image).
 
 ## What it contains
 
-Exactly two files:
+Exactly three files in the image (`FROM scratch`, no OS):
 
 | Path in the image | Purpose |
 |---|---|
-| `/usr/local/bin/sysmon-mcp` | the Native AOT binary (0755) |
-| `/usr/local/cloud-config/90_sysmon-mcp.yaml` | a yip file (0644) that writes the unit, enables and starts the service on every boot |
+| `/run.sh` | the installer (POSIX sh), run by `kairos-agent` on the host |
+| `/payload/sysmon-mcp` | the Native AOT binary, installed to `/usr/local/bin/sysmon-mcp` (0755) |
+| `/payload/90_sysmon-mcp.yaml` | a yip file, installed to `/usr/local/cloud-config/` (0644); it writes the unit, enables and starts the service on every boot |
 
-Kairos extracts a `container://` bundle onto `/`. On an immutable Kairos only `/usr/local` is persistent and writable
-(`/usr` is read-only, most of `/etc` is rebuilt at boot), so the image holds nothing else. The yip file recreates
+`kairos-agent` extracts a `run://` bundle into a temp dir and runs `./run.sh` there. `run.sh` creates `/usr/local/bin`
+(0755) and `/usr/local/cloud-config` (0700) only if they are missing, never changes an existing directory, and writes each
+file atomically (a temp name, then `mv`), so it also works while the binary runs. On an immutable Kairos only `/usr/local`
+is persistent and writable (`/usr` is read-only, most of `/etc` is rebuilt at boot). The yip file recreates
 `/etc/systemd/system/sysmon-mcp.service` at each boot. Kairos reads `/usr/local/cloud-config/*.yaml` at boot.
+
+### Why run:// and not container://
+
+Both facts were observed on a Kairos test VM:
+
+- A `container://` bundle is applied onto `/` and also applies the metadata (chown, chmod) of the directory entries in the
+  image to the existing directories. On Kairos `/usr` is read-only, so the install fails with
+  `failed to Lchown "/usr" ... read-only file system`.
+- Where the root is writable, it overwrote the mode of the existing `/usr/local/cloud-config` (0770 became 0755), a
+  directory that can hold other, possibly secret, cloud-configs.
+
+`SYSMON_BUNDLE_ROOT` (the target root of `run.sh`, empty means `/`) is only a test hook for `check.sh`.
 
 The unit is `deploy/systemd/sysmon-mcp.service` with two changes: `ExecStart=/usr/local/bin/sysmon-mcp --http` and
 `EnvironmentFile=-/usr/local/etc/sysmon-mcp.env`. `check.sh` guards against drift.
@@ -25,11 +40,11 @@ A bundle runs once, when it is installed; its files then persist in `/usr/local`
 
 ```bash
 # online
-sudo kairos-agent install-bundle container://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
 
 # offline: docker save the image, copy the tarball, install it (flags go before the target)
 docker save -o bundle.tar ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
-sudo kairos-agent install-bundle --local-file container:///path/to/bundle.tar
+sudo kairos-agent install-bundle --local-file run:///path/to/bundle.tar
 ```
 
 Or in the cloud-config, at first boot (or under `install:`):
@@ -37,7 +52,7 @@ Or in the cloud-config, at first boot (or under `install:`):
 ```yaml
 bundles:
   - targets:
-      - container://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
+      - run://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
 ```
 
 The yip file runs at boot, so the service is written and started at the next boot (reboot after installing).
@@ -87,5 +102,5 @@ Add `-H "Authorization: Bearer <token>"` to the curl if `SYSMON_TOKEN` is set.
 ```bash
 bash deploy/kairos-bundle/check.sh                                   # yip file shape and unit drift (needs yq v4)
 docker build -f deploy/kairos-bundle/Dockerfile -t sysmon-mcp-bundle .   # from the repo root
-bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # the image holds exactly the two files
+bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # exactly the three files; run.sh against temp roots
 ```
