@@ -474,7 +474,9 @@ public sealed class McpHttpServer(
 
     private byte[] InitialStatus()
     {
-        if (monitor?.Current is { } snapshot) return Messages.LegacyStatus(snapshot.Effective, snapshot.Raw.Reasons);
+        if (monitor?.Current is { } snapshot)
+            return Messages.LegacyStatus(snapshot.Effective,
+                HealthReasons.Combine(snapshot.Effective, snapshot.Raw, snapshot.Effective));
         var report = health.Check();
         return Messages.LegacyStatus(report.Status, report.Reasons);
     }
