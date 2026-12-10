@@ -7,7 +7,8 @@
 # What it records (all lines are timestamped, in a log directory printed at the start):
 #   - a modern subscriptions/listen SSE stream and a legacy GET SSE stream (push notifications),
 #   - tools/call health sampled once per second (status and available RAM %),
-#   - journalctl -u earlyoom -f, if the journal is readable,
+#   - journalctl -u earlyoom -f, if this user can read the system journal (adm/systemd-journal group); otherwise
+#     the kill lines come from the sysmon `earlyoom` tool at the end (the service can read the journal),
 # and at the end a timeline: first warn/critical push, earlyoom kills, minimum RAM %, and whether
 # sysmon-mcp survived (systemctl is-active, NRestarts).
 #
@@ -150,12 +151,13 @@ BG+=("$!")
 BG+=("$!")
 
 EARLYOOM_LOG=0
-if journalctl -u earlyoom -n 1 --no-pager >/dev/null 2>&1; then
+# journalctl exits 0 even when it hides the system journal from this user, so test for actual output.
+if [[ -n $(journalctl -q -u earlyoom -n 1 --no-pager -o cat 2>/dev/null) ]]; then
   EARLYOOM_LOG=1
   { journalctl -u earlyoom -n 0 -f -o short-iso | stamp >"$LOGDIR/earlyoom.log"; } 2>/dev/null &
   BG+=("$!")
 else
-  echo "note: the earlyoom journal is not readable by this user; kills are counted from docker only" >&2
+  echo "note: this user cannot read the earlyoom journal; kill lines will come from the sysmon earlyoom tool" >&2
 fi
 sleep 1
 
@@ -202,7 +204,15 @@ if ((EARLYOOM_LOG)); then
   grep -iE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" 2>/dev/null | head -20 || true
   [[ -f $LOGDIR/earlyoom.log ]] && grep -qiE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" || echo "  none"
 else
-  echo "  (journal not readable)"
+  # The service reads the journal for us: the earlyoom tool returns its last 10 lines (no timestamps).
+  kills=$(mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom \
+    | jq -r '.result.structuredContent.recent_log // empty' 2>/dev/null | grep -iE 'sending sig|killed' || true)
+  if [[ -n $kills ]]; then
+    echo "  (from the sysmon earlyoom tool: last 10 journal lines, no timestamps)"
+    printf '  %s\n' "${kills//$'\n'/$'\n'  }"
+  else
+    echo "  none (checked via the sysmon earlyoom tool)"
+  fi
 fi
 min=$(grep -oE 'ram_avail_pct=[0-9.]+' "$LOGDIR/health.log" 2>/dev/null | cut -d= -f2 | sort -n | head -1)
 echo "minimum available RAM:         ${min:-n/a} %"
