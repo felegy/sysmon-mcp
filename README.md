@@ -1,137 +1,433 @@
 # sysmon-mcp
 
+[![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
+
 A small, read-only **MCP server** that reports Linux system health (memory, swap, PSI, zram, load,
-earlyoom) to AI coding agents such as **Claude Code** and **GitHub Copilot CLI**. It can also push a warning
-when memory pressure rises. Agents can then reduce parallel work (Docker containers, builds, test suites)
+earlyoom) to AI coding agents such as **Claude Code** and **GitHub Copilot CLI**. It also pushes a notification
+when the health status changes. Agents can then reduce parallel work (Docker containers, builds, test suites)
 **before** earlyoom kills it.
 
-It is a single **.NET 10 Native AOT** binary with no runtime dependencies. It runs as a hardened
-**systemd system service**, so the unprivileged agent user cannot stop it or tamper with it.
+It is a single **.NET 10 Native AOT** binary with no runtime dependencies (version 0.1.0, see
+[`src/SysMon/SysMon.csproj`](src/SysMon/SysMon.csproj)). It runs as a hardened **systemd system service**, so the
+unprivileged agent user cannot stop it or tamper with it.
 
-> **Status: work in progress.** This README describes the target design (see
-> [`sysmon-mcp-agent-prompt.md`](sysmon-mcp-agent-prompt.md)). `Program.cs` is a **proof of concept**
-> (v1.4), not the implementation. It is a single file that speaks legacy MCP only and has no tests. It stays
-> in the repo as a reference for the `/proc`/`/sys` readers and the raw-socket HTTP layer.
-> Target layout: `src/SysMon/{Metrics,Protocol,Transports,Monitor}/`, `tests/`.
+The original proof of concept (a single file, legacy MCP only, no tests) is kept in
+[`docs/poc/`](docs/poc/Program.cs) for reference. The design brief is in
+[`sysmon-mcp-agent-prompt.md`](sysmon-mcp-agent-prompt.md).
 
 ## Background
 
 The target is an agent VM (Ubuntu, 8 GB RAM) with **zram** swap (~3.9 GiB) and **earlyoom**. earlyoom kills
-the largest process when available RAM is below 5% **and** free swap is below 10%. Agents often start many
-containers in parallel and cannot see the machine's memory state, so earlyoom kills their work without
-warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view and warns them before the kill.
+the largest process when available RAM is below 5% **and** free swap is below 10% (`-m 5 -s 10`). Agents often
+start many containers in parallel and cannot see the machine's memory state, so earlyoom kills their work
+without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view and warns them before the kill.
 
 ## Features
 
-- **Dual-era MCP**
-  - Modern: protocol revision `2026-07-28`. Stateless, no `initialize`, per-request `_meta`,
+- **Dual-era MCP.** The era is chosen per request by `EraSelector`:
+  - **Modern**, protocol revision `2026-07-28`: stateless, no `initialize`, per-request `_meta`,
     `server/discover`, `subscriptions/listen`.
-  - Legacy: `2025-03-26` … `2025-11-25`. `initialize` handshake, standalone `GET` SSE stream,
+  - **Legacy**, `2025-03-26`, `2025-06-18`, `2025-11-25`: `initialize` handshake, standalone `GET` SSE stream,
     `notifications/message`.
-  - The era is chosen per request: modern `_meta` or an `MCP-Protocol-Version: 2026-07-28` header selects
-    modern; `initialize` selects legacy; a request with neither is treated as `2025-03-26`.
-- **Transports:** stdio, HTTP over TCP, HTTP over a Unix domain socket (endpoint `/mcp`).
-- **Tools** (all read-only, `readOnlyHint`). Results are JSON in `text` content, plus `structuredContent`:
+  - Selection rules, in order:
+    1. A request whose `params._meta` has `io.modelcontextprotocol/protocolVersion` is modern. Over HTTP the
+       `MCP-Protocol-Version` header must equal it, `Mcp-Method` must equal the method, and for `tools/call`
+       (`name`) and `resources/read` (`uri`) `Mcp-Name` must equal the body value (plain or `=?base64?...?=`).
+       A missing or different header gives HTTP 400 / `-32020`. A version other than `2026-07-28` gives
+       400 / `-32022`.
+    2. `MCP-Protocol-Version: 2026-07-28` without that `_meta` key gives 400 / `-32020`.
+    3. Anything else is legacy. If the header is present it must be a legacy version (else 400 / `-32022`).
+       **A request with neither marker is treated as legacy `2025-03-26`** (no `outputSchema`, no
+       `structuredContent`). Over stdio, the version negotiated by `initialize` is used instead.
+  - Notifications and JSON-RPC responses are never era-validated: they get `202 Accepted` with an empty body.
+  - An unknown method is HTTP 404 / `-32601` in the modern era and HTTP 200 with the error in the legacy era.
+- **Transports:** stdio (newline-delimited JSON), HTTP over TCP, HTTP over a Unix domain socket. The HTTP
+  endpoint is `/mcp`. The HTTP layer is hand-written (one request per connection, `Connection: close`).
+- **Tools** (all read-only: `readOnlyHint`). Results are JSON in `text` content, plus `structuredContent` for the
+  modern era and legacy `2025-06-18`/`2025-11-25`. A failing tool returns `isError: true`, never a crash.
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | – | `status` (`ok`/`warn`/`critical`), `reasons`, memory summary, memory PSI. *Call first.* |
-  | `memory` | – | RAM / swap in MiB and % |
-  | `pressure` | – | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
-  | `zram` | – | Per-device stored, compressed and RAM-used sizes, compression ratio |
-  | `load` | – | Load averages, CPU count |
-  | `top_memory_processes` | `n` (1–50, default 10) | pid, name, rss_mib, cgroup / container ID |
-  | `earlyoom` | – | service state, kernel `oom_kill` counter, recent journal lines |
-  | `peaks` | `window_s` (default 300) | Worst values and status transitions in the window (ring buffer) |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `sampled_at`. *Call first.* |
+  | `memory` | none | RAM and swap totals, available/free in MiB and % |
+  | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
+  | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio |
+  | `load` | none | 1/5/15 minute load averages, CPU count |
+  | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id |
+  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total`, `recent_log` (last 10 journal lines) |
+  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, kernel OOM kills and status transitions in the window |
 
-- **Resource:** `sysmon://health` (`application/json`), the same payload as the `health` tool.
-- **Push**
-  - Modern: `subscriptions/listen` on `sysmon://health` sends `notifications/resources/updated` on every
-    status change. Over HTTP it is an SSE stream with a keepalive every 15 s. On SIGTERM the subscription
-    ends gracefully.
-  - Legacy: `GET /mcp` (`Accept: text/event-stream`) sends the current status first, then
-    `notifications/message` (`logger: "sysmon"`) on every change.
-- **Monitor loop:** one background thread samples every `SYSMON_INTERVAL_MS`. It escalates at once and
-  de-escalates only after 5 consecutive calmer samples (hysteresis). It feeds the `peaks` buffer. Each
-  subscriber has a bounded queue, so a slow subscriber is dropped and never blocks the loop.
-- **Stretch goal:** follow the earlyoom journal, push at once on a real kill, and record the victim in `peaks`.
+  A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
+- **Resource:** `sysmon://health` (`application/json`): the same payload as the `health` tool.
+- **Capabilities:** modern `server/discover` advertises `tools` and `resources.subscribe: true` (the closest match
+  for `subscriptions/listen`). Legacy `initialize` advertises `tools`, `resources` (empty) and `logging`.
+  Both carry `instructions` text that tells the agent to call `health` first.
+- **Push** (on every change of the effective status):
+  - Modern: `subscriptions/listen` with `resourceSubscriptions: ["sysmon://health"]` returns an acknowledgement and
+    then `notifications/resources/updated`. Over HTTP it is an SSE stream with a keepalive comment every 15 s;
+    over stdio the messages are lines. On SIGTERM the listen request completes gracefully. Other filter entries
+    are not honored, and `notifications/cancelled` ends a listen over stdio.
+  - Legacy over HTTP: `GET /mcp` with `Accept: text/event-stream` sends the current status first, then
+    `notifications/message` (`logger: "sysmon"`, `data: {status, reasons}`).
+  - Legacy over stdio: after a successful `initialize`, the same `notifications/message` lines are written to stdout.
+- **Monitor loop:** one dedicated thread samples every `SYSMON_INTERVAL_MS`. It escalates at once and
+  de-escalates only after **5 consecutive calmer samples** (hysteresis), and then only down to the worst level seen
+  in that calm run. It feeds the `peaks` ring buffer (one hour of samples, at most 20000 samples, at most 256
+  transitions).
+- **Limits on push:** at most 32 subscribers, each with a queue of 16 messages. A subscriber whose queue is full is
+  dropped, so a slow client never blocks the loop. A new subscriber over the cap gets HTTP 503
+  (`Retry-After: 1`) or, over stdio, a JSON-RPC error.
+- **Not implemented:** the stretch goal of following the earlyoom journal, pushing at once on a real kill and
+  recording the victim in `peaks`. The `earlyoom` tool only reads the last 10 journal lines on demand.
 
 ## Health assessment
 
 | Condition | Status |
 |---|---|
-| RAM available < 10% | `critical` |
-| RAM available < 20% | `warn` |
-| Swap free < 15% (if swap exists) | `warn` |
-| Memory PSI `full avg10` > 10 | `critical` |
-| Memory PSI `some avg10` > 20 | `warn` |
+| RAM available < 10% (`ram_crit`) | `critical` |
+| RAM available < 20% (`ram_warn`) | `warn` |
+| Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
+| Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
+| Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
 
-These thresholds fire **before** earlyoom (~5% RAM and ~10% swap). For a status other than `ok`, the
-reasons include the advice to reduce parallel containers/jobs. Override them with `SYSMON_THRESHOLDS`.
+The comparisons are strict. The status is the worst of all matching rows. For a status other than `ok`, the last
+reason is the advice: *"reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10%
+free swap"*. These thresholds fire **before** earlyoom does.
+
+**Worse of fresh sample and monitor state.** Every `health` call (and every read of `sysmon://health`) takes a
+fresh sample. The reported `status` is the worse of that sample and the monitor's hysteresis-held status. If the
+monitor holds a worse status, a reason `recovering: status held at <status> until 5 calmer samples` is added.
+`fresh_status` and `monitor_status` show both inputs (`monitor_status` is `null` outside server mode). Push
+notifications carry the monitor's (held) status.
 
 Data sources: `/proc/meminfo`, `/proc/pressure/*`, `/sys/block/zram*/{mm_stat,disksize}`, `/proc/loadavg`,
-`/proc/<pid>/{status,cgroup}`, `/proc/vmstat`, `systemctl is-active earlyoom`, `journalctl -u earlyoom`.
-A missing or unreadable source is not an error. No root is needed.
+`/proc/<pid>/{status,cgroup}`, `/proc/vmstat` (`oom_kill`), `systemctl is-active earlyoom`,
+`journalctl -u earlyoom`. A missing or unreadable source is not an error: the value is `null` or empty. If
+`/proc/meminfo` is unreadable the reasons say `meminfo unavailable`. No root is needed.
 
-## Usage
+## Threshold tuning
+
+`SYSMON_THRESHOLDS` is a comma-separated list of `key=value` items. All values are percentages (0..100, decimals
+allowed). Spaces around items, keys and values are ignored.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ram_warn` | 20 | `warn` when RAM available is below this |
+| `ram_crit` | 10 | `critical` when RAM available is below this |
+| `swap_warn` | 15 | `warn` when swap free is below this |
+| `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
+| `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
+
+Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
+warning.
+
+- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 is skipped.
+- If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults.
+- In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
+  they are printed to stderr. A bad `SYSMON_THRESHOLDS` never stops the server and never gives exit code 2.
+
+Choosing values: earlyoom with `-m 5 -s 10` acts below 5% available RAM and below 10% free swap. Keep `ram_crit`
+clearly above 5 (the agent needs time to react: the default leaves 5 points) and `swap_warn` above 10. A smaller
+VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
+
+```bash
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5
+```
+
+Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
+(RAM below 98% available is critical, so the exit code is 1 on most machines).
+
+## Usage and configuration
 
 ```
 sysmon-mcp                 # stdio transport (the agent spawns it)
-sysmon-mcp --http [addr]   # HTTP transport; addr overrides SYSMON_LISTEN
-sysmon-mcp --check         # print one health JSON and exit; non-zero exit code on critical
+sysmon-mcp --http [ADDR]   # HTTP transport; ADDR overrides SYSMON_LISTEN (default tcp://127.0.0.1:8765)
+sysmon-mcp --check         # print one health JSON and exit; exit code 1 on critical
 sysmon-mcp --version
 ```
 
-## Configuration
+`--version` and `--check` must be the only argument. `--http` takes an optional address (an argument starting with
+`--` is not taken as the address). Any other argument is an error.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Normal stop (SIGTERM/SIGINT, or stdin EOF in stdio mode); `--check` with status `ok` or `warn`; `--version` |
+| 1 | HTTP mode: cannot listen (address in use, path is not a socket, permission denied). `--check`: status is `critical` |
+| 2 | Configuration error (bad argument or environment value); the error and the usage text go to stderr |
+
+Environment (the server reads only these, and `NOTIFY_SOCKET`; it never enumerates the environment). An empty
+value counts as unset.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SYSMON_LISTEN` | unset → stdio | `tcp://127.0.0.1:8765`, `tcp://[::1]:8765`, `unix:///run/sysmon/sysmon.sock` or a bare absolute path. Setting it enables HTTP mode. |
-| `SYSMON_SOCKET_MODE` | `660` | Octal mode of the Unix socket file |
-| `SYSMON_TOKEN` | unset | Optional bearer token; required on every HTTP request when set |
-| `SYSMON_INTERVAL_MS` | `1000` | Sampling interval, clamped to 200–60000 |
-| `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`. Logs go to stderr only. |
-| `SYSMON_THRESHOLDS` | built-in | e.g. `ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10` |
+| `SYSMON_LISTEN` | unset: stdio | `tcp://127.0.0.1:8765`, `tcp://[::1]:8765`, `tcp://localhost:8765`, `unix:///run/sysmon/sysmon.sock` or a bare absolute path. Only IP literals and `localhost` (no DNS). Setting it enables HTTP mode. Unix paths are at most 107 bytes. |
+| `SYSMON_SOCKET_MODE` | `660` | Octal mode of the Unix socket file, `0`..`0777`; anything else is a configuration error (exit 2) |
+| `SYSMON_TOKEN` | unset | Optional bearer token; every HTTP request must send `Authorization: Bearer <token>`. Never logged. |
+| `SYSMON_INTERVAL_MS` | `1000` | Sampling interval; numbers are clamped to 200..60000; a non-number is a configuration error |
+| `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (case-insensitive); anything else is a configuration error |
+| `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](#threshold-tuning) |
+| `NOTIFY_SOCKET` | set by systemd | sd_notify: `READY=1` once the listener is bound (or, in stdio mode, once the transport starts) and `STOPPING=1` when shutdown begins. A path or `@abstract` name; unset means no notification. |
 
-At `info` level every request is logged with the transport, HTTP method, protocol version, JSON-RPC method,
-client info, chosen era, status and duration. Subscription opens and closes, and every push, are logged too.
+**Logs** go to stderr only, as logfmt: `ts=... level=... msg=... key=value`. At `info` every handled request is
+one line with these fields (absent values are omitted):
+
+| Field | Meaning |
+|---|---|
+| `transport` | `tcp`, `unix` or `stdio` |
+| `http_method`, `path` | HTTP only |
+| `mcp_protocol_version` | the `MCP-Protocol-Version` request header, if sent |
+| `rpc_method` | the JSON-RPC method |
+| `client` | `name/version` from `_meta` `io.modelcontextprotocol/clientInfo` (modern) or from the `initialize` params (legacy; only that one request carries it) |
+| `era`, `version` | the chosen era (`modern`/`legacy`) and protocol version |
+| `status` | HTTP status; `-` on stdio |
+| `error_code` | JSON-RPC error code, if any |
+| `duration_ms` | handling time |
+
+Other `info` lines: `starting`, `listening`, `subscription opened` / `subscription closed`
+(`kind=modern_listen|legacy_stream|legacy_stdio`, `subscriber`, `reason=client_closed|cancelled|overflow|shutdown`),
+`push` (`kind`, `subscriber`, `status`) and `stopped`. A real line from the published binary:
+
+```
+ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POST path=/mcp mcp_protocol_version=2026-07-28 rpc_method=tools/call client=curl-test/1.0 era=modern version=2026-07-28 status=200 duration_ms=0
+```
 
 ## Build
 
-Requirements: .NET 10 SDK, `clang`, `zlib1g-dev`.
+Requirements: the .NET SDK pinned in [`global.json`](global.json) (`10.0.400`, `rollForward: latestPatch`, so any
+`10.0.4xx` works), `clang` and `zlib1g-dev` (the Native AOT toolchain).
 
 ```bash
-dotnet publish -c Release -r linux-x64     # also linux-arm64
+dotnet publish src/SysMon/SysMon.csproj -c Release -r linux-x64     # also linux-arm64
 ```
 
-The result is a single stripped, size-optimized AOT binary. The build must have zero AOT/trimming warnings,
-so JSON uses `Utf8JsonWriter`/`JsonDocument` only and nothing is reflection-based.
+The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (next to a `.dbg` symbol file that you
+do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
+
+Measured on x64 (approximate): binary **3.5 MiB** (3,667,528 bytes), idle **RSS about 7 MB** (HTTP mode, a few seconds after
+start, no clients). `--version` prints `0.1.0`, plus `+<git commit>` when built in a git checkout.
+
+```bash
+dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)
+```
+
+Prebuilt `linux-x64` and `linux-arm64` binaries are attached to each
+[GitHub Release](https://github.com/felegy/sysmon-mcp/releases) as `sysmon-mcp-<version>-linux-<arch>.tar.gz`,
+together with `SHA256SUMS`. Verify a download with `sha256sum -c --ignore-missing SHA256SUMS` and
+`gh attestation verify <tarball> --repo felegy/sysmon-mcp` (build provenance).
+
+## Container image
+
+```bash
+docker build -t sysmon-mcp .
+```
+
+Or pull the multi-arch (amd64, arm64) image from GitHub Container Registry:
+`docker pull ghcr.io/felegy/sysmon-mcp:<tag>`. Tags: `edge` and `sha-<short>` follow `main`; a release `vX.Y.Z` gets
+`X.Y.Z`, `X.Y` and `latest`.
+
+Two stages: `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` (clang and zlib preinstalled) builds the binary, and
+`mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
+no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. It runs as the non-root `app` user
+(uid 1654). The image is about 26 MB. There is no `HEALTHCHECK` on purpose: `--check` exits 1 when the host is
+critical, which would mark a working container unhealthy.
+
+```bash
+docker run -i --rm sysmon-mcp                                   # MCP over stdio
+docker run --rm -e SYSMON_LISTEN=tcp://0.0.0.0:8765 -p 127.0.0.1:8765:8765 sysmon-mcp   # HTTP
+```
+
+**Keep the published port on loopback** (`127.0.0.1:`). The server inside must listen on `0.0.0.0` to be reachable,
+and a plain `-p 8765:8765` would expose it to the network. Use `SYSMON_TOKEN` if other local users matter.
+
+Limitations inside a container:
+
+- `/proc/meminfo`, PSI and zram describe the **host** (the numbers are right).
+- `top_memory_processes` only sees the container's own PIDs.
+- `earlyoom` reports `active: "unknown"` (no `systemctl`, no journal, and the host's earlyoom process is not visible).
+
+For the real VM use case, run the binary as a systemd service (below).
+
+Getting the binary out of the image, for example for a VM image build:
+
+```dockerfile
+COPY --from=sysmon-mcp /app/sysmon-mcp /opt/sysmon/sysmon-mcp
+```
+
+```bash
+docker create --name sysmon-extract sysmon-mcp
+docker cp sysmon-extract:/app/sysmon-mcp ./sysmon-mcp
+docker rm sysmon-extract
+```
 
 ## Deployment (systemd)
 
-Install the binary to `/opt/sysmon/sysmon-mcp` and add `sysmon-mcp.service`:
+Files: [`deploy/systemd/sysmon-mcp.service`](deploy/systemd/sysmon-mcp.service) and
+[`deploy/sysusers.d/sysmon.conf`](deploy/sysusers.d/sysmon.conf).
 
-- **TCP (default):** `SYSMON_LISTEN=tcp://127.0.0.1:8765`, `DynamicUser=yes`,
-  `SupplementaryGroups=systemd-journal`.
-- **Unix socket:** a static `sysmon` user (`sysusers.d`: `u sysmon - -`), `Group=<agent group>`,
-  `RuntimeDirectory=sysmon`, `RuntimeDirectoryMode=0750`. The 0750 directory closes the short window
-  between `bind` and `chmod` on the socket.
-- **Hardening:** `NoNewPrivileges`, empty `CapabilityBoundingSet`, `ProtectSystem=strict`, `ProtectHome`,
-  `PrivateTmp`, `PrivateDevices`, `ProtectKernelModules`, `ProtectControlGroups`,
-  `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `OOMScoreAdjust=-500`, `MemoryMax=64M`,
-  `Restart=on-failure`.
-- **Do not** use `ProcSubset=pid` or `ProtectProc=invisible`: they hide `/proc/meminfo`, `/proc/pressure`
-  and other users' processes. **Do not** add the `docker` group: it is root-equivalent.
+Install:
 
-For VM images: a multi-stage Dockerfile (`mcr.microsoft.com/dotnet/sdk:10.0` + clang + zlib1g-dev) builds the
-binary, and only the binary is copied into the image.
+```bash
+sudo install -d -m 0755 -o root -g root /opt/sysmon
+sudo install -m 0755 -o root -g root sysmon-mcp /opt/sysmon/sysmon-mcp
+sudo install -m 0644 deploy/systemd/sysmon-mcp.service /etc/systemd/system/sysmon-mcp.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now sysmon-mcp
+```
+
+Verify:
+
+```bash
+systemctl status sysmon-mcp
+journalctl -u sysmon-mcp -n 20 -o cat
+curl -s -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}' \
+  http://127.0.0.1:8765/mcp
+/opt/sysmon/sysmon-mcp --check
+```
+
+**TCP or Unix socket.** The unit ships with the TCP variant active: `SYSMON_LISTEN=tcp://127.0.0.1:8765`,
+`DynamicUser=yes`, `SupplementaryGroups=systemd-journal`. The Unix socket variant is a commented block in the unit.
+It needs a static `sysmon` user, `Group=<agent group>` (so the agent can connect but not stop the service),
+`RuntimeDirectory=sysmon` with mode 0750, and `SYSMON_LISTEN=unix:///run/sysmon/sysmon.sock`. Only that variant
+needs the sysusers.d snippet (`u sysmon - ...`):
+
+```bash
+sudo install -m 0644 deploy/sysusers.d/sysmon.conf /etc/sysusers.d/sysmon.conf
+sudo systemd-sysusers
+```
+
+**Hardening.** The spec lines: `NoNewPrivileges`, empty `CapabilityBoundingSet`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateTmp`, `PrivateDevices`, `ProtectKernelModules`, `ProtectControlGroups`,
+`RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, plus `OOMScoreAdjust=-500`, `MemoryMax=64M`,
+`Restart=on-failure`. Extra lines, none of which touch `/proc`, `/sys`, the journal or `systemctl`:
+
+| Line | Reason |
+|---|---|
+| `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectClock`, `ProtectHostname` | the service never changes them |
+| `LockPersonality`, `RestrictNamespaces`, `RestrictRealtime`, `RestrictSUIDSGID` | not needed |
+| `MemoryDenyWriteExecute` | Native AOT has no JIT, so no writable+executable mappings |
+| `SystemCallArchitectures=native`, `SystemCallFilter=@system-service`, `SystemCallErrorNumber=EPERM` | only normal service syscalls |
+| `UMask=0077` | files and sockets private by default (the socket mode is set explicitly) |
+
+`systemd-analyze security sysmon-mcp` gave roughly 1.7 (OK) when the unit was written (checked in a container,
+approximate, not re-measured for this README).
+
+**Do not** add `ProcSubset=pid` or `ProtectProc=invisible`: they hide `/proc/meminfo`, `/proc/pressure`, `/proc/vmstat`
+and other users' processes. **Do not** add the `docker` group: it is root-equivalent.
+
+**Token.** Do not put `SYSMON_TOKEN` in the unit with `Environment=`: unit files are world-readable and the
+environment of a service is exposed to unprivileged clients (systemd.exec(5) warns that environment variables are
+unsuitable for secrets). Use a root-owned file with mode 0600 instead:
+
+```ini
+# /etc/sysmon-mcp.env  (root:root, 0600)  contains:  SYSMON_TOKEN=...
+# in a drop-in (systemctl edit sysmon-mcp):
+[Service]
+EnvironmentFile=/etc/sysmon-mcp.env
+```
+
+The service manager reads `EnvironmentFile=` itself, before the process starts, so the file needs no access for the
+dynamic user (systemd.exec(5): it is read "before any file system changes"). `LoadCredential=` would be better still,
+but the server reads the token only from `SYSMON_TOKEN`.
+
+**Verified on a test VM** (2026-12-10): Ubuntu 24.04.5 built as an immutable Kairos image, kernel 7.0, systemd 255,
+8 GB RAM, 3.9 GiB zram swap, earlyoom `-m 5 -s 10`, 2 CPUs. The unit from this repo was installed unchanged; a drop-in
+only moved `ExecStart` to `/usr/local/bin` (see Notes below).
+
+| Check | Result |
+|---|---|
+| `systemd-analyze verify` | clean, for both variants |
+| `systemd-analyze security sysmon-mcp` | 1.7 OK, for both variants |
+| `Type=notify` start | `active (running)` in about 0.4 s, so `READY=1` arrived; `systemctl restart` logs `msg=stopped reason=signal` and starts again in 0.1 s |
+| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test; under the worst local client load it stays near 19 MB (see below) |
+| `ProtectControlGroups` | `/proc/<pid>/cgroup` stays readable: `top_memory_processes` reports `/system.slice/docker-<id>.scope` and `container_id` equal to the `docker run` ID |
+| Journal with `DynamicUser` + `systemd-journal` | readable: the `earlyoom` tool returns the last 10 lines |
+| `systemctl is-active earlyoom` with `DynamicUser` | **fails** on this VM (see Notes); the tool falls back to `/proc` and reports `active` |
+| `SystemCallFilter`, `MemoryDenyWriteExecute` | enforced by systemd with no failure in any test |
+| Unix socket variant | `/run/sysmon` is `0750 sysmon:<agent group>`, the socket `0660`; the agent user connects, another user without the group cannot; no TCP listener; `systemctl is-active` works with the static user |
+| Agent user stops the service | refused (`Interactive authentication required`) |
+| `tests/integration.sh` against the installed binary, as the agent user | 56/56 |
+| `tests/pressure.sh`, 10 x 900 MiB | see below |
+
+Pressure test (10 hogs of 900 MiB, incompressible data, 120 s):
+
+| Time (UTC) | Event |
+|---|---|
+| 12:14:00 | hogs start |
+| 12:14:35.04 | `warn` push on both streams ("RAM available 17.7% (< 20%)") |
+| 12:14:36.03 | `critical` push ("RAM available 8.3% (< 10%)") |
+| 12:15:06 | first earlyoom kill (SIGTERM, SIGKILL 6 s later), RAM 3.9%, swap 7% free |
+| 12:15:13 to 12:16:37 | four more earlyoom kills, all of them hogs |
+
+The agent had about **30 s between the `critical` push and the first kill**. Minimum available RAM was 1.5% and swap
+reached 0%. The kernel OOM killer never ran (`oom_kill 0`). The service stayed up (`NRestarts=0`) and answered every
+health sample; under pressure the sampling interval stretched from 1 s to 1 to 1.8 s.
+
+`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. This is the
+worst load a local client can create within the per-request limits (64 connections x 1 MB).
+
+| Server version and setting | Result |
+|---|---|
+| no body budget, `MemoryMax=64M` (the unit) | all 4813 requests answered; `MemoryPeak` 67.8 MB, `memory.events max` 3122, no OOM kill; 38.2 MB swap peak: at the cap the kernel swaps the service out |
+| no body budget, `MemoryMax=16M` | all 4021 requests answered, slower; still swapping, no kill |
+| no body budget, `MemoryMax=16M`, `MemorySwapMax=0` | OOM-kill loop: 13 kills and restarts in 30 s, 343 of 6523 requests answered; `Restart=on-failure` brought it back each time within about 2 s |
+| 8 MiB body budget, `MemoryMax=64M` | 4781 answered, 104 got 503; peak still about 61 MB (anonymous memory: 1 MB arrays piling up on the large object heap), 10.5 MB swap peak |
+| 8 MiB body budget + pooled body buffers (current), `MemoryMax=64M` | 4769 answered, 86 got 503; peak **19 MB**, cap never reached, no swap; `health` answers in 10 to 40 ms during the load |
+| current, 64 connections that announce 1 MB and never send it | no memory growth (peak 19 MB) |
+
+Do not add `MemorySwapMax=0`: if the cap is ever reached, it turns swapping into a restart loop.
+`DOTNET_GCHeapHardLimit` in the unit's environment had no effect on the Native AOT binary.
+
+Notes from the VM:
+
+- **`dbus-daemon` refuses `DynamicUser` clients.** Under `DynamicUser=yes` (even with no other hardening),
+  `systemctl is-active earlyoom` fails with "Failed to retrieve unit state: Transport endpoint is not connected".
+  Authentication succeeds, then `dbus-daemon` closes the connection at `Hello`, where it looks up the client's user and
+  groups. It does the same for any UID it cannot resolve (a UID with no passwd entry, run with `setpriv`, fails the same
+  way; `nobody` works). The dynamic user resolves everywhere else, also for `messagebus` in a service, and a
+  `ReloadConfig` does not help, so the lookup fails only inside `dbus-daemon`, most likely because nss-systemd does not
+  resolve dynamic users in the bus daemon itself. This is stock Ubuntu 24.04 (`dbus-daemon` 1.14.10, systemd 255), not
+  specific to the test image; systems running `dbus-broker` may behave differently (not tested). The `earlyoom` tool
+  therefore accepts only real unit states from systemctl and otherwise checks `/proc` for an `earlyoom` process.
+- **Immutable images (Kairos).** `/usr` is read-only; `/usr/local` is writable, so the binary went to
+  `/usr/local/bin` with this drop-in (`/etc/systemd/system/sysmon-mcp.service.d/path.conf`):
+
+  ```ini
+  [Service]
+  ExecStart=
+  ExecStart=/usr/local/bin/sysmon-mcp --http
+  ```
+
+  `/etc` is rebuilt on every boot except a few persistent paths such as `/etc/systemd`. `/etc/sysusers.d` did not
+  exist and is not persistent there, so install the sysusers.d snippet (and the binary) from the image build rather
+  than by hand.
+- **The agent user cannot read the system journal** (`journalctl` hides it without error unless the user is in `adm`
+  or `systemd-journal`). The agent sees earlyoom kills only through the `earlyoom` tool, which reads the journal as the
+  service.
 
 ## Client setup
+
+HTTP (the server must be running; add `--header "Authorization: Bearer <token>"` if `SYSMON_TOKEN` is set):
 
 ```bash
 claude  mcp add --transport http sysmon http://127.0.0.1:8765/mcp
 copilot mcp add --transport http sysmon http://127.0.0.1:8765/mcp
-# with a token: --header "Authorization: Bearer <token>"
+# with a token (repeat --header for more headers):
+claude  mcp add --transport http sysmon http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+copilot mcp add --transport http --header "Authorization: Bearer <token>" sysmon http://127.0.0.1:8765/mcp
+```
+
+Codex CLI: `codex mcp add sysmon --url http://127.0.0.1:8765/mcp`.
+
+The syntax matches `claude mcp add --help` (Claude Code 2.1.335), `copilot mcp add --help` (Copilot CLI 1.0.124) and
+`codex mcp add --help` (Codex CLI 0.174.0); the Copilot form was also run. Copilot stores the server in `~/.copilot/mcp-config.json`. None of the three
+has an option for a Unix socket.
+
+stdio (the client starts its own copy of the binary, so no service is needed, and `peaks` only covers that session):
+
+```bash
+claude mcp add sysmon -- /opt/sysmon/sysmon-mcp
+claude mcp add sysmon -- docker run -i --rm sysmon-mcp
 ```
 
 If a client cannot reach a Unix socket, bridge it to loopback TCP:
@@ -140,36 +436,156 @@ If a client cannot reach a Unix socket, bridge it to loopback TCP:
 socat TCP-LISTEN:8765,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/sysmon/sysmon.sock
 ```
 
+(Tested on the VM with socat 1.8.1.3, run as the agent user, with Claude Code connected through it.) Test the
+socket directly with `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp ...`.
+
 ### Observed client behavior
+
+Measured on the test VM on 2026-12-10 (HTTP, from the server's request log):
 
 | Client | MCP era | Opens push stream | Unix socket |
 |---|---|---|---|
-| Claude Code | TBD | TBD | TBD |
-| Copilot CLI | TBD | TBD | TBD |
+| Claude Code 2.1.335 | modern `2026-07-28` (`client=claude-code/2.1.335` in `_meta`) | **no**, neither `subscriptions/listen` nor a legacy `GET`, in `-p` or interactive mode, although discover advertises `resources.subscribe` | no; works through the socat bridge |
+| Copilot CLI 1.0.124 | modern `2026-07-28` (`client=copilot-cli/1.0.124` in `_meta`) | **no**, in `-p` or interactive mode | no option for it |
+| Codex CLI 0.174.0 | **legacy `2025-06-18`** (`initialize`, `clientInfo` `codex-mcp-client/0.174.0`) | **no** legacy `GET`, in `exec` or interactive mode | no option for it |
 
-These values will come from the request log (see Configuration).
+Claude Code calls `server/discover`, `tools/list` and `resources/list` at start, then `tools/call` for tools and
+`resources/read` for an `@sysmon:sysmon://health` mention. Copilot CLI calls `server/discover` and `tools/list` at
+start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
+`notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
+legacy path. Because none of the three clients subscribes, an agent learns about memory
+pressure only when it calls `health` itself: the agent guidance below is what makes the warning reach it.
+
+Copilot can be tried without touching its configuration:
+`copilot --additional-mcp-config @mcp.json --allow-tool sysmon`, with
+`{"mcpServers":{"sysmon":{"type":"http","url":"http://127.0.0.1:8765/mcp","tools":["*"]}}}` in `mcp.json`. Codex the
+same way: `codex exec -c 'mcp_servers.sysmon.url="http://127.0.0.1:8765/mcp"' "..."` (also works for the interactive
+`codex`).
+
+To measure a client (again), run this on the VM, once per client:
+
+1. Start the server with request logging: set `SYSMON_LOG_LEVEL=info` (the default; make it explicit with a drop-in
+   `Environment=SYSMON_LOG_LEVEL=info`), then `sudo systemctl restart sysmon-mcp`.
+2. Note the time, then add the client (see above) and start it in a new session.
+3. Ask it to call the `sysmon` `health` tool.
+4. Read the log:
+
+   ```bash
+   journalctl -u sysmon-mcp --since '10 min ago' -o cat | grep -E 'msg=(request|"subscription (opened|closed)"|push)'
+   ```
+
+   - **Era and protocol version:** `era=modern|legacy` and `version=` on the `msg=request` lines. Also
+     `mcp_protocol_version=` (the header).
+   - **Modern client:** `rpc_method=server/discover` or `tools/call` with `client=<name>/<version>` on the same line.
+   - **Legacy client:** `rpc_method=initialize` with `client=<name>/<version>` and `version=2025-...`. Later lines
+     carry no `client`.
+   - **Push stream:** a legacy `GET` shows as `http_method=GET era=legacy status=200` plus
+     `msg="subscription opened" kind=legacy_stream`. A modern one shows `rpc_method=subscriptions/listen` and
+     `kind=modern_listen`. If neither appears, the client does not open a push stream. Count them with
+     `... | grep -c 'subscription opened'`.
+   - **Close reason:** `msg="subscription closed" ... reason=client_closed|overflow|...`.
+5. **Unix socket reachability:** switch to the Unix socket variant (or run the socat bridge), configure the client with
+   the socket URL (or the bridge's loopback URL), and repeat steps 2 to 4. Lines with `transport=unix` show a direct
+   connection. If the client cannot connect, it cannot use a Unix socket directly. Also test as the agent user:
+   `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp` must not return a permission error.
+6. Write the values into the table.
 
 ## Agent guidance
 
 Add this to `AGENTS.md` / `CLAUDE.md` on agent VMs:
 
-> Before starting heavy parallel work (many containers, parallel builds/tests), call `sysmon.health`.
-> If the status is `warn`, reduce parallelism; if `critical`, stop starting new work and wait until it is `ok`.
+> Before starting heavy parallel work (many containers, parallel builds/tests), call `sysmon.health`. If the status is `warn`, reduce parallelism; if `critical`, stop starting new work and wait until it is `ok`.
+
+The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field. This
+guidance matters: none of Claude Code, Copilot CLI and Codex CLI opens a push stream (see Observed client behavior), so an agent
+sees pressure only when it asks.
 
 ## Security
 
-- Read-only: there are no write or mutating tools.
-- Requests with an `Origin` header get `403` (DNS-rebinding protection). CLI clients do not send `Origin`.
-- The optional bearer token is compared in constant time. A missing or wrong token gets `401`.
-- Limits: request body 1 MB, headers 16 KiB, no chunked request bodies, timeouts on all socket I/O,
-  bounded buffers and queues.
-- The TCP listener binds to loopback only by default.
+- **Read-only:** there are no write or mutating tools, and the service needs no privileges.
+- **Check order** for HTTP requests: path other than `/mcp` is `404`, then any `Origin` header is `403`
+  (DNS-rebinding protection; CLI clients do not send `Origin`), then a missing or wrong token is `401`, then the
+  method (`POST` and `GET` only, else `405`). Protocol errors in the request itself (400, 408, 411, 413, 431) are
+  answered before that. `POST` with a `Content-Type` other than `application/json` is `415`, and `GET` without
+  `Accept: text/event-stream` is `406`.
+- **Token:** the SHA-256 of the presented `Authorization` header value is compared with the SHA-256 of
+  `Bearer <token>` using `CryptographicOperations.FixedTimeEquals`, so neither timing nor length leaks. The token is
+  never written to a log. It is optional: with no token, any local process that can connect is served.
+- **Limits:**
+
+  | Limit | Value |
+  |---|---|
+  | Request body | 1,000,000 bytes (413 above; chunked bodies get 411) |
+  | Request headers | 16 KiB (431 above) |
+  | Header deadline | 10 s for the whole header block (408), so trickling bytes does not hold a connection |
+  | Body deadline / write timeout | 10 s / 5 s |
+  | Concurrent connections | 64; more get an immediate 503 |
+  | Request body bytes held at once | 8 MiB across all connections, in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
+  | Push subscribers | 32, each with a queue of 16 messages (overflow drops the subscriber) |
+  | Stdio line | 1 MiB; a longer line is skipped with an error response |
+  | SSE keepalive | every 15 s |
+  | Graceful shutdown | streams get up to 2 s to finish |
+
+- **Unix socket:** at start, an existing path is removed only if it is a socket **and** nobody answers on it. A regular
+  file, or a socket in use, makes the server refuse to start (exit 1). The mode is set before `listen()`, and the socket
+  is removed on shutdown. Put it in a 0750 directory (`RuntimeDirectory`).
+- **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
+- **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
+- The server reads only the variables listed above and never enumerates the environment.
+- **The `docker` group is root-equivalent.** "The agent cannot stop or change the service" holds only if the agent user
+  is not in the `docker` group. On VMs where agents run containers it is, so the service then guards against mistakes,
+  not against a hostile agent.
 
 ## Tests
 
-- Unit tests (xUnit): parsers with `/proc` fixture files, thresholds, hysteresis, header validation
-  (including the base64 sentinel), era selection.
-- `tests/integration.sh` (bash + curl + jq): runs against the AOT binary over TCP and the Unix socket,
-  covering both eras, error codes, push streams and stdio.
-- `tests/pressure.sh`: a manual test on the VM. It measures when `warn`/`critical` pushes arrive compared
-  with the earlyoom kill.
+| Command | Covers |
+|---|---|
+| `dotnet test` | 521 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `bash tests/integration.sh [binary]` | 56 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
+
+## Project layout
+
+```
+src/SysMon/
+  Program.cs, CheckCommand.cs   CLI entry point and the --check one-shot
+  Hosting/                      configuration, logfmt logger, listen addresses, sd_notify, service graph
+  Metrics/                      /proc and /sys readers and parsers, earlyoom via systemctl/journalctl
+  Monitor/                      thresholds, assessment, hysteresis, monitor loop, peaks ring buffer
+  Protocol/                     JSON-RPC, era selection, MCP dispatcher, tools, payloads
+  Push/                         subscriber hub (bounded queues)
+  Transports/                   stdio and the hand-written HTTP server
+tests/
+  SysMon.Tests/                 unit tests with fixture files
+  integration.sh, pressure.sh   integration test and manual pressure test
+deploy/
+  systemd/sysmon-mcp.service    hardened unit (TCP active, Unix socket variant commented)
+  sysusers.d/sysmon.conf        static user for the Unix socket variant
+docs/poc/                       the original proof of concept
+Dockerfile                      chiseled Ubuntu 24.04 image
+```
+
+## Spec deviations
+
+Deviations from [`sysmon-mcp-agent-prompt.md`](sysmon-mcp-agent-prompt.md) and from the MCP specification, or points the
+specification leaves open:
+
+- **`resources.subscribe` instead of a `subscriptions` capability.** The `2026-07-28` `ServerCapabilities` has no
+  `subscriptions` key, so modern `server/discover` advertises `resources: {subscribe: true}`. The legacy `initialize`
+  result keeps `resources: {}`, because legacy `resources/subscribe` is not implemented.
+- **Notifications are accepted without modern headers.** A notification POST (any era) is never validated and gets `202`.
+- **`Last-Event-ID` is ignored.** A reconnecting legacy `GET` stream starts with the current status. There is no replay.
+- **Legacy push over stdio.** After `initialize` on stdio, `notifications/message` lines are pushed on stdout without
+  a separate stream (stdio has no `GET`). Legacy sessions exist only there.
+- **`status` is the worse of two values** (fresh sample and monitor state), see Health assessment.
+- **A request with neither era marker is legacy `2025-03-26`**, and `initialize` with no version header is not special.
+- **`logging/setLevel` and `ping`** are accepted in the legacy era and do nothing.
+- **List-changed flags in `subscriptions/listen` are never honored** (the tool and resource lists are static).
+- **Stretch goal not implemented:** following the earlyoom journal (see Features).
+- **No `-aot` runtime-deps tag:** the Dockerfile uses `10.0-noble-chiseled` because `10.0-noble-chiseled-aot` does not exist.
+- **Version string:** `--version` includes `+<commit>` in a git checkout.
+- Verified on a test VM and with Claude Code, Copilot CLI and Codex CLI: see Deployment and Observed client behavior.
+
+## License
+
+[MIT](LICENSE).

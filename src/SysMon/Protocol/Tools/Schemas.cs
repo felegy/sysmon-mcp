@@ -1,0 +1,64 @@
+namespace SysMon.Protocol.Tools;
+
+/// <summary>
+/// Hand-written JSON schemas (no reflection, AOT-safe). They are written with single quotes for readability and
+/// converted once; none of the descriptions contain an apostrophe. Every one is parsed by a test.
+/// </summary>
+internal static class Schemas
+{
+    private static string Q(string singleQuoted) => singleQuoted.Replace('\'', '"');
+
+    public static readonly string NoArgs = Q("{'type':'object','properties':{},'additionalProperties':false}");
+
+    public static readonly string TopInput = Q(
+        "{'type':'object','properties':{'n':{'type':'integer','description':'How many processes to return (clamped to 1..50).','default':10,'minimum':1,'maximum':50}},'additionalProperties':false}");
+
+    public static readonly string PeaksInput = Q(
+        "{'type':'object','properties':{'window_s':{'type':'integer','description':'Look-back window in seconds (clamped to 1..3600).','default':300,'minimum':1,'maximum':3600}},'additionalProperties':false}");
+
+    private const string Status = "{'type':'string','enum':['ok','warn','critical']}";
+
+    private const string Memory =
+        "{'type':'object','properties':{'ram_total_mib':{'type':'integer'},'ram_available_mib':{'type':'integer'},'ram_available_pct':{'type':'number'},'swap_total_mib':{'type':'integer'},'swap_free_mib':{'type':'integer'},'swap_free_pct':{'type':['number','null']}},'required':['ram_total_mib','ram_available_mib','ram_available_pct','swap_total_mib','swap_free_mib','swap_free_pct']}";
+
+    private const string PsiLine =
+        "{'type':['object','null'],'properties':{'avg10':{'type':'number'},'avg60':{'type':'number'},'avg300':{'type':'number'},'total_us':{'type':'integer'}},'required':['avg10','avg60','avg300','total_us']}";
+
+    private const string PsiResource =
+        "{'type':'object','properties':{'some':" + PsiLine + ",'full':" + PsiLine + "},'required':['some','full']}";
+
+    private const string PsiResourceOrNull = "{'anyOf':[" + PsiResource + ",{'type':'null'}]}";
+
+    private const string MemoryOrNull = "{'anyOf':[" + Memory + ",{'type':'null'}]}";
+
+    public static readonly string HealthOutput = Q(
+        "{'type':'object','properties':{'status':" + Status
+        + ",'fresh_status':" + Status
+        + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'memory':" + MemoryOrNull
+        + ",'psi_memory':" + PsiResourceOrNull
+        + ",'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','memory','psi_memory','sampled_at']}");
+
+    public static readonly string MemoryOutput = Q(Memory);
+
+    public static readonly string PressureOutput = Q(
+        "{'type':'object','properties':{'cpu':" + PsiResourceOrNull + ",'memory':" + PsiResourceOrNull
+        + ",'io':" + PsiResourceOrNull + "},'required':['cpu','memory','io']}");
+
+    public static readonly string ZramOutput = Q(
+        "{'type':'object','properties':{'devices':{'type':'array','items':{'type':'object','properties':{'name':{'type':'string'},'disksize_mib':{'type':'integer'},'stored_data_mib':{'type':'integer'},'compressed_mib':{'type':'integer'},'ram_used_mib':{'type':'integer'},'ratio':{'type':['number','null']}},'required':['name','disksize_mib','stored_data_mib','compressed_mib','ram_used_mib','ratio']}}},'required':['devices']}");
+
+    public static readonly string LoadOutput = Q(
+        "{'type':'object','properties':{'load1':{'type':'number'},'load5':{'type':'number'},'load15':{'type':'number'},'cpus':{'type':'integer'}},'required':['load1','load5','load15','cpus']}");
+
+    public static readonly string TopOutput = Q(
+        "{'type':'object','properties':{'processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':'integer'},'cgroup':{'type':['string','null']},'container_id':{'type':['string','null']}},'required':['pid','name','rss_mib','cgroup','container_id']}}},'required':['processes']}");
+
+    public static readonly string EarlyOomOutput = Q(
+        "{'type':'object','properties':{'active':{'type':'string'},'kernel_oom_kill_total':{'type':['integer','null']},'recent_log':{'type':'string'}},'required':['active','kernel_oom_kill_total','recent_log']}");
+
+    public static readonly string PeaksOutput = Q(
+        "{'type':'object','properties':{'window_s':{'type':'integer'},'sample_count':{'type':'integer'},'min_ram_available_pct':{'type':['number','null']},'min_ram_available_mib':{'type':['integer','null']},'min_swap_free_pct':{'type':['number','null']},'max_psi_some_avg10':{'type':['number','null']},'max_psi_full_avg10':{'type':['number','null']},'worst_status':" + Status
+        + ",'kernel_oom_kills':{'type':['integer','null']},'transitions':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'from':" + Status
+        + ",'to':" + Status
+        + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','worst_status','kernel_oom_kills','transitions']}");
+}

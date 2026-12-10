@@ -1,0 +1,13 @@
+namespace SysMon.Monitor;
+
+public sealed record PeakSummary(
+    double WindowSeconds,
+    int SampleCount,
+    double? MinRamAvailablePct,
+    double? MinRamAvailableMib,
+    double? MinSwapFreePct,
+    double? MaxPsiSomeAvg10,
+    double? MaxPsiFullAvg10,
+    HealthStatus WorstStatus,
+    long? KernelOomKills,
+    IReadOnlyList<Transition> Transitions);

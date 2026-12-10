@@ -1,0 +1,65 @@
+namespace SysMon.Metrics;
+
+public sealed class MetricsReader(ProcFs fs)
+{
+    private const int MinTop = 1;
+    private const int MaxTop = 50;
+
+    public MemInfo? Memory() => Parse("proc/meminfo", MemInfoParser.Parse);
+
+    public PressureInfo Pressure() => new(
+        Parse("proc/pressure/cpu", PsiParser.Parse),
+        MemoryPressure(),
+        Parse("proc/pressure/io", PsiParser.Parse));
+
+    /// <summary>Reads only /proc/pressure/memory (what the monitor needs every tick).</summary>
+    public PsiResource? MemoryPressure() => Parse("proc/pressure/memory", PsiParser.Parse);
+
+    public IReadOnlyList<ZramDevice> Zram()
+    {
+        var devices = new List<ZramDevice>();
+        foreach (var name in fs.ZramDevices())
+        {
+            var mmStat = fs.ReadText($"sys/block/{name}/mm_stat");
+            if (mmStat is null) continue;
+            var device = ZramParser.Parse(name, mmStat, fs.ReadText($"sys/block/{name}/disksize"));
+            if (device is not null) devices.Add(device);
+        }
+        return devices;
+    }
+
+    public (LoadAvg? Load, int Cpus) Load() =>
+        (Parse("proc/loadavg", LoadAvgParser.Parse), Environment.ProcessorCount);
+
+    /// <summary>The n processes with the largest RSS (n clamped to 1..50). Unreadable PIDs and RSS 0 are skipped.</summary>
+    public IReadOnlyList<ProcessMem> TopMemoryProcesses(int n)
+    {
+        n = Math.Clamp(n, MinTop, MaxTop);
+
+        var candidates = new List<(int Pid, ProcStatus Status)>();
+        foreach (var pid in fs.Pids())
+        {
+            var status = Parse($"proc/{pid}/status", ProcStatusParser.Parse);
+            if (status is { RssBytes: > 0 }) candidates.Add((pid, status));
+        }
+
+        var result = new List<ProcessMem>(n);
+        foreach (var (pid, status) in candidates
+                     .OrderByDescending(c => c.Status.RssBytes)
+                     .ThenBy(c => c.Pid)
+                     .Take(n))
+        {
+            var cgroup = Parse($"proc/{pid}/cgroup", CgroupParser.Parse);
+            result.Add(new ProcessMem(pid, status.Name, status.RssBytes, cgroup?.Path, cgroup?.ContainerId));
+        }
+        return result;
+    }
+
+    public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
+
+    private T? Parse<T>(string path, Func<string, T?> parser)
+    {
+        var text = fs.ReadText(path);
+        return text is null ? default : parser(text);
+    }
+}

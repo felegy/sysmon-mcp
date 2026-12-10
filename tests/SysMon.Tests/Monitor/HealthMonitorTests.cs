@@ -1,0 +1,163 @@
+using SysMon.Monitor;
+using static SysMon.Tests.Monitor.SampleBuilder;
+
+namespace SysMon.Tests.Monitor;
+
+public sealed class HealthMonitorTests
+{
+    private readonly ManualTimeProvider _time = new(T0);
+
+    private static Sample Ok() => Make(availablePct: 50);
+    private static Sample Crit() => Make(availablePct: 5);
+
+    private (HealthMonitor Monitor, List<HealthChange> Changes, List<Exception> Errors) Create(
+        Func<Sample> source, int calm = 5)
+    {
+        var errors = new List<Exception>();
+        var monitor = new HealthMonitor(source, Thresholds.Default, new PeakRing(100), _time, calm, errors.Add);
+        var changes = new List<HealthChange>();
+        monitor.Changed += changes.Add;
+        return (monitor, changes, errors);
+    }
+
+    private static Func<Sample> Script(params Sample[] samples)
+    {
+        var i = 0;
+        return () => samples[Math.Min(i++, samples.Length - 1)];
+    }
+
+    [Fact]
+    public void Current_is_null_before_first_tick_and_set_after()
+    {
+        var (m, _, _) = Create(Script(Ok()));
+        Assert.Null(m.Current);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        m.Tick();
+        Assert.NotNull(m.Current);
+        Assert.Equal(HealthStatus.Ok, m.Current.Effective);
+        Assert.Equal(HealthStatus.Ok, m.Current.Raw.Status);
+        Assert.Equal(T0.AddSeconds(3), m.Current.At);
+    }
+
+    [Fact]
+    public void Changed_fires_once_per_effective_change_with_from_and_to()
+    {
+        var (m, changes, _) = Create(Script(Ok(), Crit(), Crit(), Ok(), Ok(), Ok()), calm: 3);
+        for (var i = 0; i < 6; i++) m.Tick();
+
+        Assert.Equal(2, changes.Count);
+        Assert.Equal((HealthStatus.Ok, HealthStatus.Critical), (changes[0].From, changes[0].To));
+        Assert.Equal((HealthStatus.Critical, HealthStatus.Ok), (changes[1].From, changes[1].To));
+        Assert.Equal(HealthStatus.Critical, changes[0].Snapshot.Effective);
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+    }
+
+    [Fact]
+    public void Effective_stays_high_while_raw_is_calm_but_not_long_enough()
+    {
+        var (m, changes, _) = Create(Script(Crit(), Ok(), Ok()), calm: 5);
+        m.Tick();
+        m.Tick();
+        m.Tick();
+        Assert.Single(changes);
+        Assert.Equal(HealthStatus.Ok, m.Current!.Raw.Status);
+        Assert.Equal(HealthStatus.Critical, m.Current.Effective);
+    }
+
+    [Fact]
+    public void Transitions_land_in_the_peaks_with_raw_reasons()
+    {
+        var (m, _, _) = Create(Script(Ok(), Crit()));
+        m.Tick();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        m.Tick();
+
+        var summary = m.Peaks.Summarize(TimeSpan.FromMinutes(1), _time.GetUtcNow());
+        Assert.Equal(2, summary.SampleCount);
+        var t = Assert.Single(summary.Transitions);
+        Assert.Equal((HealthStatus.Ok, HealthStatus.Critical), (t.From, t.To));
+        Assert.Equal(T0.AddSeconds(1), t.At);
+        Assert.Contains("RAM available 5.0% (< 10%)", t.Reasons);
+        Assert.Equal(HealthStatus.Critical, summary.WorstStatus);
+    }
+
+    [Fact]
+    public void Throwing_sampler_reports_error_keeps_state_and_next_tick_works()
+    {
+        var calls = 0;
+        var (m, changes, errors) = Create(() => ++calls == 2 ? throw new InvalidOperationException("boom") : Crit());
+
+        m.Tick();
+        var before = m.Current;
+        m.Tick();
+        Assert.Single(errors);
+        Assert.IsType<InvalidOperationException>(errors[0]);
+        Assert.Same(before, m.Current);
+
+        m.Tick();
+        Assert.NotSame(before, m.Current);
+        Assert.Single(changes);
+        Assert.Single(errors);
+    }
+
+    [Fact]
+    public void Tick_never_throws_for_any_exception_type_even_without_onError()
+    {
+        var m = new HealthMonitor(() => throw new FormatException(), Thresholds.Default, new PeakRing(10), _time);
+        m.Tick();
+        Assert.Null(m.Current);
+    }
+
+    [Fact]
+    public void Throwing_onError_does_not_escape()
+    {
+        var m = new HealthMonitor(() => throw new IOException(), Thresholds.Default, new PeakRing(10), _time,
+            onError: _ => throw new InvalidOperationException());
+        m.Tick();
+    }
+
+    [Fact]
+    public void Throwing_handler_does_not_stop_other_handlers_or_the_tick()
+    {
+        var (m, _, errors) = Create(Script(Crit()));
+        var second = new List<HealthChange>();
+        m.Changed += _ => throw new InvalidOperationException("handler");
+        m.Changed += second.Add;
+
+        m.Tick();
+
+        Assert.Single(second);
+        Assert.Single(errors);
+        Assert.NotNull(m.Current);
+        Assert.Equal(HealthStatus.Critical, m.Current.Effective);
+    }
+
+    [Fact]
+    public async Task RunAsync_ticks_repeatedly_and_completes_on_cancel()
+    {
+        var ticks = 0;
+        var m = new HealthMonitor(() => { Interlocked.Increment(ref ticks); return Ok(); },
+            Thresholds.Default, new PeakRing(100), TimeProvider.System);
+        using var cts = new CancellationTokenSource();
+
+        var run = m.RunAsync(TimeSpan.FromMilliseconds(20), cts.Token);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref ticks) < 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.True(Volatile.Read(ref ticks) >= 2);
+
+        await cts.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        Assert.True(run.IsCompletedSuccessfully);
+        Assert.NotNull(m.Current);
+    }
+
+    [Fact]
+    public async Task RunAsync_with_already_cancelled_token_returns_normally()
+    {
+        var (m, _, _) = Create(Script(Ok()));
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await m.RunAsync(TimeSpan.FromMilliseconds(20), cts.Token).WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+    }
+}

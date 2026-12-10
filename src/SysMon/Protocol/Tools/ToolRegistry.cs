@@ -1,0 +1,30 @@
+using SysMon.Metrics;
+using SysMon.Monitor;
+
+namespace SysMon.Protocol.Tools;
+
+public sealed class ToolRegistry(IReadOnlyList<ITool> tools)
+{
+    public IReadOnlyList<ITool> Tools { get; } = tools;
+
+    public ITool? Find(string name)
+    {
+        foreach (var t in Tools)
+            if (t.Name == name) return t;
+        return null;
+    }
+
+    /// <summary>The eight sysmon tools in their fixed order. <paramref name="monitor"/> is null outside server mode.</summary>
+    public static ToolRegistry Create(
+        MetricsReader reader, EarlyOomReader earlyOom, HealthService health, HealthMonitor? monitor, TimeProvider time) =>
+        new([
+            new HealthTool(health),
+            new MemoryTool(reader),
+            new PressureTool(reader),
+            new ZramTool(reader),
+            new LoadTool(reader),
+            new TopMemoryProcessesTool(reader),
+            new EarlyOomTool(reader, earlyOom),
+            new PeaksTool(monitor, time),
+        ]);
+}

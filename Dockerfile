@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1
+
+# Build stage: Ubuntu 24.04 (noble) SDK with the Native AOT toolchain (clang, zlib) preinstalled.
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble-aot AS build
+ARG TARGETARCH
+WORKDIR /src
+
+# Restore inputs first, so this layer is cached until a package or a build setting changes.
+COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY src/SysMon/SysMon.csproj src/SysMon/
+RUN RID="linux-$( [ "$TARGETARCH" = arm64 ] && echo arm64 || echo x64 )" \
+    && dotnet restore src/SysMon/SysMon.csproj -r "$RID"
+
+# Only src/SysMon is published; the test project is not part of the image build.
+COPY src/ src/
+RUN RID="linux-$( [ "$TARGETARCH" = arm64 ] && echo arm64 || echo x64 )" \
+    && dotnet publish src/SysMon/SysMon.csproj -c Release -r "$RID" --no-restore -o /app/publish
+
+# Final stage: chiseled Ubuntu 24.04 with only what a Native AOT binary needs (no shell, no package manager).
+# There is no "-aot" runtime-deps tag for .NET 10; the plain chiseled tag is the AOT base.
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled AS final
+LABEL org.opencontainers.image.title="sysmon-mcp" \
+      org.opencontainers.image.description="Read-only system health MCP server (stdio, HTTP over TCP or Unix socket)" \
+      org.opencontainers.image.source="https://github.com/felegy/sysmon-mcp" \
+      org.opencontainers.image.licenses="MIT"
+WORKDIR /app
+# Only the binary: the .dbg symbol files stay in the build stage.
+COPY --from=build /app/publish/sysmon-mcp .
+# The chiseled image ships a non-root 'app' user and exports its uid as $APP_UID; USER needs a literal here.
+USER $APP_UID
+
+# HTTP is opt-in: run with -e SYSMON_LISTEN=tcp://0.0.0.0:8765 and publish the port on loopback only
+# (-p 127.0.0.1:8765:8765). The default (no CMD, no SYSMON_LISTEN) is MCP over stdio: docker run -i.
+EXPOSE 8765
+
+# No HEALTHCHECK on purpose: `sysmon-mcp --check` exits non-zero when the host is critical, which would
+# mark a perfectly working container unhealthy. The container reports the host it runs on, not itself.
+ENTRYPOINT ["/app/sysmon-mcp"]

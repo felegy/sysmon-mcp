@@ -1,0 +1,3 @@
+Umask:	0022
+State:	S (sleeping)
+VmRSS:	   100 kB

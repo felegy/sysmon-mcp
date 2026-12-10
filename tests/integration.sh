@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# Integration test of the published sysmon-mcp binary over TCP, a Unix socket and stdio.
+#
+#   tests/integration.sh [path-to-binary]
+#
+# Default binary: src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp
+# Needs bash, curl and jq. Everything is bound to loopback or to a socket in a private temp directory; the servers
+# are started and killed by this script. Exit status is non-zero if any check fails.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+BIN=${1:-$ROOT/src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp}
+[[ -x $BIN ]] || { echo "binary not found or not executable: $BIN" >&2; exit 2; }
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
+
+TMP=$(mktemp -d)
+PIDS=()
+cleanup() {
+  local p
+  for p in "${PIDS[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+MV=2026-07-28
+PASS=0
+FAIL=0
+CODE=000
+BODY=
+CURL=()
+AUTH=()
+URL=
+TOKEN=
+
+ok()  { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; [[ -n ${2:-} ]] && printf '        %s\n' "${2:0:300}" || true; }
+
+# expect NAME HTTP_CODE [JQ_FILTER]: checks $CODE and, when given, that the filter is truthy on $BODY.
+expect() {
+  local name=$1 want=$2 filter=${3:-}
+  if [[ $CODE != "$want" ]]; then bad "$name" "http $CODE (want $want): $BODY"; return; fi
+  if [[ -n $filter ]] && ! jq -e "$filter" >/dev/null 2>&1 <<<"$BODY"; then bad "$name" "filter '$filter' failed on: $BODY"; return; fi
+  ok "$name"
+}
+
+modern_body() { # METHOD PARAMS_JSON [ID]
+  jq -cn --arg m "$1" --argjson p "$2" --argjson id "${3:-1}" --arg v "${VERSION_OVERRIDE:-$MV}" \
+    '{jsonrpc:"2.0",id:$id,method:$m,params:($p + {_meta:{"io.modelcontextprotocol/protocolVersion":$v,"io.modelcontextprotocol/clientCapabilities":{}}})}'
+}
+
+# post BODY [curl args...]: POST /mcp with the suite's auth header; sets CODE and BODY.
+post() {
+  local body=$1; shift
+  CODE=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 10 "${CURL[@]}" "${AUTH[@]}" "$@" --data-binary "$body" "$URL") || CODE=000
+  BODY=$(<"$TMP/body")
+}
+
+mpost() { # METHOD PARAMS_JSON [MCP_NAME]
+  local method=$1 params=$2 name=${3:-}
+  local -a h=(-H 'Content-Type: application/json' -H "MCP-Protocol-Version: ${VERSION_OVERRIDE:-$MV}" -H "Mcp-Method: $method")
+  [[ -n $name ]] && h+=(-H "Mcp-Name: $name")
+  post "$(modern_body "$method" "$params")" "${h[@]}"
+}
+
+free_port() {
+  local p
+  for _ in $(seq 1 50); do
+    p=$((20000 + RANDOM % 30000))
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then echo "$p"; return; fi
+  done
+  echo "no free port found" >&2; exit 2
+}
+
+start_server() { # NAME LISTEN TOKEN
+  local name=$1 listen=$2 token=$3
+  env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE \
+    SYSMON_LISTEN="$listen" SYSMON_TOKEN="$token" SYSMON_INTERVAL_MS=200 \
+    "$BIN" >"$TMP/$name.out" 2>"$TMP/$name.log" &
+  LAST_PID=$!
+  PIDS+=("$LAST_PID")
+}
+
+wait_ready() { # NAME PID
+  local i
+  for i in $(seq 1 100); do
+    kill -0 "$2" 2>/dev/null || { bad "$1: server started" "$(tail -3 "$TMP/$1.log")"; return 1; }
+    curl -s -o /dev/null --max-time 1 "${CURL[@]}" "$URL" && return 0
+    sleep 0.1
+  done
+  bad "$1: server started" "not ready after 10 s"
+  return 1
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# The HTTP suite: LABEL KEEPALIVE_SECONDS (0 = read only the ack). Uses CURL, URL, AUTH and TOKEN.
+# ---------------------------------------------------------------------------------------------------------------
+http_suite() {
+  local label=$1 keepalive=$2
+
+  mpost server/discover '{}'
+  expect "$label: server/discover" 200 '.result.resultType == "complete" and (.result.supportedVersions | index("2026-07-28")) != null'
+
+  mpost tools/list '{}'
+  expect "$label: tools/list" 200 '(.result.tools | length) == 8 and (.result.tools | map(.name) | index("health")) != null'
+
+  mpost tools/call '{"name":"health","arguments":{}}' health
+  expect "$label: tools/call health" 200 '.result.isError == false and (.result.structuredContent.status | IN("ok","warn","critical"))'
+
+  mpost resources/read '{"uri":"sysmon://health"}' sysmon://health
+  expect "$label: resources/read" 200 '.result.contents[0].uri == "sysmon://health" and (.result.contents[0].text | fromjson | .status | IN("ok","warn","critical"))'
+
+  # Header mismatch: Mcp-Method says tools/list, the body says server/discover.
+  local body; body=$(modern_body server/discover '{}')
+  post "$body" -H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/list'
+  expect "$label: header mismatch -> 400/-32020" 400 '.error.code == -32020'
+
+  VERSION_OVERRIDE=1999-01-01 mpost server/discover '{}'
+  expect "$label: unsupported version -> 400/-32022" 400 '.error.code == -32022'
+
+  mpost nope/nothing '{}'
+  expect "$label: unknown method -> 404/-32601" 404 '.error.code == -32601'
+
+  # Origin is rejected before anything else (also before the token check).
+  post "$(modern_body server/discover '{}')" -H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" \
+    -H 'Mcp-Method: server/discover' -H 'Origin: http://evil.example'
+  expect "$label: Origin -> 403" 403
+
+  if [[ -n $TOKEN ]]; then
+    CODE=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 10 "${CURL[@]}" -H 'Content-Type: application/json' \
+      -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: server/discover' --data-binary "$(modern_body server/discover '{}')" "$URL") || CODE=000
+    BODY=$(<"$TMP/body")
+    expect "$label: missing token -> 401" 401
+    CODE=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 10 "${CURL[@]}" -H 'Content-Type: application/json' \
+      -H 'Authorization: Bearer definitely-not-the-token' -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: server/discover' \
+      --data-binary "$(modern_body server/discover '{}')" "$URL") || CODE=000
+    BODY=$(<"$TMP/body")
+    expect "$label: wrong token -> 401" 401
+  fi
+
+  # Legacy: initialize, then tools/call.
+  post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}}' \
+    -H 'Content-Type: application/json'
+  expect "$label: legacy initialize" 200 '.result.protocolVersion == "2025-06-18" and .result.serverInfo.name == "sysmon"'
+  post '{"jsonrpc":"2.0","method":"notifications/initialized"}' -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2025-06-18'
+  expect "$label: legacy initialized notification -> 202" 202
+  post '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"health","arguments":{}}}' \
+    -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2025-06-18'
+  expect "$label: legacy tools/call health" 200 '.result.isError == false and (.result.content[0].text | fromjson | .status | IN("ok","warn","critical"))'
+
+  # Legacy GET stream: the first event is the current status.
+  curl -sN --max-time 3 "${CURL[@]}" "${AUTH[@]}" -H 'Accept: text/event-stream' "$URL" >"$TMP/get.out" || true
+  local first; first=$(grep -m1 '^data: ' "$TMP/get.out" | cut -c7- || true)
+  if [[ -n $first ]] && jq -e '.method == "notifications/message" and (.params.data.status | IN("ok","warn","critical"))' >/dev/null 2>&1 <<<"$first"; then
+    ok "$label: legacy GET stream sends the initial status"
+  else
+    bad "$label: legacy GET stream sends the initial status" "$(head -c 300 "$TMP/get.out")"
+  fi
+
+  # Modern listen: the ack first, then (optionally) a keepalive comment after 15 s.
+  local max=2; ((keepalive > 0)) && max=$((keepalive + 2))
+  local lbody; lbody=$(modern_body subscriptions/listen '{"notifications":{"resourceSubscriptions":["sysmon://health"]}}' 7)
+  curl -sN --max-time "$max" "${CURL[@]}" "${AUTH[@]}" -H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" \
+    -H 'Mcp-Method: subscriptions/listen' --data-binary "$lbody" "$URL" >"$TMP/listen.out" || true
+  first=$(grep -m1 '^data: ' "$TMP/listen.out" | cut -c7- || true)
+  if [[ -n $first ]] && jq -e '.method == "notifications/subscriptions/acknowledged" and .params._meta["io.modelcontextprotocol/subscriptionId"] == 7 and (.params.notifications.resourceSubscriptions == ["sysmon://health"])' >/dev/null 2>&1 <<<"$first"; then
+    ok "$label: subscriptions/listen sends the ack"
+  else
+    bad "$label: subscriptions/listen sends the ack" "$(head -c 300 "$TMP/listen.out")"
+  fi
+  if ((keepalive > 0)); then
+    if grep -qx ':' "$TMP/listen.out"; then ok "$label: subscriptions/listen sends a keepalive after ${keepalive}s"
+    else bad "$label: subscriptions/listen sends a keepalive after ${keepalive}s" "$(head -c 300 "$TMP/listen.out")"; fi
+  fi
+}
+
+stop_and_check() { # NAME PID [SOCKET]
+  local name=$1 pid=$2 sock=${3:-} i
+  kill -TERM "$pid" 2>/dev/null || true
+  for i in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$pid" 2>/dev/null; then
+    bad "$name: stops on SIGTERM" "still running after 5 s"
+    kill -KILL "$pid" 2>/dev/null || true
+  else
+    local rc=0; wait "$pid" 2>/dev/null || rc=$?
+    if ((rc == 0)); then ok "$name: stops on SIGTERM with exit 0"; else bad "$name: stops on SIGTERM with exit 0" "exit code $rc"; fi
+  fi
+  if [[ -n $sock ]]; then
+    if [[ ! -e $sock ]]; then ok "$name: socket file removed on shutdown"; else bad "$name: socket file removed on shutdown"; fi
+  fi
+  if [[ -n $TOKEN ]] && grep -qF -- "$TOKEN" "$TMP/$name.log" "$TMP/$name.out" 2>/dev/null; then
+    bad "$name: the token never appears in the server output"
+  elif [[ -n $TOKEN ]]; then
+    ok "$name: the token never appears in the server output"
+  fi
+  if grep -q 'msg=request' "$TMP/$name.log"; then ok "$name: requests are logged to stderr"; else bad "$name: requests are logged to stderr"; fi
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# 1. TCP, no token (includes the 17 s keepalive check)
+# ---------------------------------------------------------------------------------------------------------------
+PORT=$(free_port)
+URL="http://127.0.0.1:$PORT/mcp"; CURL=(); AUTH=(); TOKEN=
+start_server tcp "tcp://127.0.0.1:$PORT" ""
+if wait_ready tcp "$LAST_PID"; then
+  http_suite tcp 15
+  stop_and_check tcp "$LAST_PID"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 2. Unix socket, no token
+# ---------------------------------------------------------------------------------------------------------------
+SOCK="$TMP/run/sysmon.sock"
+mkdir -m 0750 "$TMP/run"
+URL="http://localhost/mcp"; CURL=(--unix-socket "$SOCK"); AUTH=(); TOKEN=
+start_server unix "unix://$SOCK" ""
+if wait_ready unix "$LAST_PID"; then
+  http_suite unix 0
+  if [[ $(stat -c %a "$SOCK") == 660 ]]; then ok "unix: socket mode is 660"; else bad "unix: socket mode is 660" "$(stat -c %a "$SOCK")"; fi
+  stop_and_check unix "$LAST_PID" "$SOCK"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 3. TCP with a random bearer token (the token is never printed)
+# ---------------------------------------------------------------------------------------------------------------
+TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
+PORT=$(free_port)
+URL="http://127.0.0.1:$PORT/mcp"; CURL=(); AUTH=(-H "Authorization: Bearer $TOKEN")
+start_server token "tcp://127.0.0.1:$PORT" "$TOKEN"
+if wait_ready token "$LAST_PID"; then
+  http_suite token 0
+  stop_and_check token "$LAST_PID"
+fi
+TOKEN=
+
+# ---------------------------------------------------------------------------------------------------------------
+# 4. stdio: pipe sessions through the binary (stdin EOF ends it)
+# ---------------------------------------------------------------------------------------------------------------
+run_stdio() { env -u SYSMON_LISTEN -u SYSMON_TOKEN -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL timeout 20 "$BIN" 2>"$TMP/stdio.log"; }
+
+modern_out=$(printf '%s\n' "$(modern_body server/discover '{}' 11)" "$(modern_body tools/call '{"name":"health","arguments":{}}' 12)" | run_stdio) || true
+if [[ $(wc -l <<<"$modern_out") == 2 ]] \
+  && jq -e '.id == 11 and (.result.supportedVersions | length) >= 1' >/dev/null 2>&1 <<<"$(sed -n 1p <<<"$modern_out")" \
+  && jq -e '.id == 12 and .result.isError == false' >/dev/null 2>&1 <<<"$(sed -n 2p <<<"$modern_out")"; then
+  ok "stdio: modern discover and tools/call"
+else
+  bad "stdio: modern discover and tools/call" "$modern_out"
+fi
+
+legacy_out=$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"integration","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"health","arguments":{}}}' | run_stdio) || true
+if [[ $(wc -l <<<"$legacy_out") == 2 ]] \
+  && jq -e '.id == 1 and .result.protocolVersion == "2025-06-18"' >/dev/null 2>&1 <<<"$(sed -n 1p <<<"$legacy_out")" \
+  && jq -e '.id == 2 and (.result.content[0].text | fromjson | .status | IN("ok","warn","critical"))' >/dev/null 2>&1 <<<"$(sed -n 2p <<<"$legacy_out")"; then
+  ok "stdio: legacy initialize and tools/call"
+else
+  bad "stdio: legacy initialize and tools/call" "$legacy_out"
+fi
+
+if [[ -s $TMP/stdio.log ]] && ! grep -q '^{' "$TMP/stdio.log"; then ok "stdio: logs go to stderr only"; else bad "stdio: logs go to stderr only"; fi
+
+# ---------------------------------------------------------------------------------------------------------------
+# 5. sd_notify: READY=1 arrives on NOTIFY_SOCKET once the HTTP listener is up (needs socat)
+# ---------------------------------------------------------------------------------------------------------------
+if command -v socat >/dev/null; then
+  PORT=$(free_port)
+  socat -u "UNIX-RECV:$TMP/notify" - >"$TMP/notify.out" 2>/dev/null &
+  PIDS+=("$!")
+  for _ in $(seq 1 50); do [[ -S $TMP/notify ]] && break; sleep 0.1; done
+  env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE -u SYSMON_TOKEN NOTIFY_SOCKET="$TMP/notify" \
+    "$BIN" --http "tcp://127.0.0.1:$PORT" >"$TMP/notify-server.out" 2>"$TMP/notify-server.log" &
+  NPID=$!
+  PIDS+=("$NPID")
+  for _ in $(seq 1 100); do grep -q 'READY=1' "$TMP/notify.out" && break; sleep 0.1; done
+  if grep -q 'READY=1' "$TMP/notify.out"; then ok "sd_notify: READY=1 received on NOTIFY_SOCKET"; else bad "sd_notify: READY=1 received on NOTIFY_SOCKET" "$(cat "$TMP/notify.out") $(tail -3 "$TMP/notify-server.log")"; fi
+  kill -TERM "$NPID" 2>/dev/null || true
+  for _ in $(seq 1 50); do grep -q 'STOPPING=1' "$TMP/notify.out" && break; sleep 0.1; done
+  if grep -q 'STOPPING=1' "$TMP/notify.out"; then ok "sd_notify: STOPPING=1 received on SIGTERM"; else bad "sd_notify: STOPPING=1 received on SIGTERM" "$(cat "$TMP/notify.out")"; fi
+else
+  echo "SKIP  sd_notify (socat not installed)"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
+echo
+echo "Summary: $PASS passed, $FAIL failed"
+((FAIL == 0))

@@ -1,0 +1,35 @@
+using System.Text.Json;
+using SysMon.Monitor;
+
+namespace SysMon.Protocol.Payloads;
+
+public static class PeaksPayload
+{
+    public static void Write(Utf8JsonWriter w, PeakSummary s)
+    {
+        w.WriteStartObject();
+        PayloadUtil.Number(w, "window_s", s.WindowSeconds, 0);
+        w.WriteNumber("sample_count", s.SampleCount);
+        PayloadUtil.Number(w, "min_ram_available_pct", s.MinRamAvailablePct);
+        PayloadUtil.Number(w, "min_ram_available_mib", s.MinRamAvailableMib, 0);
+        PayloadUtil.Number(w, "min_swap_free_pct", s.MinSwapFreePct);
+        PayloadUtil.Number(w, "max_psi_some_avg10", s.MaxPsiSomeAvg10);
+        PayloadUtil.Number(w, "max_psi_full_avg10", s.MaxPsiFullAvg10);
+        w.WriteString("worst_status", s.WorstStatus.ToWire());
+        PayloadUtil.Long(w, "kernel_oom_kills", s.KernelOomKills);
+        w.WriteStartArray("transitions");
+        foreach (var t in s.Transitions)
+        {
+            w.WriteStartObject();
+            w.WriteString("at", PayloadUtil.Iso(t.At));
+            w.WriteString("from", t.From.ToWire());
+            w.WriteString("to", t.To.ToWire());
+            w.WriteStartArray("reasons");
+            foreach (var r in t.Reasons) w.WriteStringValue(r);
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+}

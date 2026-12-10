@@ -1,0 +1,3 @@
+not a pressure file
+some avg10=abc
+full
