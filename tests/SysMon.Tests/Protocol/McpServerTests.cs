@@ -30,8 +30,8 @@ public sealed class McpServerTests : IDisposable
         Assert.Equal(ProtocolVersions.All, result.GetProperty("supportedVersions").EnumerateArray().Select(e => e.GetString()!));
         var caps = result.GetProperty("capabilities");
         Assert.Equal(JsonValueKind.Object, caps.GetProperty("tools").ValueKind);
-        Assert.Equal(JsonValueKind.Object, caps.GetProperty("resources").ValueKind);
-        Assert.Equal(JsonValueKind.Object, caps.GetProperty("subscriptions").ValueKind);
+        Assert.True(caps.GetProperty("resources").GetProperty("subscribe").GetBoolean());
+        Assert.False(caps.TryGetProperty("subscriptions", out _));
         Assert.Contains("call the health tool", result.GetProperty("instructions").GetString(), StringComparison.Ordinal);
         Assert.Equal(3_600_000, result.GetProperty("ttlMs").GetInt32());
         Assert.Equal("public", result.GetProperty("cacheScope").GetString());

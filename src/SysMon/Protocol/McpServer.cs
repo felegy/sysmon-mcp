@@ -147,9 +147,11 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
         w.WriteStartObject("capabilities");
         w.WriteStartObject("tools");
         w.WriteEndObject();
+        // The 2026-07-28 ServerCapabilities has no "subscriptions" key. resources.subscribe ("supports subscribing
+        // to resource updates") is the closest match for subscriptions/listen on sysmon://health. Modern only: the
+        // legacy initialize result keeps resources: {} because legacy resources/subscribe is not implemented.
         w.WriteStartObject("resources");
-        w.WriteEndObject();
-        w.WriteStartObject("subscriptions");
+        w.WriteBoolean("subscribe", true);
         w.WriteEndObject();
         w.WriteEndObject();
         w.WriteString("instructions", Instructions);
