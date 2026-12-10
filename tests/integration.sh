@@ -263,6 +263,27 @@ fi
 if [[ -s $TMP/stdio.log ]] && ! grep -q '^{' "$TMP/stdio.log"; then ok "stdio: logs go to stderr only"; else bad "stdio: logs go to stderr only"; fi
 
 # ---------------------------------------------------------------------------------------------------------------
+# 5. sd_notify: READY=1 arrives on NOTIFY_SOCKET once the HTTP listener is up (needs socat)
+# ---------------------------------------------------------------------------------------------------------------
+if command -v socat >/dev/null; then
+  PORT=$(free_port)
+  socat -u "UNIX-RECV:$TMP/notify" - >"$TMP/notify.out" 2>/dev/null &
+  PIDS+=("$!")
+  for _ in $(seq 1 50); do [[ -S $TMP/notify ]] && break; sleep 0.1; done
+  env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE -u SYSMON_TOKEN NOTIFY_SOCKET="$TMP/notify" \
+    "$BIN" --http "tcp://127.0.0.1:$PORT" >"$TMP/notify-server.out" 2>"$TMP/notify-server.log" &
+  NPID=$!
+  PIDS+=("$NPID")
+  for _ in $(seq 1 100); do grep -q 'READY=1' "$TMP/notify.out" && break; sleep 0.1; done
+  if grep -q 'READY=1' "$TMP/notify.out"; then ok "sd_notify: READY=1 received on NOTIFY_SOCKET"; else bad "sd_notify: READY=1 received on NOTIFY_SOCKET" "$(cat "$TMP/notify.out") $(tail -3 "$TMP/notify-server.log")"; fi
+  kill -TERM "$NPID" 2>/dev/null || true
+  for _ in $(seq 1 50); do grep -q 'STOPPING=1' "$TMP/notify.out" && break; sleep 0.1; done
+  if grep -q 'STOPPING=1' "$TMP/notify.out"; then ok "sd_notify: STOPPING=1 received on SIGTERM"; else bad "sd_notify: STOPPING=1 received on SIGTERM" "$(cat "$TMP/notify.out")"; fi
+else
+  echo "SKIP  sd_notify (socat not installed)"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

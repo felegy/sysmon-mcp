@@ -15,6 +15,8 @@ public sealed class ServerHost
 
     private readonly SysMonConfig _config;
     private readonly Log _log;
+    private readonly SystemdNotifier _notifier;
+    private int _stopping;
 
     public HealthMonitor Monitor { get; }
 
@@ -24,10 +26,11 @@ public sealed class ServerHost
 
     public SubscriberHub Hub { get; }
 
-    public ServerHost(SysMonConfig config, Log log, string procRoot = "/")
+    public ServerHost(SysMonConfig config, Log log, string procRoot = "/", SystemdNotifier? notifier = null)
     {
         _config = config;
         _log = log;
+        _notifier = notifier ?? new SystemdNotifier(_ => null, log);
 
         var reader = new MetricsReader(new ProcFs(procRoot));
         var sampler = new Sampler(reader, TimeProvider.System);
@@ -62,7 +65,11 @@ public sealed class ServerHost
         var monitorTask = Monitor.RunAsync(TimeSpan.FromMilliseconds(_config.IntervalMs), monitorStop.Token);
 
         // Step 1 of the shutdown: every subscriber gets its graceful ending as soon as a stop is requested.
-        using var onStop = stop.Register(() => Hub.CompleteAll(EndReason.Shutdown));
+        using var onStop = stop.Register(() =>
+        {
+            NotifyStopping();
+            Hub.CompleteAll(EndReason.Shutdown);
+        });
 
         var exit = 0;
         McpHttpServer? http = null;
@@ -72,6 +79,7 @@ public sealed class ServerHost
             if (_config.Mode == RunMode.Stdio)
             {
                 using var transport = new StdioTransport(stdin, stdout, Server, Hub, _log);
+                _notifier.Ready();
                 await transport.RunAsync(stop).ConfigureAwait(false);
             }
             else
@@ -82,6 +90,7 @@ public sealed class ServerHost
         }
         finally
         {
+            NotifyStopping();
             Hub.CompleteAll(EndReason.Shutdown);
 
             // Step 3: stop the monitor.
@@ -104,6 +113,12 @@ public sealed class ServerHost
         return exit;
     }
 
+    /// <summary>STOPPING=1 goes out once, when the shutdown begins (signal, stdin EOF or a failed start).</summary>
+    private void NotifyStopping()
+    {
+        if (Interlocked.Exchange(ref _stopping, 1) == 0) _notifier.Stopping();
+    }
+
     private async Task<int> RunHttpAsync(McpHttpServer http, CancellationToken stop)
     {
         try
@@ -118,6 +133,7 @@ public sealed class ServerHost
         }
 
         _log.Info("listening", ("endpoint", http.LocalEndPoint?.ToString()));
+        _notifier.Ready();
         await http.RunAsync(stop).ConfigureAwait(false);
         return 0;
     }
