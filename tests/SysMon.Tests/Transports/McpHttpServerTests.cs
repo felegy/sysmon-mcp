@@ -150,12 +150,15 @@ internal sealed class HttpHarness : IAsyncDisposable
 {
     private readonly string? _dir;
     private readonly CancellationTokenSource _stop = new();
+    private readonly TextWriter _logSync;
 
     private HttpHarness(TestRig rig, bool unix, string? token, HttpServerOptions? options, int socketMode)
     {
         Rig = rig;
         LogOut = new StringWriter();
-        Log = new Log(LogOut, LogLevel.Debug);
+        // Server threads write through a synchronized wrapper (it locks on itself), so LogText reads under the same lock.
+        _logSync = TextWriter.Synchronized(LogOut);
+        Log = new Log(_logSync, LogLevel.Debug);
         Hub = new SubscriberHub(Log);
         if (rig.Monitor is { } monitor) monitor.Changed += Hub.OnChanged;
 
@@ -178,6 +181,39 @@ internal sealed class HttpHarness : IAsyncDisposable
     public TestRig Rig { get; }
 
     public StringWriter LogOut { get; }
+
+    /// <summary>The log so far, read under the writer lock.</summary>
+    public string LogText()
+    {
+        lock (_logSync) return LogOut.ToString();
+    }
+
+    /// <summary>Waits (up to 5 s) until <paramref name="text"/> occurs at least <paramref name="count"/> times in the log.</summary>
+    public async Task WaitForLogCountAsync(string text, int count)
+    {
+        for (var i = 0; i < 500 && Occurrences(LogText(), text) < count; i++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.True(Occurrences(LogText(), text) >= count, $"expected {count} x '{text}' in the log");
+    }
+
+    private static int Occurrences(string haystack, string needle)
+    {
+        var n = 0;
+        for (var i = haystack.IndexOf(needle, StringComparison.Ordinal); i >= 0;
+             i = haystack.IndexOf(needle, i + needle.Length, StringComparison.Ordinal)) n++;
+        return n;
+    }
+
+    /// <summary>
+    /// Waits (up to 5 s) for a log line. The server may write it after the response or event the test waited for,
+    /// e.g. it removes a subscriber before it logs the close.
+    /// </summary>
+    public async Task WaitForLogAsync(string text)
+    {
+        for (var i = 0; i < 500 && !LogText().Contains(text, StringComparison.Ordinal); i++)
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.Contains(text, LogText());
+    }
 
     public Log Log { get; }
 
@@ -276,9 +312,8 @@ public class McpHttpServerTests
         using var doc = JsonDocument.Parse(r.Body);
         Assert.Equal("complete", doc.RootElement.GetProperty("result").GetProperty("resultType").GetString());
         Assert.Equal(r.Body.Length, int.Parse(r.Headers["Content-Length"], System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Contains($"transport={(unix ? "unix" : "tcp")} http_method=POST path=/mcp mcp_protocol_version={TestRig.M} rpc_method=server/discover",
-            h.LogOut.ToString());
-        Assert.Contains("status=200", h.LogOut.ToString());
+        await h.WaitForLogAsync($"transport={(unix ? "unix" : "tcp")} http_method=POST path=/mcp mcp_protocol_version={TestRig.M} rpc_method=server/discover");
+        await h.WaitForLogAsync("status=200");
     }
 
     [Fact]
@@ -327,7 +362,8 @@ public class McpHttpServerTests
         var r = await h.SendAsync("POST", "/mcp", Discover,
             [.. HttpHarness.Modern("server/discover"), "Origin: http://evil.example"]);
         Assert.Equal(403, r.Status);
-        Assert.DoesNotContain("evil.example", h.LogOut.ToString()); // only present/absent matters
+        await h.WaitForLogAsync("status=403"); // the request line is written after the response
+        Assert.DoesNotContain("evil.example", h.LogText()); // only present/absent matters
     }
 
     [Theory]
@@ -349,7 +385,8 @@ public class McpHttpServerTests
         Assert.Equal(401, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: bearer " + token])).Status);
         Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, [.. modern, "Authorization: Bearer " + token])).Status);
 
-        var log = h.LogOut.ToString();
+        await h.WaitForLogCountAsync("msg=request", 7); // one line per request above, written after each response
+        var log = h.LogText();
         Assert.DoesNotContain(token, log);
         Assert.DoesNotContain("Bearer", log);
         Assert.DoesNotContain("wrong", log);
@@ -572,8 +609,8 @@ public class McpHttpServerTests
         Assert.Equal(7, done.RootElement.GetProperty("id").GetInt32());
         Assert.Equal("complete", done.RootElement.GetProperty("result").GetProperty("resultType").GetString());
         Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
-        Assert.Contains("msg=push kind=resources_updated", h.LogOut.ToString());
-        Assert.Contains("reason=shutdown", h.LogOut.ToString());
+        await h.WaitForLogAsync("msg=push kind=resources_updated");
+        await h.WaitForLogAsync("reason=shutdown");
     }
 
     [Fact]
@@ -600,7 +637,7 @@ public class McpHttpServerTests
         c.Dispose();
         for (var i = 0; i < 300 && h.Hub.Count != 0; i++) await Task.Delay(10, TestContext.Current.CancellationToken);
         Assert.Equal(0, h.Hub.Count);
-        Assert.Contains("reason=client_closed", h.LogOut.ToString());
+        await h.WaitForLogAsync("reason=client_closed");
     }
 
     [Fact]
