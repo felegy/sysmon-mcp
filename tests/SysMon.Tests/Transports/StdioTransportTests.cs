@@ -136,6 +136,8 @@ public class StdioTransportTests
         {
         }
 
+        // The legacy subscriber is added after the initialize reply is written; a tick before that is not pushed.
+        await h.WaitForSubscribersAsync(1);
         rig.Monitor!.Tick();
         using var push = await h.ReadAsync();
         Assert.Equal("notifications/message", push.RootElement.GetProperty("method").GetString());
