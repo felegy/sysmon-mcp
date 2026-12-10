@@ -55,7 +55,10 @@ bundles:
       - run://ghcr.io/felegy/sysmon-mcp-bundle:0.1.0
 ```
 
-The yip file runs at boot, so the service is written and started at the next boot (reboot after installing).
+The yip file runs at boot, so the service is written and started at the next boot: reboot after installing.
+Do not use `kairos-agent run-stage boot` instead, because it reruns every boot step of the system, even with
+`--override-cloud-init-paths`. `install-bundle` does not show the output of `run.sh`; check the two files instead
+(see [Verify](#verify)).
 
 ## Configure
 

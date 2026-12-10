@@ -424,6 +424,20 @@ directories (details in the bundle README).
 Offline install, configuration (`/usr/local/etc/sysmon-mcp.env`), update and removal:
 [`deploy/kairos-bundle/README.md`](deploy/kairos-bundle/README.md).
 
+**Verified on the test VM** (2026-12-10, Kairos v0.4.10, kairos-agent v2.26.0, x86_64), with the bundle built from
+this branch and installed offline (`--local-file run:///…tar`):
+
+- `install-bundle` wrote `/usr/local/bin/sysmon-mcp` (0755) and `/usr/local/cloud-config/90_sysmon-mcp.yaml` (0644,
+  identical to the repo file). The existing `cloud-config` directory kept its mode (0770, group `admin`) and its other
+  files.
+- After a reboot the boot stage wrote the unit (byte-identical to the embedded text), enabled and started it:
+  `active`, `Type=notify`, `NRestarts=0`. `--check` returned `ok`, and `tests/integration.sh` against the installed
+  binary passed 54, failed 0.
+- With `SYSMON_TOKEN` in `/usr/local/etc/sysmon-mcp.env` (root:root 0600) and a restart: 401 without a token and with
+  a wrong one, 200 with the right one. The same after a second reboot.
+- `kairos-agent run-stage --override-cloud-init-paths <file> boot` still reran every boot step of the system, so the
+  bundle only asks for a reboot.
+
 ## Client setup
 
 HTTP (the server must be running; add `--header "Authorization: Bearer <token>"` if `SYSMON_TOKEN` is set):

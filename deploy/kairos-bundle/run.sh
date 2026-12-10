@@ -44,5 +44,6 @@ ensure_dir "$root/usr/local/cloud-config" 0700
 install_file 0755 "$src/sysmon-mcp" "$root/usr/local/bin/sysmon-mcp"
 install_file 0644 "$src/90_sysmon-mcp.yaml" "$root/usr/local/cloud-config/90_sysmon-mcp.yaml"
 
-echo "sysmon-mcp installed. The service is written and started at boot: reboot, or e.g. run the boot stage" \
-  "for this one file: kairos-agent run-stage boot (check the exact command on your Kairos version)."
+# Not `kairos-agent run-stage boot`: it reruns every boot step of the system, even with
+# --override-cloud-init-paths (checked on Kairos v0.4.10, kairos-agent v2.26.0).
+echo "sysmon-mcp installed. The service is written and started at the next boot: reboot to start it."
