@@ -35,10 +35,10 @@ public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null)
         return false;
     }
 
-    /// <summary>Last 10 earlyoom journal lines; empty if the journal is not readable.</summary>
-    public string RecentLog()
+    /// <summary>Last 50 earlyoom journal lines (short-iso); empty if the journal is not readable.</summary>
+    public string Journal()
     {
-        var r = runner.Run("journalctl", ["-u", "earlyoom", "-n", "10", "--no-pager", "-o", "cat"], JournalTimeout);
+        var r = runner.Run("journalctl", ["-u", "earlyoom", "-n", "50", "--no-pager", "-o", "short-iso"], JournalTimeout);
         return r.Ok ? r.Output : "";
     }
 }

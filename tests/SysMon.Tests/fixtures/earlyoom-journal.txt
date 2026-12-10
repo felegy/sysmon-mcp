@@ -1,0 +1,9 @@
+2026-12-10T12:14:50+0000 vm earlyoom[512]: mem avail: 4100 of 7900 MiB (51.9%), swap free: 3900 of 3900 MiB (99.9%)
+2026-12-10T12:15:06+0000 vm earlyoom[512]: low memory! at or below SIGTERM limits: mem 5.00 %, swap 10.00 %
+2026-12-10T12:15:06+0000 vm earlyoom[512]: sending SIGTERM to process 1234 uid 1000 "stress-ng": badness 900, VmRSS 3200 MiB
+2026-12-10T12:15:12.345678+0000 vm earlyoom[512]: sending SIGKILL to process 1234 uid 1000 "stress-ng": oom_score 900, VmRSS 3100 MiB
+2026-12-10T12:16:01+0000 vm earlyoom[512]: sending SIGTERM to process 2222 "old name": badness 800, VmRSS 1500 MiB
+2026-12-10T12:16:02+0000 vm earlyoom[512]: sending SIGTERM to process 3333 uid 0 "nornss": badness 700, extra 1
+sending SIGTERM to process 4444 uid 1000 "notime": badness 5, VmRSS 12 MiB
+2026-12-10T12:16:03+0000 vm earlyoom[512]: sending SIGHUP to process 5555 "nope": badness 1
+2026-12-10T12:16:04+0000 vm earlyoom[512]: process 1234 exited

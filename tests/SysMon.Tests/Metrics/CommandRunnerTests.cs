@@ -80,9 +80,9 @@ public class CommandRunnerTests
     }
 
     [Fact]
-    public void EarlyOom_recent_log_is_empty_on_failure()
+    public void EarlyOom_journal_is_empty_on_failure()
     {
-        Assert.Equal("", new EarlyOomReader(new FakeRunner(new(false, "error: timeout"))).RecentLog());
-        Assert.Equal("line", new EarlyOomReader(new FakeRunner(new(true, "line"))).RecentLog());
+        Assert.Equal("", new EarlyOomReader(new FakeRunner(new(false, "error: timeout"))).Journal());
+        Assert.Equal("line", new EarlyOomReader(new FakeRunner(new(true, "line"))).Journal());
     }
 }
