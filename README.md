@@ -56,6 +56,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id |
   | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`; older kills are not covered, use `kernel_oom_kill_total` for the total) |
   | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, kernel OOM kills and status transitions in the window |
+  | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. **`health` does not use disk data yet** |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
 - **Resource:** `sysmon://health` (`application/json`): the same payload as the `health` tool.
@@ -101,7 +102,7 @@ monitor holds a worse status, a reason `recovering: status held at <status> unti
 notifications carry the monitor's (held) status.
 
 Data sources: `/proc/meminfo`, `/proc/pressure/*`, `/sys/block/zram*/{mm_stat,disksize}`, `/proc/loadavg`,
-`/proc/<pid>/{status,cgroup}`, `/proc/vmstat` (`oom_kill`), `systemctl is-active earlyoom`,
+`/proc/<pid>/{status,cgroup}`, `/proc/vmstat` (`oom_kill`), `/proc/{1,self}/mountinfo` and `statvfs(3)` (disk), `systemctl is-active earlyoom`,
 `journalctl -u earlyoom`. A missing or unreadable source is not an error: the value is `null` or empty. If
 `/proc/meminfo` is unreadable the reasons say `meminfo unavailable`. No root is needed.
 

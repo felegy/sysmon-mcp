@@ -103,7 +103,7 @@ http_suite() {
   expect "$label: server/discover" 200 '.result.resultType == "complete" and (.result.supportedVersions | index("2026-07-28")) != null'
 
   mpost tools/list '{}'
-  expect "$label: tools/list" 200 '(.result.tools | length) == 8 and (.result.tools | map(.name) | index("health")) != null'
+  expect "$label: tools/list" 200 '(.result.tools | length) == 9 and (.result.tools | map(.name) | index("health")) != null'
 
   mpost tools/call '{"name":"health","arguments":{}}' health
   expect "$label: tools/call health" 200 '.result.isError == false and (.result.structuredContent.status | IN("ok","warn","critical"))'

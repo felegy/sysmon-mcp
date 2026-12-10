@@ -61,4 +61,7 @@ internal static class Schemas
         + ",'kernel_oom_kills':{'type':['integer','null']},'transitions':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'from':" + Status
         + ",'to':" + Status
         + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','worst_status','kernel_oom_kills','transitions']}");
+
+    public static readonly string DiskOutput = Q(
+        "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','error']}}},'required':['mounts']}");
 }
