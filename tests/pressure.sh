@@ -58,10 +58,14 @@ is_pos_int "$CONTAINERS" || die "--containers must be a positive integer"
 is_pos_int "$MB" || die "--mb must be a positive integer"
 is_pos_int "$DURATION" || die "--duration must be a positive integer"
 
-# The hog: bash keeps a string in memory (NUL bytes are mapped to 'a'), then sleeps. No python needed.
+# The hog: bash keeps a string of --mb MiB in memory, then sleeps. No python needed.
+# - The data is base64 of /dev/urandom, so zram cannot compress it away (a run of one byte compresses ~1000x and
+#   never fills swap, so earlyoom, which needs low RAM *and* low swap, would never act).
+# - `: "${#x}"` after the sleep keeps the string referenced: bash execs the last command of `bash -c`, so with
+#   `sleep` last the string would be freed and the hog would release its memory seconds after building it.
 # While it is being built the peak is about twice the string (command substitution buffers it once more); the
 # steady state is about --mb.
-hog_cmd() { printf 'x=$(head -c %sM /dev/zero | tr "\\0" a); sleep %s' "$MB" "$((DURATION + 600))"; }
+hog_cmd() { printf 'x=$(head -c %sK /dev/urandom | base64 -w0); sleep %s; : "${#x}"' "$((MB * 768))" "$((DURATION + 600))"; }
 
 if ((DRY)); then
   echo "dry run: nothing is started, no request is sent"
