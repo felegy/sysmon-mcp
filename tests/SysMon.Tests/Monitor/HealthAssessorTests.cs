@@ -39,6 +39,27 @@ public sealed class HealthAssessorTests
     }
 
     [Theory]
+    [InlineData(19.95, "RAM available 19.9% (< 20%)")]
+    [InlineData(9.99, "RAM available 9.9% (< 10%)")]
+    [InlineData(8.3, "RAM available 8.3% (< 10%)")]
+    public void Ram_reason_never_rounds_up_to_the_threshold(double pct, string expected) =>
+        Assert.Equal(expected, A(Make(availablePct: pct)).Reasons[0]);
+
+    [Fact]
+    public void Swap_reason_never_rounds_up_to_the_threshold() =>
+        Assert.Equal("swap free 14.9% (< 15%)", A(Make(swapFreePct: 14.99)).Reasons[0]);
+
+    [Theory]
+    [InlineData(10.01, "memory PSI full avg10=10.1 (> 10)")]
+    [InlineData(31.05, "memory PSI full avg10=31.1 (> 10)")]
+    public void Psi_full_reason_never_rounds_down_to_the_threshold(double avg, string expected) =>
+        Assert.Equal(expected, A(Make(full: avg)).Reasons[0]);
+
+    [Fact]
+    public void Psi_some_reason_never_rounds_down_to_the_threshold() =>
+        Assert.Equal("memory PSI some avg10=20.1 (> 20)", A(Make(some: 20.04, full: 0)).Reasons[0]);
+
+    [Theory]
     [InlineData(15.0, HealthStatus.Ok)]
     [InlineData(14.9, HealthStatus.Warn)]
     public void Swap_boundaries(double pct, HealthStatus expected) =>

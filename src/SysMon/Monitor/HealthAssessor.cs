@@ -22,12 +22,12 @@ public static class HealthAssessor
         {
             var avail = mem.AvailablePct;
             if (avail < t.RamCritPct)
-                Raise(HealthStatus.Critical, $"RAM available {One(avail)}% (< {Thresholds.Fmt(t.RamCritPct)}%)");
+                Raise(HealthStatus.Critical, $"RAM available {Down(avail)}% (< {Thresholds.Fmt(t.RamCritPct)}%)");
             else if (avail < t.RamWarnPct)
-                Raise(HealthStatus.Warn, $"RAM available {One(avail)}% (< {Thresholds.Fmt(t.RamWarnPct)}%)");
+                Raise(HealthStatus.Warn, $"RAM available {Down(avail)}% (< {Thresholds.Fmt(t.RamWarnPct)}%)");
 
             if (mem.SwapFreePct is { } swap && swap < t.SwapWarnPct)
-                Raise(HealthStatus.Warn, $"swap free {One(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)");
+                Raise(HealthStatus.Warn, $"swap free {Down(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)");
         }
         else
         {
@@ -36,13 +36,20 @@ public static class HealthAssessor
 
         var psi = sample.MemoryPressure;
         if (psi?.Full is { } full && full.Avg10 > t.PsiFullCrit)
-            Raise(HealthStatus.Critical, $"memory PSI full avg10={One(full.Avg10)} (> {Thresholds.Fmt(t.PsiFullCrit)})");
+            Raise(HealthStatus.Critical, $"memory PSI full avg10={Up(full.Avg10)} (> {Thresholds.Fmt(t.PsiFullCrit)})");
         else if (psi?.Some is { } some && some.Avg10 > t.PsiSomeWarn)
-            Raise(HealthStatus.Warn, $"memory PSI some avg10={One(some.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
+            Raise(HealthStatus.Warn, $"memory PSI some avg10={Up(some.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
 
         if (status != HealthStatus.Ok) reasons.Add(Advice);
         return new Assessment(status, reasons);
     }
+
+    // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:
+    // a value below a "<" threshold is rounded down (19.95 -> 19.9, not 20.0), a value above a ">" threshold is
+    // rounded up (10.04 -> 10.1, not 10.0). The inner Round strips binary noise such as 8.3 * 10 = 82.99999...
+    private static string Down(double v) => One(Math.Floor(Math.Round(v * 10, 6)) / 10);
+
+    private static string Up(double v) => One(Math.Ceiling(Math.Round(v * 10, 6)) / 10);
 
     private static string One(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
 }
