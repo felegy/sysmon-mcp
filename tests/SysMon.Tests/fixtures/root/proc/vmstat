@@ -1,0 +1,3 @@
+nr_free_pages 12345
+oom_kill 7
+pgfault 99
