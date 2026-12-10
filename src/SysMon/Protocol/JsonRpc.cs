@@ -93,7 +93,7 @@ public static class JsonRpc
             : new JsonRpcRequest(rawId, name, parameters);
     }
 
-    private static byte[]? RawIdOf(JsonElement id)
+    internal static byte[]? RawIdOf(JsonElement id)
     {
         switch (id.ValueKind)
         {
