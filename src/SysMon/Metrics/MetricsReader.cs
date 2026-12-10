@@ -1,7 +1,9 @@
 namespace SysMon.Metrics;
 
-public sealed class MetricsReader(ProcFs fs)
+public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
 {
+    private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats());
+
     private const int MinTop = 1;
     private const int MaxTop = 50;
 
@@ -54,6 +56,9 @@ public sealed class MetricsReader(ProcFs fs)
         }
         return result;
     }
+
+    /// <summary>Space and inodes of the writable real filesystems, sorted by mount point.</summary>
+    public IReadOnlyList<DiskMount> Disks() => _disks.Read();
 
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
 

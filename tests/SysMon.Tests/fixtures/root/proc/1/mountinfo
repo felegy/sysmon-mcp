@@ -1,0 +1,19 @@
+24 1 7:0 / / ro,relatime shared:1 - ext2 /dev/loop0 ro
+25 24 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw
+26 24 0:6 / /sys rw,nosuid,nodev,noexec,relatime shared:3 - sysfs sysfs rw
+27 24 0:7 / /run rw,nosuid,nodev,size=801112k,mode=755 shared:4 - tmpfs tmpfs rw,size=801112k,mode=755
+28 24 0:8 / /tmp rw,nosuid,nodev shared:5 - tmpfs tmpfs rw
+29 24 0:9 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:6 - cgroup2 cgroup2 rw
+30 24 8:2 / /oem rw,relatime shared:7 - ext4 /dev/sda2 rw
+32 24 8:5 /.state/home.bind /home rw,relatime shared:8 - ext4 /dev/sda5 rw
+33 24 8:5 /.state/var-lib-docker.bind /var/lib/docker rw,relatime shared:8 - ext4 /dev/sda5 rw
+31 24 8:5 / /usr/local rw,relatime shared:8 - ext4 /dev/sda5 rw
+34 24 8:5 /.state/etc-cni.bind /etc/cni rw,relatime shared:8 - ext4 /dev/sda5 rw
+35 24 8:5 /.state/var-log.bind /var/log rw,relatime shared:8 - ext4 /dev/sda5 rw
+36 27 8:4 / /run/initramfs/cos-state ro,relatime shared:9 - ext4 /dev/sda4 ro
+37 24 0:30 / /var/lib/docker/overlay2/abc/merged rw,relatime - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/c
+38 24 8:6 / /mnt/My\040Disk rw,relatime shared:10 - ext4 /dev/sda6 rw
+39 24 8:7 / /root rw,relatime shared:11 - ext4 /dev/sda7 rw
+40 24 8:8 /.state/b.bind /srv/b rw,relatime shared:12 - xfs /dev/sda8 rw
+41 24 8:8 /x /srv/a/long rw,relatime shared:12 - xfs /dev/sda8 rw
+42 24 8:9 / /mnt/usb ro,relatime shared:13 - vfat /dev/sda9 ro

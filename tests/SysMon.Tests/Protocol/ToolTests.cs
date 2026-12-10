@@ -28,7 +28,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void All_schemas_parse_and_input_schemas_are_objects()
     {
-        Assert.Equal(8, _rig.Registry.Tools.Count);
+        Assert.Equal(9, _rig.Registry.Tools.Count);
         foreach (var t in _rig.Registry.Tools)
         {
             using var input = JsonDocument.Parse(t.InputSchema);
@@ -43,7 +43,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void Schemas_declare_every_property_the_payload_has()
     {
-        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks" })
+        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk" })
         {
             var tool = _rig.Registry.Find(name)!;
             using var schema = JsonDocument.Parse(tool.OutputSchema);
@@ -53,6 +53,27 @@ public sealed class ToolTests : IDisposable
             var required = schema.RootElement.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).Order().ToArray();
             Assert.Equal(declared, required);
         }
+    }
+
+    [Fact]
+    public void Disk_payload_lists_real_mounts_sorted_with_hidden_ones_null()
+    {
+        var mounts = Payload("disk").GetProperty("mounts").EnumerateArray().ToArray();
+        Assert.Equal(["/mnt/My Disk", "/oem", "/root", "/srv/b", "/usr/local"],
+            mounts.Select(m => m.GetProperty("mount").GetString()));
+        var hidden = mounts[2];
+        Assert.False(hidden.GetProperty("visible").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("size_mib").ValueKind);
+        Assert.Equal(JsonValueKind.Null, hidden.GetProperty("error").ValueKind);
+        var local = mounts[4];
+        Assert.True(local.GetProperty("visible").GetBoolean());
+        Assert.Equal("ext4", local.GetProperty("fs_type").GetString());
+        Assert.Equal(25.0, local.GetProperty("avail_pct").GetDouble());
+        Assert.Equal(80.0, local.GetProperty("inodes_free_pct").GetDouble());
+        Assert.Equal(5000, local.GetProperty("inodes_total").GetInt64());
+        Assert.Equal(4, local.GetProperty("bind_mounts").GetInt32());
+        Assert.True(local.GetProperty("docker_data").GetBoolean());
+        Assert.Equal(JsonValueKind.Number, local.GetProperty("size_mib").ValueKind);
     }
 
     [Fact]
@@ -241,7 +262,7 @@ public sealed class ToolTests : IDisposable
     public void Tools_have_stable_names_in_order()
     {
         Assert.Equal(
-            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks"],
+            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk"],
             _rig.Registry.Tools.Select(t => t.Name));
         Assert.Null(_rig.Registry.Find("nope"));
     }

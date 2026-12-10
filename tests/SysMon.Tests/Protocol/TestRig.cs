@@ -44,7 +44,7 @@ internal sealed class TestRig : IDisposable
             root = _tmp;
         }
 
-        var reader = new MetricsReader(new ProcFs(root));
+        var reader = new MetricsReader(new ProcFs(root), new Metrics.FakeFsStats(_ => new FsStat(4096, 1000, 250, 5000, 4000)));
         var sampler = new Sampler(reader, Time);
         if (monitorScript is not null)
         {

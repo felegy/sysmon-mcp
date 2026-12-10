@@ -15,7 +15,7 @@ public sealed class McpServerTests : IDisposable
     public void Dispose() => _rig.Dispose();
 
     private static readonly string[] ToolOrder =
-        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks"];
+        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk"];
 
     // ---- modern ----
 
@@ -75,6 +75,7 @@ public sealed class McpServerTests : IDisposable
     [InlineData("top_memory_processes")]
     [InlineData("earlyoom")]
     [InlineData("peaks")]
+    [InlineData("disk")]
     public void Modern_tools_call_returns_text_and_identical_structured_content(string tool)
     {
         using var doc = _rig.CallTool(tool);
@@ -357,7 +358,7 @@ public sealed class McpServerTests : IDisposable
         Assert.False(lr.TryGetProperty("ttlMs", out _));
         Assert.False(lr.TryGetProperty("cacheScope", out _));
         Assert.False(lr.TryGetProperty("resultType", out _));
-        Assert.Equal(8, lr.GetProperty("tools").GetArrayLength());
+        Assert.Equal(9, lr.GetProperty("tools").GetArrayLength());
         Assert.True(lr.GetProperty("tools")[0].TryGetProperty("outputSchema", out _));
 
         const string call = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory"}}""";
