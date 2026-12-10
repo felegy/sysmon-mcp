@@ -76,6 +76,21 @@ public static class Messages
         w.WriteEndObject();
     });
 
+    /// <summary>A JSON-RPC error response for transport-level failures; a null id is written as JSON null.</summary>
+    public static byte[] Error(byte[]? rawId, int code, string message) => JsonOut.Write(w =>
+    {
+        w.WriteStartObject();
+        w.WriteString("jsonrpc", "2.0");
+        w.WritePropertyName("id");
+        if (rawId is null) w.WriteNullValue();
+        else w.WriteRawValue(rawId, skipInputValidation: true);
+        w.WriteStartObject("error");
+        w.WriteNumber("code", code);
+        w.WriteString("message", message);
+        w.WriteEndObject();
+        w.WriteEndObject();
+    });
+
     internal static void WriteMeta(Utf8JsonWriter w, byte[] rawId)
     {
         w.WriteStartObject("_meta");
