@@ -4,5 +4,7 @@
 !Directory.Build.props
 !Directory.Packages.props
 !src/
+!deploy/kairos-bundle/90_sysmon-mcp.yaml
+!deploy/kairos-bundle/run.sh
 **/bin
 **/obj
