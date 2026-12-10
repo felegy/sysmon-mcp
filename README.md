@@ -328,7 +328,7 @@ only moved `ExecStart` to `/usr/local/bin` (see Notes below).
 | `systemd-analyze verify` | clean, for both variants |
 | `systemd-analyze security sysmon-mcp` | 1.7 OK, for both variants |
 | `Type=notify` start | `active (running)` in about 0.4 s, so `READY=1` arrived; `systemctl restart` logs `msg=stopped reason=signal` and starts again in 0.1 s |
-| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test (`MemoryMax=64M` was never approached, so behavior at the cap is not tested) |
+| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test; at the `MemoryMax` cap the kernel swaps the service instead of killing it (see below) |
 | `ProtectControlGroups` | `/proc/<pid>/cgroup` stays readable: `top_memory_processes` reports `/system.slice/docker-<id>.scope` and `container_id` equal to the `docker run` ID |
 | Journal with `DynamicUser` + `systemd-journal` | readable: the `earlyoom` tool returns the last 10 lines |
 | `systemctl is-active earlyoom` with `DynamicUser` | **fails** on this VM (see Notes); the tool falls back to `/proc` and reports `active` |
@@ -352,12 +352,31 @@ The agent had about **30 s between the `critical` push and the first kill**. Min
 reached 0%. The kernel OOM killer never ran (`oom_kill 0`). The service stayed up (`NRestarts=0`) and answered every
 health sample; under pressure the sampling interval stretched from 1 s to 1 to 1.8 s.
 
+`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. The server
+allocates the body buffer from `Content-Length`, so this is the worst load a local client can create within the
+limits (64 connections x 1 MB).
+
+| Setting | Result |
+|---|---|
+| `MemoryMax=64M` (the unit) | all 4813 requests answered; `MemoryPeak` 67.8 MB, `memory.events max` 3122, no OOM kill; systemd reported a 38.2 MB swap peak: at the cap the kernel swaps the service out |
+| 64 connections that announce 1 MB and never send it | no memory growth |
+| `MemoryMax=16M` | all 4021 requests answered, slower; still swapping, no kill |
+| `MemoryMax=16M`, `MemorySwapMax=0` | OOM-kill loop: 13 kills and restarts in 30 s, 343 of 6523 requests answered; `Restart=on-failure` brought it back each time within about 2 s and it recovered when the load stopped |
+
+So a local client can drive the service to its cap, where it survives but may be swapped out. Do not add
+`MemorySwapMax=0`: it turns this into a restart loop. After the load, about 31 MB of GC heap stays resident.
+
 Notes from the VM:
 
-- **D-Bus refuses `DynamicUser` clients.** Under `DynamicUser=yes` (even with no other hardening),
-  `systemctl is-active earlyoom` fails with "Failed to retrieve unit state: Transport endpoint is not connected";
-  `User=nobody` or a static user works. The cause on the D-Bus side was not found. The `earlyoom` tool therefore
-  accepts only real unit states from systemctl and otherwise checks `/proc` for an `earlyoom` process.
+- **`dbus-daemon` refuses `DynamicUser` clients.** Under `DynamicUser=yes` (even with no other hardening),
+  `systemctl is-active earlyoom` fails with "Failed to retrieve unit state: Transport endpoint is not connected".
+  Authentication succeeds, then `dbus-daemon` closes the connection at `Hello`, where it looks up the client's user and
+  groups. It does the same for any UID it cannot resolve (a UID with no passwd entry, run with `setpriv`, fails the same
+  way; `nobody` works). The dynamic user resolves everywhere else, also for `messagebus` in a service, and a
+  `ReloadConfig` does not help, so the lookup fails only inside `dbus-daemon`, most likely because nss-systemd does not
+  resolve dynamic users in the bus daemon itself. This is stock Ubuntu 24.04 (`dbus-daemon` 1.14.10, systemd 255), not
+  specific to the test image; systems running `dbus-broker` may behave differently (not tested). The `earlyoom` tool
+  therefore accepts only real unit states from systemctl and otherwise checks `/proc` for an `earlyoom` process.
 - **Immutable images (Kairos).** `/usr` is read-only; `/usr/local` is writable, so the binary went to
   `/usr/local/bin` with this drop-in (`/etc/systemd/system/sysmon-mcp.service.d/path.conf`):
 
