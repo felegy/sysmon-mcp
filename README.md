@@ -388,7 +388,7 @@ copilot mcp add --transport http --header "Authorization: Bearer <token>" sysmon
 
 Codex CLI: `codex mcp add sysmon --url http://127.0.0.1:8765/mcp`.
 
-The syntax matches `claude mcp add --help` (Claude Code 2.1.335), `copilot mcp add --help` (Copilot CLI 1.0.120) and
+The syntax matches `claude mcp add --help` (Claude Code 2.1.335), `copilot mcp add --help` (Copilot CLI 1.0.124) and
 `codex mcp add --help` (Codex CLI 0.174.0); the Copilot form was also run. Copilot stores the server in `~/.copilot/mcp-config.json`. None of the three
 has an option for a Unix socket.
 
