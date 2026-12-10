@@ -328,7 +328,7 @@ only moved `ExecStart` to `/usr/local/bin` (see Notes below).
 | `systemd-analyze verify` | clean, for both variants |
 | `systemd-analyze security sysmon-mcp` | 1.7 OK, for both variants |
 | `Type=notify` start | `active (running)` in about 0.4 s, so `READY=1` arrived; `systemctl restart` logs `msg=stopped reason=signal` and starts again in 0.1 s |
-| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test; at the `MemoryMax` cap the kernel swaps the service instead of killing it (see below) |
+| Memory | RSS 6.7 MB idle; `MemoryPeak` 8.5 MB during the pressure test; under the worst local client load it stays near 19 MB (see below) |
 | `ProtectControlGroups` | `/proc/<pid>/cgroup` stays readable: `top_memory_processes` reports `/system.slice/docker-<id>.scope` and `container_id` equal to the `docker run` ID |
 | Journal with `DynamicUser` + `systemd-journal` | readable: the `earlyoom` tool returns the last 10 lines |
 | `systemctl is-active earlyoom` with `DynamicUser` | **fails** on this VM (see Notes); the tool falls back to `/proc` and reports `active` |
@@ -352,19 +352,20 @@ The agent had about **30 s between the `critical` push and the first kill**. Min
 reached 0%. The kernel OOM killer never ran (`oom_kill 0`). The service stayed up (`NRestarts=0`) and answered every
 health sample; under pressure the sampling interval stretched from 1 s to 1 to 1.8 s.
 
-`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. The server
-allocates the body buffer from `Content-Length`, so this is the worst load a local client can create within the
-limits (64 connections x 1 MB).
+`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. This is the
+worst load a local client can create within the per-request limits (64 connections x 1 MB).
 
-| Setting | Result |
+| Server version and setting | Result |
 |---|---|
-| `MemoryMax=64M` (the unit) | all 4813 requests answered; `MemoryPeak` 67.8 MB, `memory.events max` 3122, no OOM kill; systemd reported a 38.2 MB swap peak: at the cap the kernel swaps the service out |
-| 64 connections that announce 1 MB and never send it | no memory growth |
-| `MemoryMax=16M` | all 4021 requests answered, slower; still swapping, no kill |
-| `MemoryMax=16M`, `MemorySwapMax=0` | OOM-kill loop: 13 kills and restarts in 30 s, 343 of 6523 requests answered; `Restart=on-failure` brought it back each time within about 2 s and it recovered when the load stopped |
+| no body budget, `MemoryMax=64M` (the unit) | all 4813 requests answered; `MemoryPeak` 67.8 MB, `memory.events max` 3122, no OOM kill; 38.2 MB swap peak: at the cap the kernel swaps the service out |
+| no body budget, `MemoryMax=16M` | all 4021 requests answered, slower; still swapping, no kill |
+| no body budget, `MemoryMax=16M`, `MemorySwapMax=0` | OOM-kill loop: 13 kills and restarts in 30 s, 343 of 6523 requests answered; `Restart=on-failure` brought it back each time within about 2 s |
+| 8 MiB body budget, `MemoryMax=64M` | 4781 answered, 104 got 503; peak still about 61 MB (anonymous memory: 1 MB arrays piling up on the large object heap), 10.5 MB swap peak |
+| 8 MiB body budget + pooled body buffers (current), `MemoryMax=64M` | 4769 answered, 86 got 503; peak **19 MB**, cap never reached, no swap; `health` answers in 10 to 40 ms during the load |
+| current, 64 connections that announce 1 MB and never send it | no memory growth (peak 19 MB) |
 
-So a local client can drive the service to its cap, where it survives but may be swapped out. Do not add
-`MemorySwapMax=0`: it turns this into a restart loop. After the load, about 31 MB of GC heap stays resident.
+Do not add `MemorySwapMax=0`: if the cap is ever reached, it turns swapping into a restart loop.
+`DOTNET_GCHeapHardLimit` in the unit's environment had no effect on the Native AOT binary.
 
 Notes from the VM:
 
@@ -508,6 +509,7 @@ sees pressure only when it asks.
   | Header deadline | 10 s for the whole header block (408), so trickling bytes does not hold a connection |
   | Body deadline / write timeout | 10 s / 5 s |
   | Concurrent connections | 64; more get an immediate 503 |
+  | Request body bytes held at once | 8 MiB across all connections, in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
   | Push subscribers | 32, each with a queue of 16 messages (overflow drops the subscriber) |
   | Stdio line | 1 MiB; a longer line is skipped with an error response |
   | SSE keepalive | every 15 s |
@@ -527,7 +529,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 512 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 521 unit tests (xUnit): `/proc` fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 56 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
