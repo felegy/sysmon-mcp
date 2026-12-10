@@ -43,6 +43,42 @@ public class CommandRunnerTests
         Assert.False(runner.Run("false", [], Timeout).NotRun);
     }
 
+    [Theory]
+    [InlineData("Failed to retrieve unit state: Transport endpoint is not connected")]
+    [InlineData("Failed to connect to bus: No such file or directory")]
+    [InlineData("active\nsomething else")]
+    public void EarlyOom_active_never_returns_error_text(string output)
+    {
+        Assert.Equal("unknown", new EarlyOomReader(new FakeRunner(new(false, output))).Active());
+    }
+
+    [Fact]
+    public void EarlyOom_active_falls_back_to_proc_when_systemctl_gives_no_state()
+    {
+        var root = Directory.CreateTempSubdirectory("sysmon-earlyoom-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root.FullName, "proc", "7"));
+            File.WriteAllText(Path.Combine(root.FullName, "proc", "7", "comm"), "bash\n");
+            var fs = new ProcFs(root.FullName);
+            var busError = new FakeRunner(new(false, "Failed to retrieve unit state: Transport endpoint is not connected"));
+            var notRun = new FakeRunner(new(false, "error: ErrorStartingProcess", NotRun: true));
+
+            Assert.Equal("unknown", new EarlyOomReader(busError, fs).Active());
+
+            Directory.CreateDirectory(Path.Combine(root.FullName, "proc", "42"));
+            File.WriteAllText(Path.Combine(root.FullName, "proc", "42", "comm"), "earlyoom\n");
+            Assert.Equal("active", new EarlyOomReader(busError, fs).Active());
+            Assert.Equal("active", new EarlyOomReader(notRun, fs).Active());
+            // A real unit state from systemctl wins over /proc.
+            Assert.Equal("inactive", new EarlyOomReader(new FakeRunner(new(false, "inactive")), fs).Active());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void EarlyOom_recent_log_is_empty_on_failure()
     {

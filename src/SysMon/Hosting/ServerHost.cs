@@ -32,7 +32,8 @@ public sealed class ServerHost
         _log = log;
         _notifier = notifier ?? new SystemdNotifier(_ => null, log);
 
-        var reader = new MetricsReader(new ProcFs(procRoot));
+        var procFs = new ProcFs(procRoot);
+        var reader = new MetricsReader(procFs);
         var sampler = new Sampler(reader, TimeProvider.System);
         var interval = TimeSpan.FromMilliseconds(config.IntervalMs);
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
@@ -40,7 +41,7 @@ public sealed class ServerHost
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
             onError: ex => log.Warn("monitor error", ("error", ex.Message)));
         Health = new HealthService(sampler, config.Thresholds, Monitor);
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner()), Health, Monitor, TimeProvider.System);
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs), Health, Monitor, TimeProvider.System);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;

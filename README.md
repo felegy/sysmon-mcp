@@ -52,7 +52,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio |
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id |
-  | `earlyoom` | none | `active` (`systemctl is-active earlyoom`, or `unknown`), `kernel_oom_kill_total`, `recent_log` (last 10 journal lines) |
+  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total`, `recent_log` (last 10 journal lines) |
   | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, kernel OOM kills and status transitions in the window |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
@@ -232,7 +232,7 @@ Limitations inside a container:
 
 - `/proc/meminfo`, PSI and zram describe the **host** (the numbers are right).
 - `top_memory_processes` only sees the container's own PIDs.
-- `earlyoom` reports `active: "unknown"` (no `systemctl`, no journal).
+- `earlyoom` reports `active: "unknown"` (no `systemctl`, no journal, and the host's earlyoom process is not visible).
 
 For the real VM use case, run the binary as a systemd service (below).
 
