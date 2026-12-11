@@ -207,4 +207,44 @@ public sealed class HealthMonitorTests
         Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
         Assert.Empty(m.Current.Raw.Reasons);
     }
+
+    [Fact]
+    public void Held_advice_follows_the_last_assessment_that_justified_the_status_and_clears_on_ok()
+    {
+        var memWarn = Make(availablePct: 15);
+        var ioWarn = Make(ioFull: 12, ioFull60: 30);
+        var (m, _, _) = Create(Script(memWarn, ioWarn, ioWarn, Ok(), Ok(), Ok(), Ok(), Ok()), calm: 5);
+
+        m.Tick();
+        Assert.Equal([HealthAssessor.Advice], m.Current!.HeldAdvice);
+        m.Tick();
+        m.Tick();
+        Assert.Equal([HealthAssessor.IoAdvice], m.Current!.HeldAdvice);
+
+        for (var i = 0; i < 4; i++) m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.IoAdvice], m.Current.HeldAdvice);
+
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Empty(m.Current.HeldAdvice);
+    }
+
+    [Fact]
+    public void Held_advice_is_kept_when_the_raw_status_is_calmer_than_the_held_level()
+    {
+        var (m, _, _) = Create(Script(Make(availablePct: 5), Make(availablePct: 15)), calm: 5);
+        m.Tick();
+        m.Tick();
+        Assert.Equal(HealthStatus.Critical, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.Advice], m.Current.HeldAdvice);
+    }
+
+    [Fact]
+    public void Held_advice_is_empty_when_nothing_was_ever_raised()
+    {
+        var (m, _, _) = Create(Script(Ok()));
+        m.Tick();
+        Assert.Empty(m.Current!.HeldAdvice);
+    }
 }

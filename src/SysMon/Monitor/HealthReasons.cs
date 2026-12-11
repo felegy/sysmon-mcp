@@ -10,15 +10,25 @@ public static class HealthReasons
 
     /// <summary>
     /// The fresh reasons without the advice lines; a "recovering" line when <paramref name="held"/> is worse than the
-    /// fresh status; then the fresh cause-specific advice lines (memory, IO, disk order). If the status is not ok but
-    /// the fresh assessment raised nothing (a held status), the memory advice stands in, so there is always advice.
+    /// fresh status; then the advice lines, without duplicates, in memory, IO, disk order: the fresh ones plus, while a
+    /// worse status is held, <paramref name="heldAdvice"/> (the advice of the category that raised it). Only if the
+    /// status is not ok and no advice is known does the memory advice stand in (e.g. a standalone --check).
     /// </summary>
-    public static List<string> Combine(HealthStatus status, Assessment fresh, HealthStatus? held)
+    public static List<string> Combine(
+        HealthStatus status, Assessment fresh, HealthStatus? held, IReadOnlyList<string>? heldAdvice = null)
     {
         var reasons = fresh.Reasons.Where(r => !HealthAssessor.IsAdvice(r)).ToList();
+        var isHeld = false;
         if (held is { } worse && worse > fresh.Status)
+        {
+            isHeld = true;
             reasons.Add($"recovering: status held at {worse.ToWire()} until {CalmSamples} calmer samples");
-        var advice = fresh.Reasons.Where(HealthAssessor.IsAdvice).ToList();
+        }
+        var known = fresh.Reasons.Where(HealthAssessor.IsAdvice);
+        if (isHeld && heldAdvice is not null) known = known.Concat(heldAdvice.Where(HealthAssessor.IsAdvice));
+        var set = known.ToHashSet();
+        var advice = new[] { HealthAssessor.Advice, HealthAssessor.IoAdvice, HealthAssessor.DiskAdvice }
+            .Where(set.Contains).ToList();
         if (status != HealthStatus.Ok && advice.Count == 0) advice.Add(HealthAssessor.Advice);
         reasons.AddRange(advice);
         return reasons;

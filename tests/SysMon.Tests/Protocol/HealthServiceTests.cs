@@ -180,4 +180,54 @@ public sealed class HealthServiceTests
         var held = HealthReasons.Combine(HealthStatus.Warn, new Assessment(HealthStatus.Ok, []), HealthStatus.Warn);
         Assert.Equal(["recovering: status held at warn until 5 calmer samples", HealthAssessor.Advice], held);
     }
+
+    private static Sample IoWarn() => SampleBuilder.Make(ioFull: 12, ioFull60: 30);
+    private static Sample DiskWarn() => SampleBuilder.Make(disks: [SampleBuilder.Disk("/d", 8)]);
+    private const string HeldWarn = "recovering: status held at warn until 5 calmer samples";
+
+    [Fact]
+    public void Held_io_warn_with_calm_fresh_sample_carries_io_advice_only()
+    {
+        using var rig = new TestRig(calmRoot: true, monitorScript: [IoWarn(), SampleBuilder.Make()], ticks: 2);
+        var report = rig.Health.Check();
+        Assert.Equal(HealthStatus.Warn, report.Status);
+        Assert.Equal([HeldWarn, HealthAssessor.IoAdvice], report.Reasons);
+    }
+
+    [Fact]
+    public void Held_disk_warn_with_calm_fresh_sample_carries_disk_advice_only()
+    {
+        using var rig = new TestRig(calmRoot: true, monitorScript: [DiskWarn(), SampleBuilder.Make()], ticks: 2);
+        Assert.Equal([HeldWarn, HealthAssessor.DiskAdvice], rig.Health.Check().Reasons);
+    }
+
+    [Fact]
+    public void Combine_adds_held_advice_to_fresh_advice_in_canonical_order_without_duplicates()
+    {
+        var fresh = HealthAssessor.Assess(SampleBuilder.Make(ioFull: 12, ioFull60: 30), Thresholds.Default);
+        var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical,
+            [HealthAssessor.IoAdvice, HealthAssessor.Advice]);
+        Assert.Equal(
+        [
+            "IO PSI full avg10=12.0 (> 10)",
+            "recovering: status held at critical until 5 calmer samples",
+            HealthAssessor.Advice,
+            HealthAssessor.IoAdvice,
+        ], reasons);
+    }
+
+    [Fact]
+    public void Combine_without_held_advice_falls_back_to_the_memory_advice()
+    {
+        var calm = new Assessment(HealthStatus.Ok, []);
+        Assert.Equal([HeldWarn, HealthAssessor.Advice], HealthReasons.Combine(HealthStatus.Warn, calm, HealthStatus.Warn));
+        Assert.Equal([HeldWarn, HealthAssessor.Advice], HealthReasons.Combine(HealthStatus.Warn, calm, HealthStatus.Warn, []));
+    }
+
+    [Fact]
+    public void Held_advice_is_ignored_when_the_status_is_not_held()
+    {
+        var calm = new Assessment(HealthStatus.Ok, []);
+        Assert.Empty(HealthReasons.Combine(HealthStatus.Ok, calm, HealthStatus.Ok, [HealthAssessor.IoAdvice]));
+    }
 }
