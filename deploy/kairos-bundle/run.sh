@@ -40,9 +40,15 @@ install_file() {
 
 ensure_dir "$root/usr/local/bin" 0755
 ensure_dir "$root/usr/local/cloud-config" 0700
+ensure_dir "$root/usr/local/share" 0755
+ensure_dir "$root/usr/local/share/sysmon-mcp" 0755
+ensure_dir "$root/usr/local/share/sysmon-mcp/hooks" 0755
 
 install_file 0755 "$src/sysmon-mcp" "$root/usr/local/bin/sysmon-mcp"
 install_file 0644 "$src/90_sysmon-mcp.yaml" "$root/usr/local/cloud-config/90_sysmon-mcp.yaml"
+# The hook configs are only stored here; the yip file copies them into /etc at boot when SYSMON_HOOKS=1.
+install_file 0644 "$src/hooks/claude-managed-settings.json" "$root/usr/local/share/sysmon-mcp/hooks/claude-managed-settings.json"
+install_file 0644 "$src/hooks/copilot-policy.json" "$root/usr/local/share/sysmon-mcp/hooks/copilot-policy.json"
 
 # Not `kairos-agent run-stage boot`: it reruns every boot step of the system, even with
 # --override-cloud-init-paths (checked on Kairos v0.4.10, kairos-agent v2.26.0).

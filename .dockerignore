@@ -6,5 +6,7 @@
 !src/
 !deploy/kairos-bundle/90_sysmon-mcp.yaml
 !deploy/kairos-bundle/run.sh
+!deploy/hooks/claude-managed-settings.json
+!deploy/hooks/copilot-policy.json
 **/bin
 **/obj

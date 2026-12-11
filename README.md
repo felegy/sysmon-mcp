@@ -338,6 +338,43 @@ the file named by `SYSMON_TOKEN_FILE`) for `health` (and `earlyoom` after a tool
 The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation and not yet
 confirmed against a live client.
 
+The hooks are the main way a health warning reaches an agent, because no tested client opens a push stream (see
+[Observed client behavior](#observed-client-behavior)). The push path stays for clients that do subscribe.
+
+#### Installing the hooks
+
+Two ready-made configs are in [`deploy/hooks/`](deploy/hooks). They run `/usr/local/bin/sysmon-mcp --hook ...` with a
+client-side timeout of 5 s as a backstop (the hook's own deadline is 300 ms and it always exits 0). Install them as the
+machine-wide, agent-proof locations of the clients:
+
+```bash
+sudo install -D -m 0644 -o root -g root deploy/hooks/claude-managed-settings.json /etc/claude-code/managed-settings.d/50-sysmon-mcp.json
+sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/github-copilot/policy.d/sysmon-mcp.json
+```
+
+- **Claude Code** reads managed settings from `/etc/claude-code/managed-settings.json` and the drop-ins in
+  `/etc/claude-code/managed-settings.d/*.json` (merged alphabetically); a user's `disableAllHooks` cannot switch managed
+  hooks off. The config hooks `PreToolUse`, `PostToolUse` and `PostToolUseFailure` for every tool (`matcher` `*`).
+- **Copilot CLI** loads policy hooks from `/etc/github-copilot/policy.d/*.json`; each file must be owned by root and not be
+  group- or world-writable. They cannot be disabled. The config hooks `preToolUse` and `postToolUse`.
+- The binary must be at `/usr/local/bin/sysmon-mcp`; change the path in both files otherwise. The files install the hooks
+  for every user of the machine.
+
+**Token.** The files are world-readable, so they never contain a token. If the service has a token, put the same token
+alone into a file the agent user can read but not change, for example `/usr/local/etc/sysmon-mcp-hook.token`
+(`root:<agent group>`, mode 0640), and give the hook the path in `SYSMON_TOKEN_FILE`: for Claude Code with an env prefix in
+the command string (the command runs in a shell), for Copilot CLI in the `env` field:
+
+```json
+{ "type": "command", "command": "SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token /usr/local/bin/sysmon-mcp --hook claude pre-tool-use", "timeout": 5 }
+{ "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use", "env": { "SYSMON_TOKEN_FILE": "/usr/local/etc/sysmon-mcp-hook.token" }, "timeoutSec": 5 }
+```
+
+Set it only if the file exists: a `SYSMON_TOKEN_FILE` that cannot be read makes the hook fail (fail open: no context, exit
+0). The same way, pass `SYSMON_LISTEN` if the service listens elsewhere than `tcp://127.0.0.1:8765`. The service itself
+never reads `SYSMON_TOKEN_FILE`. On Kairos the bundle does all of this at boot, opt-in: see
+[Kairos](#kairos-immutable-os).
+
 ## Build
 
 Requirements: the .NET SDK pinned in [`global.json`](global.json) (`10.0.400`, `rollForward: latestPatch`, so any
@@ -423,6 +460,17 @@ sudo install -m 0644 deploy/systemd/sysmon-mcp.service /etc/systemd/system/sysmo
 sudo systemctl daemon-reload
 sudo systemctl enable --now sysmon-mcp
 ```
+
+Optional, for Claude Code and Copilot CLI on this machine (see [Installing the hooks](#installing-the-hooks), including the
+token file):
+
+```bash
+sudo install -D -m 0644 -o root -g root deploy/hooks/claude-managed-settings.json /etc/claude-code/managed-settings.d/50-sysmon-mcp.json
+sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/github-copilot/policy.d/sysmon-mcp.json
+```
+
+The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`; with the `/opt/sysmon` path above, edit the command in
+both files.
 
 Verify:
 
@@ -568,6 +616,14 @@ sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.5
 A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
 directories (details in the bundle README).
 
+**Client hooks (opt-in).** The bundle also stores the two hook configs under `/usr/local/share/sysmon-mcp/hooks/`. If
+`/usr/local/etc/sysmon-mcp.env` has the line `SYSMON_HOOKS=1`, a second boot step (not in recovery mode) installs them as
+`/etc/claude-code/managed-settings.d/50-sysmon-mcp.json` and `/etc/github-copilot/policy.d/sysmon-mcp.json` (root:root 0644).
+`/etc` is rebuilt at every boot, so removing the line and rebooting removes them. The step reads only that line and the
+`SYSMON_LISTEN` line of the env file. If `/usr/local/etc/sysmon-mcp-hook.token` exists (you create it: owner root, group
+the agents' group, mode 0640, the same token as `SYSMON_TOKEN`), the step adds `SYSMON_TOKEN_FILE` to the hook commands.
+Details in the bundle README.
+
 Offline install, configuration (`/usr/local/etc/sysmon-mcp.env`), update and removal:
 [`deploy/kairos-bundle/README.md`](deploy/kairos-bundle/README.md).
 
@@ -633,8 +689,14 @@ Claude Code calls `server/discover`, `tools/list` and `resources/list` at start,
 `resources/read` for an `@sysmon:sysmon://health` mention. Copilot CLI calls `server/discover` and `tools/list` at
 start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
 `notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
-legacy path. Because none of the three clients subscribes, an agent learns about memory
-pressure only when it calls `health` itself: the agent guidance below is what makes the warning reach it.
+legacy path. Because none of the three clients subscribes, push alone reaches no agent. The
+[client hooks](#client-hooks---hook) are therefore the main delivery channel, with the agent guidance below as the
+fallback.
+
+TODO (VM E2E pending): the hooks are covered by unit and integration tests with the documented payload shapes, but not
+yet verified with live Claude Code and Copilot CLI sessions: the real `toolArgs` shape and shell tool name of Copilot CLI,
+whether a `warn` context and a `critical` denial reach the model, and the hook latency are still to be measured. Results
+will be added to this section.
 
 Copilot can be tried without touching its configuration:
 `copilot --additional-mcp-config @mcp.json --allow-tool sysmon`, with
@@ -676,9 +738,11 @@ Add this to `AGENTS.md` / `CLAUDE.md` on agent VMs:
 
 > Before starting heavy parallel work (many containers, parallel builds/tests), call `sysmon.health`. If the status is `warn`, reduce parallelism; if `critical`, stop starting new work and wait until it is `ok`.
 
-The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field. This
-guidance matters: none of Claude Code, Copilot CLI and Codex CLI opens a push stream (see Observed client behavior), so an agent
-sees pressure only when it asks.
+The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field.
+None of Claude Code, Copilot CLI and Codex CLI opens a push stream (see Observed client behavior), so the primary channel
+is the [client hooks](#client-hooks---hook) on Claude Code and Copilot CLI, which put the status into the agent's context
+(and deny heavy commands at `critical`) without the agent asking. Keep this guidance anyway: it covers clients without
+hooks (Codex CLI), machines where the hooks are not installed, and the moments between two hook runs.
 
 ## Security
 
@@ -712,9 +776,14 @@ sees pressure only when it asks.
 - **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
 - The server reads only the variables listed above and never enumerates the environment.
+- **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and
+  nothing more; it only talks to the service and writes a small state file under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
+  It can only add context text or deny a tool call (a heavy shell command at `critical`); it cannot run or change
+  anything. The managed-settings and policy locations are root-owned, so the agent cannot disable the hooks. It always
+  exits 0 and fails open. The token reaches it through `SYSMON_TOKEN_FILE`, never through the world-readable config.
 - **The `docker` group is root-equivalent.** "The agent cannot stop or change the service" holds only if the agent user
   is not in the `docker` group. On VMs where agents run containers it is, so the service then guards against mistakes,
-  not against a hostile agent.
+  not against a hostile agent (the same holds for the hooks: such an agent can also stop them from asking).
 
 ## Tests
 

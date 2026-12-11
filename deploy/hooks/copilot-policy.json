@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use", "timeoutSec": 5 }
+    ],
+    "postToolUse": [
+      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot post-tool-use", "timeoutSec": 5 }
+    ]
+  }
+}
