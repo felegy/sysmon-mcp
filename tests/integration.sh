@@ -103,10 +103,13 @@ http_suite() {
   expect "$label: server/discover" 200 '.result.resultType == "complete" and (.result.supportedVersions | index("2026-07-28")) != null'
 
   mpost tools/list '{}'
-  expect "$label: tools/list" 200 '(.result.tools | length) == 9 and (.result.tools | map(.name) | index("health")) != null'
+  expect "$label: tools/list" 200 '(.result.tools | length) == 10 and (.result.tools | map(.name) | index("health")) != null'
 
   mpost tools/call '{"name":"health","arguments":{}}' health
   expect "$label: tools/call health" 200 '.result.isError == false and (.result.structuredContent.status | IN("ok","warn","critical"))'
+
+  mpost tools/call '{"name":"containers","arguments":{"limit":3}}' containers
+  expect "$label: tools/call containers" 200 '.result.isError == false and (.result.structuredContent | has("containers_total") and (.containers | length) <= 3 and (.cgroup_version | . == null or . == 1 or . == 2))'
 
   mpost resources/read '{"uri":"sysmon://health"}' sysmon://health
   expect "$label: resources/read" 200 '.result.contents[0].uri == "sysmon://health" and (.result.contents[0].text | fromjson | .status | IN("ok","warn","critical"))'

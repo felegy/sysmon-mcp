@@ -66,4 +66,20 @@ internal static class Schemas
 
     public static readonly string DiskOutput = Q(
         "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','error']}}},'required':['mounts']}");
+
+    public static readonly string ContainersInput = Q(
+        "{'type':'object','properties':{'limit':{'type':'integer','description':'How many rows to return (clamped to 1..50).','default':20,'minimum':1,'maximum':50}},'additionalProperties':false}");
+
+    private const string Pressure =
+        "{'type':['object','null'],'properties':{'some_avg10':{'type':['number','null']},'full_avg10':{'type':['number','null']}},'required':['some_avg10','full_avg10']}";
+
+    private const string ContainerNum = "{'type':['number','null']}";
+
+    public static readonly string ContainersOutput = Q(
+        "{'type':'object','properties':{'cgroup_version':{'type':['integer','null']},'containers_total':{'type':'integer'},'containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string','enum':['container','daemon']},'runtime':{'type':'string'},'cgroup':{'type':'string'},"
+        + "'memory_current_mib':" + ContainerNum + ",'memory_peak_mib':" + ContainerNum + ",'memory_max_mib':" + ContainerNum + ",'memory_pct_of_host':" + ContainerNum
+        + ",'oom_events':{'type':['integer','null']},'oom_kills':{'type':['integer','null']},'pids':{'type':['integer','null']},'cpu_usage_sec':" + ContainerNum
+        + ",'io_read_mib':" + ContainerNum + ",'io_write_mib':" + ContainerNum
+        + ",'psi':{'type':'object','properties':{'cpu':" + Pressure + ",'memory':" + Pressure + ",'io':" + Pressure + "},'required':['cpu','memory','io']},'main_process':{'type':['string','null']}},"
+        + "'required':['id','kind','runtime','cgroup','memory_current_mib','memory_peak_mib','memory_max_mib','memory_pct_of_host','oom_events','oom_kills','pids','cpu_usage_sec','io_read_mib','io_write_mib','psi','main_process']}},'note':{'type':['string','null']}},'required':['cgroup_version','containers_total','containers','note']}");
 }

@@ -47,4 +47,18 @@ public class CgroupParserTests
         Assert.NotNull(c);
         Assert.Null(c.ContainerId);
     }
+
+    [Theory]
+    [InlineData("/system.slice/docker-3f4a9c1b7e2d5a6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b.scope", "docker")]
+    [InlineData("/docker/3f4a9c1b7e2d5a6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b", "docker")]
+    [InlineData("/machine.slice/libpod-9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9.scope", "podman")]
+    [InlineData("/kubepods.slice/cri-containerd-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope", "containerd")]
+    [InlineData("/system.slice/crio-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.scope", "crio")]
+    [InlineData("/kubepods/burstable/pod1/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "kubernetes")]
+    public void Identify_reports_the_runtime(string path, string runtime) =>
+        Assert.Equal(runtime, CgroupParser.Identify(path)?.Runtime);
+
+    [Fact]
+    public void Identify_ignores_non_containers() =>
+        Assert.Null(CgroupParser.Identify("/system.slice/docker.service"));
 }

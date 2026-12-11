@@ -1,0 +1,181 @@
+using SysMon.Metrics;
+
+namespace SysMon.Tests.Metrics;
+
+public class ContainerReaderTests
+{
+    private static readonly string A = new('a', 64);
+    private static readonly string B = new('b', 64);
+
+    private static ContainerSnapshot Read() => new ContainerReader(new ProcFs(Path.Combine(Fixture.Dir, "root"))).Read();
+
+    private static ContainerUsage Row(string id) => Read().Containers.Single(c => c.Id == id);
+
+    [Fact]
+    public void Finds_containers_and_the_daemon_only()
+    {
+        var s = Read();
+        Assert.Equal(2, s.CgroupVersion);
+        Assert.Null(s.Note);
+        Assert.Equal(
+            ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "docker.service", "eeeeeeeeeeee"],
+            s.Containers.Select(c => c.Id).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("aaaaaaaaaaaa", "container", "docker", "/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope")]
+    [InlineData("cccccccccccc", "container", "podman", "/machine.slice/libpod-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope")]
+    [InlineData("eeeeeeeeeeee", "container", "containerd", "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1234_5678.slice/cri-containerd-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.scope")]
+    [InlineData("docker.service", "daemon", "docker", "/system.slice/docker.service")]
+    public void Kind_runtime_and_path(string id, string kind, string runtime, string cgroup)
+    {
+        var r = Row(id);
+        Assert.Equal(kind, r.Kind);
+        Assert.Equal(runtime, r.Runtime);
+        Assert.Equal(cgroup, r.Cgroup);
+    }
+
+    [Fact]
+    public void Depth_limit_hides_deeper_scopes_and_boundary_depth_is_found()
+    {
+        var ids = Read().Containers.Select(c => c.Id).ToList();
+        Assert.DoesNotContain("dddddddddddd", ids);
+        Assert.Contains("eeeeeeeeeeee", ids); // exactly at depth 4
+    }
+
+    [Fact]
+    public void Full_container_reads_every_counter()
+    {
+        var r = Row("aaaaaaaaaaaa");
+        Assert.Equal(1610612736, r.MemoryCurrentBytes);
+        Assert.Equal(2147483648, r.MemoryPeakBytes);
+        Assert.Null(r.MemoryMaxBytes); // "max"
+        Assert.Equal(1610612736 * 100.0 / (16132792L * 1024), r.MemoryPctOfHost!.Value, 6);
+        Assert.Equal(0, r.OomEvents);
+        Assert.Equal(0, r.OomKills);
+        Assert.Equal(42, r.Pids);
+        Assert.Equal(12345678, r.CpuUsageUsec);
+        Assert.Equal(1048576 + 3145728, r.IoReadBytes);
+        Assert.Equal(2097152, r.IoWriteBytes);
+        Assert.Equal(1.5, r.CpuPsi!.Some!.Avg10);
+        Assert.Equal(1.25, r.MemoryPsi!.Full!.Avg10);
+        Assert.Equal(0.05, r.IoPsi!.Full!.Avg10);
+        Assert.Equal("java", r.MainProcess);
+    }
+
+    [Fact]
+    public void Second_container_has_limit_oom_missing_peak_and_child_process()
+    {
+        var r = Row("bbbbbbbbbbbb");
+        Assert.Equal(1073741824, r.MemoryMaxBytes);
+        Assert.Null(r.MemoryPeakBytes);
+        Assert.Equal(3, r.OomEvents);
+        Assert.Equal(2, r.OomKills);
+        Assert.Null(r.IoReadBytes);
+        Assert.Null(r.CpuPsi);
+        Assert.Equal("node", r.MainProcess); // own cgroup.procs empty: first PID of the child cgroup
+    }
+
+    [Fact]
+    public void Missing_files_give_nulls()
+    {
+        var r = Row("cccccccccccc");
+        Assert.Equal(104857600, r.MemoryCurrentBytes);
+        Assert.Null(r.MemoryPeakBytes);
+        Assert.Null(r.OomKills);
+        Assert.Null(r.CpuUsageUsec);
+        Assert.Null(r.IoWriteBytes);
+        Assert.Null(r.MemoryPsi);
+        Assert.Null(r.MainProcess);
+    }
+
+    [Fact]
+    public void Main_process_comes_from_comm_only()
+    {
+        Assert.Equal("dockerd", Row("docker.service").MainProcess);
+    }
+
+    [Fact]
+    public void Cgroup_v1_and_missing_root_give_a_note()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sysmon-cg-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var none = new ContainerReader(new ProcFs(dir)).Read();
+            Assert.Null(none.CgroupVersion);
+            Assert.Empty(none.Containers);
+            Assert.Contains("cgroup v1 is not supported", none.Note, StringComparison.Ordinal);
+
+            Directory.CreateDirectory(Path.Combine(dir, "sys/fs/cgroup/memory/docker", A));
+            var v1 = new ContainerReader(new ProcFs(dir)).Read();
+            Assert.Equal(1, v1.CgroupVersion);
+            Assert.Empty(v1.Containers);
+            Assert.NotNull(v1.Note);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Symlinked_directories_are_not_followed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sysmon-cg-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cg = Path.Combine(dir, "sys/fs/cgroup");
+            Directory.CreateDirectory(Path.Combine(dir, "elsewhere", $"docker-{B}.scope"));
+            Directory.CreateDirectory(cg);
+            File.WriteAllText(Path.Combine(cg, "cgroup.controllers"), "memory\n");
+            Directory.CreateSymbolicLink(Path.Combine(cg, "link.slice"), Path.Combine(dir, "elsewhere"));
+            Assert.Empty(new ContainerReader(new ProcFs(dir)).Read().Containers);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+}
+
+public class CgroupFileParserTests
+{
+    [Theory]
+    [InlineData("123\n", 123L)]
+    [InlineData("max\n", null)]
+    [InlineData("", null)]
+    [InlineData("-5", null)]
+    [InlineData("12abc", null)]
+    [InlineData(null, null)]
+    public void Counter(string? text, long? expected) => Assert.Equal(expected, CgroupFileParser.Counter(text));
+
+    [Fact]
+    public void Keyed_picks_the_exact_key()
+    {
+        const string events = "low 0\nhigh 1\nmax 2\noom 3\noom_kill 4\n";
+        Assert.Equal(3, CgroupFileParser.Keyed(events, "oom"));
+        Assert.Equal(4, CgroupFileParser.Keyed(events, "oom_kill"));
+        Assert.Null(CgroupFileParser.Keyed(events, "nope"));
+        Assert.Null(CgroupFileParser.Keyed("oom abc\n", "oom"));
+        Assert.Null(CgroupFileParser.Keyed(null, "oom"));
+    }
+
+    [Fact]
+    public void IoBytes_sums_all_devices_and_skips_bad_fields()
+    {
+        var (r, w) = CgroupFileParser.IoBytes("8:0 rbytes=10 wbytes=20 rios=1\n9:0 rbytes=5 wbytes=x\n\n");
+        Assert.Equal(15, r);
+        Assert.Equal(20, w);
+        Assert.Equal((null, null), CgroupFileParser.IoBytes(""));
+        Assert.Equal((null, null), CgroupFileParser.IoBytes(null));
+    }
+
+    [Theory]
+    [InlineData("12\n13\n", 12)]
+    [InlineData("\n7", 7)]
+    [InlineData("", null)]
+    [InlineData("abc", null)]
+    [InlineData("0", null)]
+    public void FirstPid(string text, int? expected) => Assert.Equal(expected, CgroupFileParser.FirstPid(text));
+}
