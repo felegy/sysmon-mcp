@@ -31,7 +31,7 @@ public sealed class HealthService(Sampler sampler, Thresholds thresholds, Health
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 
-        var reasons = HealthReasons.Combine(status, fresh, held);
+        var reasons = HealthReasons.Combine(status, fresh, held, monitor?.Current?.HeldAdvice);
 
         return new HealthReport(status, fresh.Status, held, reasons, sample, fresh.Notes, fresh.IoPsiWithoutDiskActivity);
     }
