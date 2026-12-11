@@ -40,11 +40,14 @@ public static class HookDecider
         }
     }
 
-    /// <summary>Which events get a health call: Claude can add context only before the tool, Copilot only after it.</summary>
-    public static bool NeedsHealth(HookClientKind client, HookEvent evt) =>
-        client == HookClientKind.Claude ? evt == HookEvent.PreToolUse : true;
-
-    public static bool NeedsEarlyOom(HookEvent evt) => evt == HookEvent.PostToolUse;
+    /// <summary>
+    /// Whether the post hook should ask the (slow, journal-reading) earlyoom tool: the status is not ok now, or a hook
+    /// saw a non-ok status within the last 120 s. Kills happen while the status is critical or shortly before it
+    /// recovers. Pre-tool-use never asks.
+    /// </summary>
+    public static bool NeedsEarlyOom(HookEvent evt, HookHealth? health, HookState state, DateTimeOffset now) =>
+        evt == HookEvent.PostToolUse
+        && (health is { Status: not "ok" } || (state.LastNonOkAt is { } seen && now - seen <= KillWindow));
 
     public static HookDecision Decide(
         HookClientKind client, HookEvent evt, HookInput input, HookHealth? health, IReadOnlyList<EarlyOomKill>? kills,
@@ -53,14 +56,15 @@ public static class HookDecider
         var contextEvent = client == HookClientKind.Claude ? HookEvent.PreToolUse : HookEvent.PostToolUse;
         var next = state;
         var parts = new List<string>();
+        if (health is { Status: not "ok" }) next = next with { LastNonOkAt = now };
 
         if (health is { Status: "warn" or "critical" })
         {
             var critical = health.Status == "critical";
             if (critical && evt == HookEvent.PreToolUse && IsShellTool(client, input.ToolName) && IsHeavy(settings.Heavy, input.Command))
             {
-                // Never throttled, and the state is left alone: the denial is not "context already given".
-                return new HookDecision(new HookOutput(true, Clip(DenyText(health))), state);
+                // Never throttled, and the throttle fields are left alone: the denial is not "context already given".
+                return new HookDecision(new HookOutput(true, Clip(DenyText(health))), state with { LastNonOkAt = now });
             }
 
             if (evt == contextEvent)

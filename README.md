@@ -325,15 +325,31 @@ ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POS
 
 `sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` is a one-shot for a client's tool-call hooks. It reads
 the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `tcp://127.0.0.1:8765`; `SYSMON_TOKEN`, or
-the file named by `SYSMON_TOKEN_FILE`) for `health` (and `earlyoom` after a tool), and prints one JSON object or nothing.
+the file named by `SYSMON_TOKEN_FILE`) for `health` (and, after a tool, sometimes `earlyoom`), and prints one JSON object
+or nothing.
 
 - `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), repeated only when the status
   changes or after `SYSMON_HOOK_REPEAT_S` seconds (default 120; state under `$XDG_RUNTIME_DIR/sysmon-hook/`).
 - `critical`: a shell command matching `SYSMON_HOOK_HEAVY` (default: docker, podman, make, cargo, dotnet build/test, npm, ...)
   is denied with the reasons; any other tool gets the context text.
-- After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once.
-- Fail open: a timeout (`SYSMON_HOOK_TIMEOUT_MS`, default 300), a refused connection or a bad reply gives empty stdout, one
-  line on stderr and **exit code 0, always** (Copilot fails closed on a non-zero preToolUse exit).
+- After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
+  and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal and takes about
+  0.4 s, so the post hook calls it **only when it can matter**: when the health status is not `ok`, or when a hook saw a
+  non-ok status within the last 120 s (kills usually happen while the status is critical or shortly before it recovers).
+  Every hook, pre or post, of either client, records "non-ok seen at" in its state file. With ok health and no recent
+  non-ok, the post hook makes one fast call and prints nothing. Claude's post hook uses `health` only for this gating and
+  injects no warn context (Claude gets it before the tool); Copilot's post hook injects it, throttled as above.
+- Fail open: a timeout, a refused connection or a bad reply gives empty stdout, one line on stderr and **exit code 0,
+  always** (Copilot fails closed on a non-zero preToolUse exit). The `earlyoom` call has its own budget; if it times out or
+  fails, the rest of the post hook (for example Copilot's warn context) is still printed and one line goes to stderr.
+
+| Hook variable | Default | Meaning |
+|---|---|---|
+| `SYSMON_HOOK_TIMEOUT_MS` | `1000` | Deadline of the `health` call (connect, send and receive together). Normal calls take about 10 ms; the default only matters when the service is slow, as it can be under heavy memory pressure (it exceeded the earlier 300 ms in 3 of about 30 samples at `critical`). |
+| `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal read, about 0.4 s). |
+| `SYSMON_HOOK_REPEAT_S` | `120` | How long a repeated `warn` is held back; `0` repeats every time. |
+| `SYSMON_HOOK_HEAVY` | built-in regex | Which shell commands a `critical` status denies. |
+| `SYSMON_TOKEN_FILE` | unset | File holding the bearer token (at most 4 KiB). |
 
 The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation and not yet
 confirmed against a live client.
@@ -344,7 +360,7 @@ The hooks are the main way a health warning reaches an agent, because no tested 
 #### Installing the hooks
 
 Two ready-made configs are in [`deploy/hooks/`](deploy/hooks). They run `/usr/local/bin/sysmon-mcp --hook ...` with a
-client-side timeout of 5 s as a backstop (the hook's own deadline is 300 ms and it always exits 0). Install them as the
+client-side timeout of 5 s as a backstop (the hook's own deadlines are 1 s for `health` and 2 s for `earlyoom`, so 3 s at most plus the 1 s stdin guard, under the 5 s; it always exits 0). Install them as the
 machine-wide, agent-proof locations of the clients:
 
 ```bash
@@ -789,8 +805,8 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 897 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
-| `bash tests/integration.sh [binary]` | 63 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `dotnet test` | 914 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout
