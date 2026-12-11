@@ -73,10 +73,12 @@ free_port() {
   echo "no free port found" >&2; exit 2
 }
 
-start_server() { # NAME LISTEN TOKEN
-  local name=$1 listen=$2 token=$3
-  env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE \
-    SYSMON_LISTEN="$listen" SYSMON_TOKEN="$token" SYSMON_INTERVAL_MS=200 \
+# The optional 4th argument pins SYSMON_THRESHOLDS. Every push (a status change) restarts the SSE keepalive idle
+# timer, so the keepalive check needs a status that cannot leave ok because of ambient load on the runner.
+start_server() { # NAME LISTEN TOKEN [THRESHOLDS]
+  local name=$1 listen=$2 token=$3 thresholds=${4:-}
+  env -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE \
+    SYSMON_THRESHOLDS="$thresholds" SYSMON_LISTEN="$listen" SYSMON_TOKEN="$token" SYSMON_INTERVAL_MS=200 \
     "$BIN" >"$TMP/$name.out" 2>"$TMP/$name.log" &
   LAST_PID=$!
   PIDS+=("$LAST_PID")
@@ -205,7 +207,9 @@ stop_and_check() { # NAME PID [SOCKET]
 # ---------------------------------------------------------------------------------------------------------------
 PORT=$(free_port)
 URL="http://127.0.0.1:$PORT/mcp"; CURL=(); AUTH=(); TOKEN=
-start_server tcp "tcp://127.0.0.1:$PORT" ""
+# Pinned so that the status stays ok: warn/critical only below 1% free RAM or disk, never on swap, PSI, IO or inodes.
+PINNED=ram_warn=1,ram_crit=0,swap_warn=0,psi_some_warn=100,psi_full_crit=100,io_full_warn=100,disk_warn=1,disk_crit=0,inode_warn=0
+start_server tcp "tcp://127.0.0.1:$PORT" "" "$PINNED"
 if wait_ready tcp "$LAST_PID"; then
   http_suite tcp 15
   stop_and_check tcp "$LAST_PID"
