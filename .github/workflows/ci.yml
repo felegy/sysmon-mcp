@@ -349,7 +349,39 @@ jobs:
           digest=$(docker buildx imagetools inspect "${tags[0]}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      # The Sigstore transparency log sometimes answers "error creating tlog entry (500)".
+      # Retry the attestation, up to 3 attempts, with 60 s and 120 s waits.
+      - name: Attest the image (attempt 1)
+        id: attest-image-1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: Wait 60 s before retrying the image attestation
+        if: steps.attest-image-1.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest the image (attempt 2)
+        if: steps.attest-image-1.outcome == 'failure'
+        id: attest-image-2
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: Wait 120 s before the last image attestation attempt
+        if: steps.attest-image-2.outcome == 'failure'
+        run: sleep 120
+
+      - name: Attest the image (attempt 3)
+        if: steps.attest-image-2.outcome == 'failure'
+        id: attest-image-3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.image }}
           subject-digest: ${{ steps.index.outputs.digest }}
@@ -372,7 +404,37 @@ jobs:
           digest=$(docker buildx imagetools inspect "${tags[0]}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest the bundle image (attempt 1)
+        id: attest-bundle-1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.bundle }}
+          subject-digest: ${{ steps.index-bundle.outputs.digest }}
+          push-to-registry: true
+
+      - name: Wait 60 s before retrying the bundle image attestation
+        if: steps.attest-bundle-1.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest the bundle image (attempt 2)
+        if: steps.attest-bundle-1.outcome == 'failure'
+        id: attest-bundle-2
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.bundle }}
+          subject-digest: ${{ steps.index-bundle.outputs.digest }}
+          push-to-registry: true
+
+      - name: Wait 120 s before the last bundle image attestation attempt
+        if: steps.attest-bundle-2.outcome == 'failure'
+        run: sleep 120
+
+      - name: Attest the bundle image (attempt 3)
+        if: steps.attest-bundle-2.outcome == 'failure'
+        id: attest-bundle-3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.bundle }}
           subject-digest: ${{ steps.index-bundle.outputs.digest }}
@@ -400,7 +462,33 @@ jobs:
           sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Attest the release tarballs (attempt 1)
+        id: attest-tarballs-1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Wait 60 s before retrying the tarball attestation
+        if: steps.attest-tarballs-1.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest the release tarballs (attempt 2)
+        if: steps.attest-tarballs-1.outcome == 'failure'
+        id: attest-tarballs-2
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - name: Wait 120 s before the last tarball attestation attempt
+        if: steps.attest-tarballs-2.outcome == 'failure'
+        run: sleep 120
+
+      - name: Attest the release tarballs (attempt 3)
+        if: steps.attest-tarballs-2.outcome == 'failure'
+        id: attest-tarballs-3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
 
