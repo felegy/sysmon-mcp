@@ -15,7 +15,11 @@ public static class HealthAssessor
 
     public static bool IsAdvice(string reason) => reason is Advice or IoAdvice or DiskAdvice;
 
-    public static Assessment Assess(Sample sample, Thresholds t)
+    /// <param name="ioWarnActive">
+    /// An IO warning is already in effect (see <see cref="HealthSnapshot.IoWarnActive"/>). Only then may the avg60 rule keep
+    /// it; without it only the avg10 rule can start an IO warning. Callers without monitor state pass false.
+    /// </param>
+    public static Assessment Assess(Sample sample, Thresholds t, bool ioWarnActive = false)
     {
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
@@ -61,6 +65,8 @@ public static class HealthAssessor
         // the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
         // below io_full_warn, plus the calm samples: within about a minute after a short burst, a few minutes after
         // sustained heavy load, measured about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping.
+        // The avg60 rule only keeps a warning that is already in effect (ioWarnActive); it never starts one, otherwise a
+        // decaying avg60 plus a blip of background disk activity would re-arm the warning right after it cleared.
         var notes = new List<string>();
         var ioWithoutDisk = false;
         if (sample.IoPressure?.Full is { } ioFull)
@@ -74,12 +80,12 @@ public static class HealthAssessor
                 Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {limit})");
                 io = true;
             }
-            else if (psi60 && (busy is null || busy.Max60 >= t.IoBusyMin))
+            else if (ioWarnActive && psi60 && (busy is null || busy.Max60 >= t.IoBusyMin))
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg60={Up(ioFull.Avg60)} (> {limit}), avg10={Up(ioFull.Avg10)}");
                 io = true;
             }
-            else if ((psi10 || psi60) && busy is not null)
+            else if ((psi10 || psi60) && busy is not null && (psi10 || busy.Max60 < t.IoBusyMin))
             {
                 var label = psi10 ? $"avg10={Up(ioFull.Avg10)}" : $"avg60={Up(ioFull.Avg60)}";
                 var seen = psi10 ? busy.Max10 : busy.Max60;
@@ -116,7 +122,7 @@ public static class HealthAssessor
         if (memory) reasons.Add(Advice);
         if (io) reasons.Add(IoAdvice);
         if (disk) reasons.Add(DiskAdvice);
-        return new Assessment(status, reasons, notes, ioWithoutDisk);
+        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io };
     }
 
     // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:

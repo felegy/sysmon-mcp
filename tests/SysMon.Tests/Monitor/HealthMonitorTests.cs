@@ -184,4 +184,27 @@ public sealed class HealthMonitorTests
         Assert.Equal(2, changes.Count);
         Assert.Equal((HealthStatus.Warn, HealthStatus.Ok), (changes[1].From, changes[1].To));
     }
+
+    [Fact]
+    public void Avg60_decay_with_a_busy_blip_after_recovery_does_not_re_arm_the_io_warning()
+    {
+        // The VM trace: load, stop, effective ok, then avg60 still 10.7 while background disk activity blips to ~20%.
+        static Sample Io(double avg10, double avg60, double max60) =>
+            Make(ioFull: avg10, ioFull60: avg60, busy: new DiskBusy(max60, max60, max60));
+        var samples = new List<Sample> { Io(40, 30, 90), Io(40, 35, 90) };       // load: ok -> warn
+        samples.AddRange(Enumerable.Repeat(Io(3, 25, 90), 5));                   // dips: avg60 holds the warning
+        samples.AddRange(Enumerable.Repeat(Io(1, 9, 0), 5));                     // avg60 below the limit: 5 calm samples
+        samples.Add(Io(3.2, 10.7, 20));                                          // back to ok; blip with avg60 above again
+        samples.Add(Io(2, 10.7, 20));
+        samples.Add(Io(1, 9.5, 0));
+        var (m, changes, _) = Create(Script([.. samples]), calm: 5);
+
+        for (var i = 0; i < samples.Count; i++) m.Tick();
+
+        Assert.Equal(2, changes.Count);
+        Assert.Equal((HealthStatus.Ok, HealthStatus.Warn), (changes[0].From, changes[0].To));
+        Assert.Equal((HealthStatus.Warn, HealthStatus.Ok), (changes[1].From, changes[1].To));
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Empty(m.Current.Raw.Reasons);
+    }
 }

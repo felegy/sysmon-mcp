@@ -36,7 +36,7 @@ public sealed class HealthMonitor(
         try
         {
             var s = sample();
-            var raw = HealthAssessor.Assess(s, thresholds);
+            var raw = HealthAssessor.Assess(s, thresholds, _current?.IoWarnActive ?? false);
             peaks.Add(s, raw.Status);
             containers?.Observe(s.At);
 

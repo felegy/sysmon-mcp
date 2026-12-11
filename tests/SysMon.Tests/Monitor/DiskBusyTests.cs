@@ -7,7 +7,8 @@ namespace SysMon.Tests.Monitor;
 
 public sealed class DiskBusyAssessorTests
 {
-    private static Assessment A(Sample s, Thresholds? t = null) => HealthAssessor.Assess(s, t ?? Thresholds.Default);
+    private static Assessment A(Sample s, Thresholds? t = null, bool ioActive = false) =>
+        HealthAssessor.Assess(s, t ?? Thresholds.Default, ioActive);
 
     private static DiskBusy Busy(double latest, double? max10 = null, double? max60 = null) =>
         new(latest, max10 ?? latest, max60 ?? max10 ?? latest);
@@ -63,12 +64,12 @@ public sealed class DiskBusyAssessorTests
     public void Avg10_rule_needs_activity_in_the_last_10_seconds_not_just_the_last_minute()
     {
         // avg10 high, idle for 10 s, but busy 30 s ago: the avg60 hold carries the warning.
-        var held = A(Make(ioFull: 90, ioFull60: 80, busy: Busy(0, 0, 70)));
+        var held = A(Make(ioFull: 90, ioFull60: 80, busy: Busy(0, 0, 70)), ioActive: true);
         Assert.Equal(HealthStatus.Warn, held.Status);
         Assert.Contains(held.Reasons, r => r.StartsWith("IO PSI full avg60=80.0", StringComparison.Ordinal));
 
         // the same without avg60 above the limit: nothing holds it.
-        var ok = A(Make(ioFull: 90, ioFull60: 5, busy: Busy(0, 0, 70)));
+        var ok = A(Make(ioFull: 90, ioFull60: 5, busy: Busy(0, 0, 70)), ioActive: true);
         Assert.Equal(HealthStatus.Ok, ok.Status);
         Assert.True(ok.IoPsiWithoutDiskActivity);
     }
@@ -77,7 +78,7 @@ public sealed class DiskBusyAssessorTests
     public void Avg60_hold_bridges_a_short_idle_dip_during_sustained_load()
     {
         // avg10 dipped below the limit, avg60 still high, disk idle now but busy 15 s ago.
-        var a = A(Make(ioFull: 4, ioFull60: 60, busy: Busy(0, 0, 90)));
+        var a = A(Make(ioFull: 4, ioFull60: 60, busy: Busy(0, 0, 90)), ioActive: true);
         Assert.Equal(HealthStatus.Warn, a.Status);
         Assert.Contains("IO PSI full avg60=60.0 (> 10), avg10=4.0", a.Reasons);
         Assert.Contains(HealthAssessor.IoAdvice, a.Reasons);
@@ -86,7 +87,7 @@ public sealed class DiskBusyAssessorTests
     [Fact]
     public void Avg60_hold_is_not_taken_when_the_disks_were_idle_for_a_minute()
     {
-        var a = A(Make(ioFull: 4, ioFull60: 60, busy: Busy(0.2, 0.5, 1)));
+        var a = A(Make(ioFull: 4, ioFull60: 60, busy: Busy(0.2, 0.5, 1)), ioActive: true);
         Assert.Equal(HealthStatus.Ok, a.Status);
         Assert.True(a.IoPsiWithoutDiskActivity);
         Assert.Equal(
