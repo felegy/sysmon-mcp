@@ -180,7 +180,9 @@ disk or a slow SD card at 100% with a queue of 0.9 is saturated).
   its 2 s window can still look congested.
 - When the PSI condition holds but no disk is congested, status is not raised: `io_psi_without_disk_activity` is `true`
   (the name is kept for compatibility, it now means "IO PSI over the threshold but no disk congestion") and `notes`
-  says `IO PSI full avg10=91.1 but no disk congestion (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)`.
+  says `IO PSI full avg10=91.1 but no disk congestion in the last 10 s (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)`.
+  An avg60 note reports the peak 10 s figures of the last 60 s, while `disk_busy_pct` and `disk_queue_depth` are the
+  current 10 s averages, so they can differ.
 - If `/proc/diskstats` cannot be read, there is no eligible device, or no window has been measured yet, the PSI alone
   decides, as before (nothing is suppressed silently; `disk_busy_pct` and `disk_queue_depth` are `null`).
 - `io_queue_min=0` disables the queue criterion and `io_busy_min=0` the utilisation criterion (a limit of 0 means "not

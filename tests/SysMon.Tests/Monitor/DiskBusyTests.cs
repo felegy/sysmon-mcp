@@ -35,7 +35,7 @@ public sealed class DiskBusyAssessorTests
         Assert.Empty(a.Reasons);
         Assert.True(a.IoPsiWithoutDiskActivity);
         Assert.Equal(
-            "IO PSI full avg10=90.9 but no disk congestion (busy 0.3% < 80%): not counted (io_uring waits or a finished load decaying)",
+            "IO PSI full avg10=90.9 but no disk congestion in the last 10 s (busy 0.3% < 80%): not counted (io_uring waits or a finished load decaying)",
             Assert.Single(a.Notes));
     }
 
@@ -78,7 +78,7 @@ public sealed class DiskBusyAssessorTests
         Assert.Empty(a.Reasons);
         Assert.True(a.IoPsiWithoutDiskActivity);
         Assert.Equal(
-            "IO PSI full avg10=91.1 but no disk congestion (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)",
+            "IO PSI full avg10=91.1 but no disk congestion in the last 10 s (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)",
             Assert.Single(a.Notes));
     }
 
@@ -116,7 +116,7 @@ public sealed class DiskBusyAssessorTests
         Assert.Equal(HealthStatus.Ok, released.Status);
         Assert.True(released.IoPsiWithoutDiskActivity);
         Assert.Equal(
-            "IO PSI full avg60=60.0 but no disk congestion (queue 0.9 < 1, busy 70.0% < 80%): not counted (io_uring waits or a finished load decaying)",
+            "IO PSI full avg60=60.0 but no disk congestion in the last 60 s (peak 10 s queue 0.9 < 1, peak busy 70.0% < 80%): not counted (io_uring waits or a finished load decaying)",
             Assert.Single(released.Notes));
     }
 
@@ -168,7 +168,7 @@ public sealed class DiskBusyAssessorTests
         Assert.Equal(HealthStatus.Ok, a.Status);
         Assert.True(a.IoPsiWithoutDiskActivity);
         Assert.Equal(
-            "IO PSI full avg60=60.0 but no disk congestion (busy 1.0% < 80%): not counted (io_uring waits or a finished load decaying)",
+            "IO PSI full avg60=60.0 but no disk congestion in the last 60 s (peak busy 1.0% < 80%): not counted (io_uring waits or a finished load decaying)",
             Assert.Single(a.Notes));
     }
 
