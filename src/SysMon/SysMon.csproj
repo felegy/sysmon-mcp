@@ -4,7 +4,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>sysmon-mcp</AssemblyName>
     <RootNamespace>SysMon</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
 
     <!-- Native AOT: single self-contained binary, no runtime needed on the VM -->
     <PublishAot>true</PublishAot>
