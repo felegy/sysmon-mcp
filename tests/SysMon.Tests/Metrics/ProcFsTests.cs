@@ -18,7 +18,7 @@ public class ProcFsTests
     [Fact]
     public void Pids_lists_only_numeric_entries()
     {
-        Assert.Equal([1, 2, 101, 102, 103, 104, 777], Fs.Pids().Order().ToArray());
+        Assert.Equal([1, 2, 101, 102, 103, 104, 105, 777], Fs.Pids().Order().ToArray());
     }
 
     [Fact]

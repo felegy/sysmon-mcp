@@ -18,11 +18,12 @@ public class ContainerReaderTests
         Assert.Equal(2, s.CgroupVersion);
         Assert.Null(s.Note);
         Assert.Equal(
-            ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc", "docker.service", "eeeeeeeeeeee"],
+            ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:trq5zxs3kpcbxshcy6ksa5n3m", "cccccccccccc", "docker.service", "eeeeeeeeeeee"],
             s.Containers.Select(c => c.Id).Order(StringComparer.Ordinal));
     }
 
     [Theory]
+    [InlineData("build:trq5zxs3kpcbxshcy6ksa5n3m", "build", "docker", "/system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m")]
     [InlineData("aaaaaaaaaaaa", "container", "docker", "/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope")]
     [InlineData("cccccccccccc", "container", "podman", "/machine.slice/libpod-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope")]
     [InlineData("eeeeeeeeeeee", "container", "containerd", "/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod1234_5678.slice/cri-containerd-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.scope")]
@@ -88,6 +89,31 @@ public class ContainerReaderTests
         Assert.Null(r.MemoryPsi);
         Assert.Null(r.MainProcess);
     }
+
+    [Fact]
+    public void Build_row_reads_counters_and_an_empty_io_stat_is_zero_not_null()
+    {
+        var r = Row("build:trq5zxs3kpcbxshcy6ksa5n3m");
+        Assert.Equal(268435456, r.MemoryCurrentBytes);
+        Assert.Equal(3, r.Pids);
+        Assert.Equal(5000000, r.CpuUsageUsec);
+        Assert.Equal(0, r.IoReadBytes);
+        Assert.Equal(0, r.IoWriteBytes);
+        Assert.Equal("cc1", r.MainProcess);
+    }
+
+    [Theory]
+    [InlineData("system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m", "trq5zxs3kpcbxshcy6ksa5n3m")]
+    [InlineData("user.slice:docker:abcdefghij0123456789", "abcdefghij0123456789")]
+    [InlineData("system.slice:docker:abcdefghij012345678", null)] // 19 chars
+    [InlineData("system.slice:docker:abcdefghij0123456789abcdefghij012", null)] // 33 chars
+    [InlineData("system.slice:docker:TRQ5ZXS3KPCBXSHCY6KSA5N3M", null)]
+    [InlineData("system.slice:crio:trq5zxs3kpcbxshcy6ksa5n3m", null)]
+    [InlineData(":docker:trq5zxs3kpcbxshcy6ksa5n3m", null)]
+    [InlineData("a:b:docker:trq5zxs3kpcbxshcy6ksa5n3m", null)]
+    [InlineData("docker.service", null)]
+    public void IdentifyBuild_accepts_only_the_docker_prefix_and_a_plain_id(string name, string? expected) =>
+        Assert.Equal(expected, CgroupParser.IdentifyBuild(name));
 
     [Fact]
     public void Main_process_comes_from_comm_only()
@@ -167,7 +193,9 @@ public class CgroupFileParserTests
         var (r, w) = CgroupFileParser.IoBytes("8:0 rbytes=10 wbytes=20 rios=1\n9:0 rbytes=5 wbytes=x\n\n");
         Assert.Equal(15, r);
         Assert.Equal(20, w);
-        Assert.Equal((null, null), CgroupFileParser.IoBytes(""));
+        Assert.Equal((0, 0), CgroupFileParser.IoBytes(""));
+        Assert.Equal((0, 0), CgroupFileParser.IoBytes("\n"));
+        Assert.Equal((null, null), CgroupFileParser.IoBytes("8:0 rios=1\n"));
         Assert.Equal((null, null), CgroupFileParser.IoBytes(null));
     }
 

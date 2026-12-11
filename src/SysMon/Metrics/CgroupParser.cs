@@ -74,6 +74,22 @@ public static class CgroupParser
         return found;
     }
 
+    /// <summary>
+    /// BuildKit RUN steps (Docker with the systemd cgroup driver) get a transient cgroup named
+    /// "&lt;slice&gt;:docker:&lt;buildid&gt;", e.g. system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m. Takes a single directory name and
+    /// returns the build id (20 to 32 lowercase letters or digits), or null. Only the prefix "docker" is accepted.
+    /// </summary>
+    public static string? IdentifyBuild(string directoryName)
+    {
+        var parts = directoryName.Split(':');
+        if (parts.Length != 3 || parts[0].Length == 0 || parts[1] != "docker") return null;
+        var id = parts[2];
+        if (id.Length is < 20 or > 32) return null;
+        foreach (var ch in id)
+            if (!char.IsAsciiDigit(ch) && !char.IsAsciiLetterLower(ch)) return null;
+        return id;
+    }
+
     private static bool IsContainerId(ReadOnlySpan<char> s)
     {
         if (s.Length != 64) return false;
