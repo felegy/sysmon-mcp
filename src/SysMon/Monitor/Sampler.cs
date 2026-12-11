@@ -5,16 +5,21 @@ namespace SysMon.Monitor;
 /// <summary>
 /// Reads one <see cref="Sample"/>. Memory and PSI are read on every call. The disk list (mountinfo plus statvfs) is
 /// costly next to a 1 s tick, so it is cached and refreshed at most every <c>diskRefresh</c> (default 10 s), unless a
-/// caller asks for fresh data. Block device utilisation comes from /proc/diskstats: <see cref="Take()"/> (the monitor's
+/// caller asks for fresh data. Block device utilisation and queue depth come from /proc/diskstats: <see cref="Take()"/> (the monitor's
 /// tick) records an observation and measures against the previous one; <see cref="Take(bool)"/> (tool calls, --check)
-/// reuses a monitor observation younger than 3 s, otherwise reads twice 500 ms apart. Thread-safe: the monitor thread
+/// reuses a monitor observation younger than 3 s (its figures are averages over the last ~10 s), otherwise reads twice
+/// 2 s apart (weaker burst filtering than the running monitor). Thread-safe: the monitor thread
 /// and tool calls share one instance.
 /// </summary>
 public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null, Action<TimeSpan>? sleep = null)
 {
     public static readonly TimeSpan DefaultDiskRefresh = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan BusyFreshFor = TimeSpan.FromSeconds(3);
-    public static readonly TimeSpan BusyWindow = TimeSpan.FromMilliseconds(500);
+    /// <summary>The standalone sample window (no fresh monitor observation): long enough to dilute a short burst.</summary>
+    public static readonly TimeSpan BusyWindow = TimeSpan.FromSeconds(2);
+
+    /// <summary>The monitor's very first window, so that the first tick does not wait long.</summary>
+    public static readonly TimeSpan FirstWindow = TimeSpan.FromMilliseconds(500);
 
     private readonly TimeSpan _period = diskRefresh ?? DefaultDiskRefresh;
     private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
@@ -38,7 +43,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
             {
                 // The very first observation has no window; take one now so the first tick does not fall back to PSI
                 // alone on a machine whose pressure is not disk related.
-                _sleep(BusyWindow);
+                _sleep(FirstWindow);
                 now = time.GetUtcNow();
                 busy = _busy.Observe(reader.DiskIo(now));
             }
@@ -71,7 +76,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
         var at = time.GetUtcNow();
         var second = reader.DiskIo(at);
         if (second is null || DiskIoSnapshot.Busiest(first, second) is not { } measured) return null;
-        return _busy.Combine(at, measured);
+        return _busy.Combine(at, measured, DiskIoSnapshot.Deepest(first, second), (at - now).TotalSeconds);
     }
 
     private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy) =>

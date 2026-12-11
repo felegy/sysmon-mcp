@@ -48,7 +48,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest block device, `null` without data), `io_psi_without_disk_activity` (`true` when IO PSI is high but the disks are idle, see below), `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
@@ -134,31 +134,66 @@ consequence is that **container names are not available**, only ids. Match a row
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
-| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`), **and** a disk is busy (`io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg10` alone starts an IO warning. `avg60` only holds a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, so it does not flap; it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. A standalone `--check` has no monitor and sees only the `avg10` rule. The hold clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
+| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`), **and** a disk is congested (`io_queue_min` or `io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg10` alone starts an IO warning. `avg60` only holds a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, so it does not flap; it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. A standalone `--check` has no monitor and sees only the `avg10` rule. The hold clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
 | A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
 
-**IO pressure only counts while a disk is busy.** PSI counts every task that waits for I/O as stalled, and a task
+**IO pressure only counts while a disk is congested.** PSI counts every task that waits for I/O as stalled, and a task
 parked in `io_uring` (terminals such as Ghostty, editors, runtimes) counts too, even when no disk does any work. That
 once kept `health` at `warn` on an idle laptop (`IO PSI full avg10=90.9`, disks idle). So the IO rows above raise the
-warning only if the busiest block device is at least `io_busy_min` percent busy (default 20):
+warning only if a block device is congested: its average queue depth is at least `io_queue_min` (default 1) **or** its
+utilisation is at least `io_busy_min` percent (default 80).
 
-- Utilisation is the delta of `io_ticks` (milliseconds with I/O in flight, `/proc/diskstats` field 13) divided by the
-  elapsed wall time, per device, clamped to 0..100, and the **maximum** over the devices is used (so stacked devices
-  such as dm-crypt on NVMe never double count). A counter that went backwards is skipped. Only whole disks count: the
-  names that exist in `/sys/block` (no partitions); `zram*`, `loop*` and `ram*` are skipped. `dm-*` and `md*` are kept
-  (they are in `/sys/block`).
-- The monitor keeps the previous `diskstats` observation (and the busy value of each tick for 60 s). `health` and
-  `--check` reuse a monitor observation younger than 3 s, otherwise they read twice, 500 ms apart.
-- The `avg10` rule needs a busy disk within the last **10 s**. The `avg60` hold (only for an IO warning already in effect) needs one within the last **60 s**.
-  The hold exists to bridge short dips of `avg10` during sustained load, and in a dip the disk may already be idle, so
-  "busy right now" would defeat it; a machine whose only pressure is io_uring never has a busy minute and never warns,
-  and the hold ends once a full minute without disk activity has passed.
-- When the PSI condition holds but the disks are idle, status is not raised: `io_psi_without_disk_activity` is `true`
-  and `notes` says `IO PSI full avg10=90.9 but disks idle (busy 0.3% < 20%): likely io_uring or other non-disk waits; not counted`.
+Why not utilisation alone: `io_ticks` only says that at least one request was in flight. A parallel device such as an
+NVMe SSD is 30% "busy" under a modest read (a container reading ~14 MiB/s) while its queue depth stays below 1, so it
+is nowhere near congested; with a utilisation limit of 20% ordinary desktop activity kept `health` at `warn` on a host
+whose IO PSI sits at ~90 permanently because of `io_uring` waiters. The queue depth (requests in flight on average)
+tells contention apart; very high utilisation still counts for devices without a meaningful queue (a single spinning
+disk or a slow SD card at 100% with a queue of 0.9 is saturated).
+
+- Utilisation is the delta of `io_ticks` (milliseconds with I/O in flight, `/proc/diskstats` field 10, whitespace
+  token 12) divided by the elapsed wall time, per device, clamped to 0..100. The average queue depth is the delta of
+  the weighted time spent doing I/Os (field 11, token 13: the sum over requests of their time in flight) divided by the
+  wall time (not clamped: 1.0 is one request in flight all the time). For both the **maximum** over the eligible
+  devices is used and a counter that went backwards is skipped (`null` for that device). Only **bottom-layer whole
+  disks** count: the names that exist in `/sys/block` (no partitions), minus `zram*`, `loop*` and `ram*`, minus every
+  stacked device, i.e. one whose `/sys/block/NAME/slaves` is not empty (`dm-*` such as dm-crypt and LVM, `md*`); their
+  physical members stay. A `slaves` directory that is missing or unreadable keeps the device. Why: a stacked device
+  shows its own latency (dm-crypt queues many requests that complete within milliseconds) without the physical disk
+  being congested, while real contention always shows on the device underneath.
+- **Time-averaged, like PSI `avg10` itself.** The monitor keeps the raw `diskstats` counters of the last ~70 s. At each
+  tick the congestion figures are the averages over the last ~10 s: delta(counter) / delta(wall time) between now and
+  the newest observation at least 10 s old (with less history, the oldest one that is at least 3 s old, and in the very
+  first seconds after start the newest 1 s window, which has low confidence). So a 0.2 s burst at queue 6 averages to
+  about 0.1 and does not count, while sustained load stays well above the limits. `disk_busy_pct` and
+  `disk_queue_depth` report these averages, and `disk_window_s` the window length behind them.
+- The `avg10` rule needs congestion in that 10 s average. The `avg60` hold (only for an IO warning already in effect)
+  needs at least one rolling 10 s average **within the last 60 s** to reach a limit (the monitor keeps each tick's
+  rolling average for 60 s and uses the maximum). The hold exists to bridge short dips of `avg10` during sustained
+  load, and in a dip the disk may already be idle, so "congested right now" would defeat it; a machine whose only
+  pressure is io_uring never has a congested window and never warns, and the hold ends once a minute without a
+  congested 10 s window has passed.
+- `health` and `--check` reuse a monitor observation younger than 3 s (so they report the monitor's 10 s averages).
+  Without one (a standalone `--check`, or a quiet monitor) they read twice, **2 s** apart, and report that window.
+  A standalone `--check` therefore has weaker burst filtering than the running monitor: a flush burst that falls into
+  its 2 s window can still look congested.
+- When the PSI condition holds but no disk is congested, status is not raised: `io_psi_without_disk_activity` is `true`
+  (the name is kept for compatibility, it now means "IO PSI over the threshold but no disk congestion") and `notes`
+  says `IO PSI full avg10=91.1 but no disk congestion (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)`.
 - If `/proc/diskstats` cannot be read, there is no eligible device, or no window has been measured yet, the PSI alone
-  decides, as before (nothing is suppressed silently; `disk_busy_pct` is `null`). `io_busy_min=0` turns the gate off.
+  decides, as before (nothing is suppressed silently; `disk_busy_pct` and `disk_queue_depth` are `null`).
+- `io_queue_min=0` disables the queue criterion and `io_busy_min=0` the utilisation criterion (a limit of 0 means "not
+  used", not "always true"); with **both** at 0 the gate is off and the IO PSI alone decides.
+- Measured on a laptop with NVMe under dm-crypt (a real `io_uring` host, IO PSI ~90): idle 0.0 to 0.7% busy, queue
+  0.00 to 0.05; `dd oflag=direct` 100 to 300 MiB bursts 1 to 4% busy, queue 0.02 to 0.5; 8 parallel direct 4 KiB
+  writers 57% busy and queue 3.4 on the NVMe (96% and 12 on the dm-crypt device above it). A buffered burst flushed at
+  once (`dd conv=fsync`, 300 MiB) gave the dm-crypt device a queue of about 1 to 2.6 over a 3 s window while the NVMe
+  stayed at 0.06 to 0.08: that is why only the bottom layer is used.
+  With the 10 s averaging on the running monitor (published binary, same machine): a 300 MiB `conv=fsync` flush
+  showed at most 1.2% busy and queue 0.05 (status stayed `ok`); 8 parallel direct 4 KiB writers reached 29% busy and a
+  10 s average queue of 1.1 (`warn` after about 10 s) and the 10 s figures fell back below 0.5 within ~10 s of the
+  load stopping. A standalone `--check` right after a flush (2 s window) showed 1% busy and queue 0.05.
 
 The comparisons are strict (`>` for PSI, `<` for RAM, swap and disks). The status is the worst of all matching rows.
 Reasons show one decimal rounded away from the limit, so the text never contradicts the rule (for example
@@ -201,7 +236,8 @@ allowed). Spaces around items, keys and values are ignored.
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
 | `io_full_warn` | 10 | `warn` when IO PSI `full avg10` or `full avg60` is above this (warn only) |
-| `io_busy_min` | 20 | IO PSI only counts while the busiest block device is at least this percent busy (0 turns the gate off) |
+| `io_busy_min` | 80 | IO PSI counts while a block device is at least this percent busy (utilisation, `io_ticks`); 0 disables this criterion |
+| `io_queue_min` | 1 | IO PSI counts while a block device's average queue depth is at least this (decimals allowed, 0..1000); 0 disables this criterion. Both at 0 turn the IO gate off |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
 | `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
@@ -209,7 +245,7 @@ allowed). Spaces around items, keys and values are ignored.
 Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
 warning.
 
-- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 is skipped.
+- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`) is skipped.
 - If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
   `disk_crit` and `disk_warn`.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
@@ -220,7 +256,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=20
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -664,7 +700,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 775 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 809 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

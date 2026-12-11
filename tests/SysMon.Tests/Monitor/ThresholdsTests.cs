@@ -23,9 +23,9 @@ public sealed class ThresholdsTests
     }
 
     [Fact]
-    public void Io_busy_min_defaults_to_20_and_parses_within_0_to_100()
+    public void Io_busy_min_defaults_to_80_and_parses_within_0_to_100()
     {
-        Assert.Equal(20, Thresholds.Default.IoBusyMin);
+        Assert.Equal(80, Thresholds.Default.IoBusyMin);
         var (v, errors) = Thresholds.Parse("io_busy_min=35.5");
         Assert.Empty(errors);
         Assert.Equal(35.5, v.IoBusyMin);
@@ -41,8 +41,46 @@ public sealed class ThresholdsTests
     public void Bad_io_busy_min_keeps_the_default_and_reports(string spec)
     {
         var (v, errors) = Thresholds.Parse(spec);
-        Assert.Equal(20, v.IoBusyMin);
+        Assert.Equal(80, v.IoBusyMin);
         Assert.Single(errors);
+    }
+
+    [Fact]
+    public void Io_queue_min_defaults_to_1_and_parses_decimals_within_0_to_1000()
+    {
+        Assert.Equal(1, Thresholds.Default.IoQueueMin);
+        var (v, errors) = Thresholds.Parse("io_queue_min=2.5");
+        Assert.Empty(errors);
+        Assert.Equal(2.5, v.IoQueueMin);
+        Assert.Equal(0, Thresholds.Parse("io_queue_min=0").Value.IoQueueMin);
+        Assert.Equal(1000, Thresholds.Parse("io_queue_min=1000").Value.IoQueueMin);
+    }
+
+    [Theory]
+    [InlineData("io_queue_min=1000.5")]
+    [InlineData("io_queue_min=-0.1")]
+    [InlineData("io_queue_min=x")]
+    [InlineData("io_queue_min=")]
+    public void Bad_io_queue_min_keeps_the_default_and_reports(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Equal(1, v.IoQueueMin);
+        Assert.Single(errors);
+    }
+
+    [Fact]
+    public void Congestion_is_queue_or_busy_and_a_zero_limit_disables_only_its_criterion()
+    {
+        var t = Thresholds.Default;
+        Assert.True(t.Congested(5, 1.0));
+        Assert.True(t.Congested(80, 0.1));
+        Assert.False(t.Congested(79.9, 0.99));
+        Assert.False(t.Congested(100 - 21, null));           // unknown queue never counts
+        Assert.False((t with { IoBusyMin = 0 }).Congested(100, 0.5)); // busy criterion off
+        Assert.False((t with { IoQueueMin = 0 }).Congested(10, 50));  // queue criterion off
+        var off = t with { IoBusyMin = 0, IoQueueMin = 0 };
+        Assert.True(off.IoGateOff);
+        Assert.True(off.Congested(0, 0));
     }
 
     [Fact]

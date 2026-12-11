@@ -32,6 +32,19 @@ public sealed class ProcFs(string root = "/")
 
     public bool DirectoryExists(string relativePath) => Directory.Exists(Path.Combine(_root, relativePath.TrimStart('/')));
 
+    /// <summary>True if the directory has at least one entry (symlinks included); false if empty, missing or unreadable.</summary>
+    public bool HasEntries(string relativeDir)
+    {
+        try
+        {
+            return new DirectoryInfo(Path.Combine(_root, relativeDir.TrimStart('/'))).EnumerateFileSystemInfos().Any();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Names of the real subdirectories (symlinks skipped) of a directory, sorted ordinally; empty on any error.</summary>
     public IReadOnlyList<string> SubDirectories(string relativeDir)
     {
