@@ -39,7 +39,8 @@ public sealed class ServerHost
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
-            onError: ex => log.Warn("monitor error", ("error", ex.Message)));
+            onError: ex => log.Warn("monitor error", ("error", ex.Message)),
+            containers: new ContainerWatcher(reader, interval, peaks.Containers));
         Health = new HealthService(sampler, config.Thresholds, Monitor);
         var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs), Health, Monitor, TimeProvider.System);
         Server = new McpServer(tools, Health, AppInfo.Version);

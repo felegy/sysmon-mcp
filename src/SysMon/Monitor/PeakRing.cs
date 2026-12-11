@@ -20,6 +20,9 @@ public sealed class PeakRing
     public static readonly TimeSpan MaxWindow = TimeSpan.FromHours(1);
     private static readonly TimeSpan MinWindow = TimeSpan.FromSeconds(1);
 
+    /// <summary>Per-container maxima; filled by the <see cref="ContainerWatcher"/>, summarised with the same window.</summary>
+    public ContainerPeaks Containers { get; } = new();
+
     private readonly Lock _lock = new();
     private readonly PeakSample[] _samples;
     private readonly Transition?[] _transitions;
@@ -146,6 +149,7 @@ public sealed class PeakRing
             transitions,
             maxIo,
             minDisk,
-            minDiskMount);
+            minDiskMount,
+            Containers.Summarize(window, now, 10));
     }
 }

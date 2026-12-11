@@ -7,12 +7,24 @@ public static class ContainersPayload
 {
     private const double Mib = 1024.0 * 1024;
 
-    /// <summary>Rows sorted by current memory (largest first, unknown last, then by id), cut to <paramref name="limit"/>.</summary>
-    public static void Write(Utf8JsonWriter w, ContainerSnapshot snapshot, int limit)
+    /// <summary>
+    /// Rows sorted by <paramref name="sort"/> (memory: current memory; cpu: cpu_pct; io: read+write MiB/s), largest first,
+    /// unknown last, then by id, cut to <paramref name="limit"/>.
+    /// </summary>
+    public static void Write(Utf8JsonWriter w, ContainerSnapshot snapshot, int limit, string sort, ContainerRates rates)
     {
+        ContainerRate? RateOf(ContainerUsage c) => rates.ById.GetValueOrDefault(c.Id);
+        double? Key(ContainerUsage c) => sort switch
+        {
+            "cpu" => RateOf(c)?.CpuPct,
+            "io" => RateOf(c) is { } r && (r.ReadMibPerSec is not null || r.WriteMibPerSec is not null)
+                ? (r.ReadMibPerSec ?? 0) + (r.WriteMibPerSec ?? 0)
+                : null,
+            _ => c.MemoryCurrentBytes,
+        };
         var rows = snapshot.Containers
-            .OrderByDescending(c => c.MemoryCurrentBytes.HasValue)
-            .ThenByDescending(c => c.MemoryCurrentBytes ?? 0)
+            .OrderByDescending(c => Key(c).HasValue)
+            .ThenByDescending(c => Key(c) ?? 0)
             .ThenBy(c => c.Id, StringComparer.Ordinal)
             .Take(limit);
 
@@ -20,6 +32,8 @@ public static class ContainersPayload
         if (snapshot.CgroupVersion is { } v) w.WriteNumber("cgroup_version", v);
         else w.WriteNull("cgroup_version");
         w.WriteNumber("containers_total", snapshot.Containers.Count);
+        w.WriteNumber("rate_window_ms", Math.Round(rates.WindowMs));
+        w.WriteString("rate_source", rates.Source);
         w.WriteStartArray("containers");
         foreach (var c in rows)
         {
@@ -38,6 +52,10 @@ public static class ContainersPayload
             PayloadUtil.Number(w, "cpu_usage_sec", c.CpuUsageUsec / 1e6);
             PayloadUtil.Number(w, "io_read_mib", MiB(c.IoReadBytes));
             PayloadUtil.Number(w, "io_write_mib", MiB(c.IoWriteBytes));
+            var rate = RateOf(c);
+            PayloadUtil.Number(w, "cpu_pct", rate?.CpuPct);
+            PayloadUtil.Number(w, "io_read_mib_s", rate?.ReadMibPerSec, 2);
+            PayloadUtil.Number(w, "io_write_mib_s", rate?.WriteMibPerSec, 2);
             w.WriteStartObject("psi");
             Psi(w, "cpu", c.CpuPsi);
             Psi(w, "memory", c.MemoryPsi);

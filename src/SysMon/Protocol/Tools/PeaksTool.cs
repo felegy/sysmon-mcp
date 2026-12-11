@@ -12,7 +12,7 @@ public sealed class PeaksTool(HealthMonitor? monitor, TimeProvider time) : ITool
 
     public string Description =>
         "Worst values the monitor saw in a recent window: minimum available RAM, minimum free swap, maximum memory PSI, "
-        + "kernel OOM kills and status transitions with timestamps.";
+        + "kernel OOM kills, status transitions with timestamps and the top containers by peak memory (and peak CPU %).";
 
     public string InputSchema => Schemas.PeaksInput;
 
