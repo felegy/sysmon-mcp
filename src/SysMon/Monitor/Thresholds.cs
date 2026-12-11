@@ -7,12 +7,16 @@ public sealed record Thresholds(
     double RamCritPct = 10,
     double SwapWarnPct = 15,
     double PsiSomeWarn = 20,
-    double PsiFullCrit = 10)
+    double PsiFullCrit = 10,
+    double IoFullWarn = 10,
+    double DiskWarnPct = 10,
+    double DiskCritPct = 5,
+    double InodeWarnPct = 10)
 {
     public static Thresholds Default { get; } = new();
 
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10". Never throws: every bad item
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10". Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)
@@ -22,7 +26,8 @@ public sealed record Thresholds(
         if (string.IsNullOrWhiteSpace(spec)) return (d, errors);
 
         double ramWarn = d.RamWarnPct, ramCrit = d.RamCritPct, swapWarn = d.SwapWarnPct,
-            psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit;
+            psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn,
+            diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct;
 
         foreach (var raw in spec.Split(','))
         {
@@ -39,7 +44,8 @@ public sealed record Thresholds(
             var key = item[..eq].Trim();
             var text = item[(eq + 1)..].Trim();
 
-            if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"))
+            if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"
+                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn"))
             {
                 errors.Add($"threshold '{key}': unknown key");
                 continue;
@@ -64,7 +70,11 @@ public sealed record Thresholds(
                 case "ram_crit": ramCrit = value; break;
                 case "swap_warn": swapWarn = value; break;
                 case "psi_some_warn": psiSome = value; break;
-                default: psiFull = value; break;
+                case "psi_full_crit": psiFull = value; break;
+                case "io_full_warn": ioFull = value; break;
+                case "disk_warn": diskWarn = value; break;
+                case "disk_crit": diskCrit = value; break;
+                default: inodeWarn = value; break;
             }
         }
 
@@ -75,7 +85,14 @@ public sealed record Thresholds(
             ramCrit = d.RamCritPct;
         }
 
-        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull), errors);
+        if (diskCrit >= diskWarn)
+        {
+            errors.Add($"threshold disk_crit ({Fmt(diskCrit)}) must be below disk_warn ({Fmt(diskWarn)}); disk thresholds reset to defaults");
+            diskWarn = d.DiskWarnPct;
+            diskCrit = d.DiskCritPct;
+        }
+
+        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn), errors);
     }
 
     internal static string Fmt(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);

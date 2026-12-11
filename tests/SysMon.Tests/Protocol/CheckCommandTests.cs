@@ -17,6 +17,8 @@ public sealed class CheckCommandTests
         using var d = JsonDocument.Parse(o.ToString());
         Assert.Equal("critical", d.RootElement.GetProperty("status").GetString());
         Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("monitor_status").ValueKind);
+        Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("psi_io").ValueKind);
+        Assert.Equal(JsonValueKind.Array, d.RootElement.GetProperty("disks").ValueKind);
         Assert.Equal("", e.ToString());
     }
 
@@ -58,6 +60,29 @@ public sealed class CheckCommandTests
         finally
         {
             Directory.Delete(empty, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Check_reports_io_pressure_as_a_warning_and_exits_0()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "sysmon-check-io-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "proc", "pressure"));
+        try
+        {
+            File.Copy(Path.Combine(Root, "proc", "meminfo"), Path.Combine(root, "proc", "meminfo"));
+            File.WriteAllText(Path.Combine(root, "proc", "pressure", "io"),
+                "some avg10=50.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=40.00 avg60=0.00 avg300=0.00 total=1\n");
+            var o = new StringWriter();
+            Assert.Equal(0, CheckCommand.Run(root, null, o, new StringWriter()));
+            using var d = JsonDocument.Parse(o.ToString());
+            Assert.Equal("warn", d.RootElement.GetProperty("status").GetString());
+            Assert.Contains(d.RootElement.GetProperty("reasons").EnumerateArray(), r => r.GetString() == "IO PSI full avg10=40.0 (> 10)");
+            Assert.Equal(40.0, d.RootElement.GetProperty("psi_io").GetProperty("full").GetProperty("avg10").GetDouble());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
         }
     }
 }

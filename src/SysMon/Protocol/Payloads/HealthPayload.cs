@@ -36,6 +36,30 @@ public static class HealthPayload
             w.WriteNull("psi_memory");
         }
 
+        if (report.Sample.IoPressure is { } io)
+        {
+            w.WritePropertyName("psi_io");
+            PsiPayload.WriteResource(w, io);
+        }
+        else
+        {
+            w.WriteNull("psi_io");
+        }
+
+        w.WriteStartArray("disks");
+        foreach (var d in report.Sample.Disks)
+        {
+            if (!d.Visible) continue;
+            w.WriteStartObject();
+            w.WriteString("mount", d.MountPoint);
+            PayloadUtil.Number(w, "avail_pct", d.AvailPct);
+            PayloadUtil.Long(w, "avail_mib", d.AvailBytes is { } a ? PayloadUtil.ToMib(a) : null);
+            PayloadUtil.Number(w, "inodes_free_pct", d.InodesFreePct);
+            w.WriteBoolean("docker_data", d.DockerData);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+
         w.WriteString("sampled_at", PayloadUtil.Iso(report.Sample.At));
         w.WriteEndObject();
     }

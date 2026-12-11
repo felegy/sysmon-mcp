@@ -9,7 +9,10 @@ public readonly record struct PeakSample(
     double? PsiSomeAvg10,
     double? PsiFullAvg10,
     HealthStatus Status,
-    long? OomKillTotal);
+    long? OomKillTotal,
+    double? IoFullAvg10 = null,
+    double? DiskMinAvailPct = null,
+    string? DiskMinMount = null);
 
 /// <summary>Fixed-size circular buffers of samples and transitions. Thread-safe (one writer, many readers).</summary>
 public sealed class PeakRing
@@ -40,6 +43,17 @@ public sealed class PeakRing
     public void Add(Sample sample, HealthStatus raw)
     {
         var mem = sample.Memory;
+        double? diskMin = null;
+        string? diskMount = null;
+        foreach (var d in sample.Disks)
+        {
+            if (d.Visible && d.Error is null && d.AvailPct is { } p && (diskMin is null || p < diskMin))
+            {
+                diskMin = p;
+                diskMount = d.MountPoint;
+            }
+        }
+
         var entry = new PeakSample(
             sample.At,
             mem?.AvailablePct,
@@ -48,7 +62,10 @@ public sealed class PeakRing
             sample.MemoryPressure?.Some?.Avg10,
             sample.MemoryPressure?.Full?.Avg10,
             raw,
-            sample.OomKillTotal);
+            sample.OomKillTotal,
+            sample.IoPressure?.Full?.Avg10,
+            diskMin,
+            diskMount);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -73,7 +90,8 @@ public sealed class PeakRing
         var from = now - window;
 
         int count = 0;
-        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null;
+        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null;
+        string? minDiskMount = null;
         var worst = HealthStatus.Ok;
         long? firstOom = null, lastOom = null;
         int oomValues = 0;
@@ -92,6 +110,12 @@ public sealed class PeakRing
                 if (s.SwapFreePct is { } sw && (minSwap is null || sw < minSwap)) minSwap = sw;
                 if (s.PsiSomeAvg10 is { } so && (maxSome is null || so > maxSome)) maxSome = so;
                 if (s.PsiFullAvg10 is { } f && (maxFull is null || f > maxFull)) maxFull = f;
+                if (s.IoFullAvg10 is { } io && (maxIo is null || io > maxIo)) maxIo = io;
+                if (s.DiskMinAvailPct is { } dk && (minDisk is null || dk < minDisk))
+                {
+                    minDisk = dk;
+                    minDiskMount = s.DiskMinMount;
+                }
                 if (s.Status > worst) worst = s.Status;
                 if (s.OomKillTotal is { } o)
                 {
@@ -119,6 +143,9 @@ public sealed class PeakRing
             maxFull,
             worst,
             oomValues >= 2 ? lastOom - firstOom : null,
-            transitions);
+            transitions,
+            maxIo,
+            minDisk,
+            minDiskMount);
     }
 }

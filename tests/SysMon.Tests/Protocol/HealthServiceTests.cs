@@ -104,4 +104,65 @@ public sealed class HealthServiceTests
         Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("psi_memory").ValueKind);
         Assert.Equal("2026-01-01T00:00:00.000Z", d.RootElement.GetProperty("sampled_at").GetString());
     }
+
+    [Fact]
+    public void Health_payload_lists_only_visible_disks_in_compact_form()
+    {
+        using var rig = new TestRig();
+        using var d = HealthJson(rig);
+        var disks = d.RootElement.GetProperty("disks").EnumerateArray().ToArray();
+        Assert.Equal(["/mnt/My Disk", "/oem", "/srv/b", "/usr/local"], disks.Select(x => x.GetProperty("mount").GetString()));
+        var local = disks[3];
+        Assert.Equal(25.0, local.GetProperty("avail_pct").GetDouble());
+        Assert.Equal(80.0, local.GetProperty("inodes_free_pct").GetDouble());
+        Assert.True(local.GetProperty("docker_data").GetBoolean());
+        Assert.Equal(["mount", "avail_pct", "avail_mib", "inodes_free_pct", "docker_data"],
+            local.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("psi_io").ValueKind);
+    }
+
+    [Fact]
+    public void Calm_root_without_mountinfo_has_an_empty_disk_list()
+    {
+        using var rig = new TestRig(calmRoot: true);
+        using var d = HealthJson(rig);
+        Assert.Empty(d.RootElement.GetProperty("disks").EnumerateArray());
+    }
+
+    [Fact]
+    public void Check_reads_fresh_disks_not_the_cache()
+    {
+        var calls = 0;
+        var root = Path.Combine(Fixture.Dir, "root");
+        var stats = new Metrics.FakeFsStats(_ =>
+        {
+            calls++;
+            return new SysMon.Metrics.FsStat(4096, 1000, 250, 5000, 4000);
+        });
+        var time = new ManualTimeProvider(SampleBuilder.T0);
+        var sampler = new Sampler(new SysMon.Metrics.MetricsReader(new SysMon.Metrics.ProcFs(root), stats), time);
+        var service = new HealthService(sampler, Thresholds.Default, monitor: null);
+        service.Check();
+        var after = calls;
+        service.Check();
+        Assert.Equal(after * 2, calls);
+    }
+
+    [Fact]
+    public void Combine_keeps_cause_specific_advice_in_order_after_the_recovering_line()
+    {
+        var fresh = HealthAssessor.Assess(
+            SampleBuilder.Make(ioFull: 20, disks: [SampleBuilder.Disk("/d", 3)]), Thresholds.Default);
+        var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical);
+        Assert.Equal(
+        [
+            "IO PSI full avg10=20.0 (> 10)",
+            "disk /d available 3.0% (< 5%)",
+            HealthAssessor.IoAdvice,
+            HealthAssessor.DiskAdvice,
+        ], reasons);
+
+        var held = HealthReasons.Combine(HealthStatus.Warn, new Assessment(HealthStatus.Ok, []), HealthStatus.Warn);
+        Assert.Equal(["recovering: status held at warn until 5 calmer samples", HealthAssessor.Advice], held);
+    }
 }

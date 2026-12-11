@@ -187,4 +187,30 @@ public sealed class PeakRingTests
         await Task.WhenAll(readers);
         Assert.Equal(50, ring.Summarize(Hour, At(1000)).SampleCount);
     }
+
+    [Fact]
+    public void Io_and_disk_extremes_are_aggregated_with_the_mount_of_the_minimum()
+    {
+        var ring = new PeakRing(10);
+        ring.Add(Make(ioFull: 2, disks: [Disk("/a", 40), Disk("/b", 30)], at: At(0)), HealthStatus.Ok);
+        ring.Add(Make(ioFull: 14, disks: [Disk("/a", 35), Disk("/b", 50)], at: At(1)), HealthStatus.Warn);
+        ring.Add(Make(ioFull: 5, disks: [Disk("/a", 20, visible: true), Disk("/hidden", null, null, visible: false),
+            Disk("/err", 1, 1, error: "EIO")], at: At(2)), HealthStatus.Ok);
+
+        var s = ring.Summarize(Hour, At(2));
+        Assert.Equal(14, s.MaxPsiIoFullAvg10);
+        Assert.Equal(20, s.MinDiskAvailablePct);
+        Assert.Equal("/a", s.MinDiskMount);
+    }
+
+    [Fact]
+    public void Io_and_disk_are_null_without_data()
+    {
+        var ring = new PeakRing(10);
+        ring.Add(Make(at: At(0)), HealthStatus.Ok);
+        var s = ring.Summarize(Hour, At(0));
+        Assert.Null(s.MaxPsiIoFullAvg10);
+        Assert.Null(s.MinDiskAvailablePct);
+        Assert.Null(s.MinDiskMount);
+    }
 }

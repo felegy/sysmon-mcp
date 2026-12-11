@@ -116,4 +116,57 @@ public sealed class ThresholdsTests
         Assert.NotEmpty(errors);
         Assert.Equal(Thresholds.Default, v);
     }
+
+    [Fact]
+    public void New_defaults_match_the_spec()
+    {
+        var d = Thresholds.Default;
+        Assert.Equal([10, 10, 5, 10], [d.IoFullWarn, d.DiskWarnPct, d.DiskCritPct, d.InodeWarnPct]);
+    }
+
+    [Fact]
+    public void Parses_the_io_and_disk_keys()
+    {
+        var (v, errors) = Thresholds.Parse("io_full_warn=3.5, disk_warn=25,disk_crit=8, inode_warn=0");
+        Assert.Empty(errors);
+        Assert.Equal([3.5, 25, 8, 0], [v.IoFullWarn, v.DiskWarnPct, v.DiskCritPct, v.InodeWarnPct]);
+    }
+
+    [Theory]
+    [InlineData("io_full_warn=abc")]
+    [InlineData("io_full_warn=NaN")]
+    [InlineData("io_full_warn=101")]
+    [InlineData("disk_warn=-1")]
+    [InlineData("disk_crit=1e999")]
+    [InlineData("inode_warn=")]
+    [InlineData("inode_warn=100.5")]
+    public void Bad_new_values_keep_defaults_and_report(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Single(errors);
+        Assert.Equal(Thresholds.Default, v);
+    }
+
+    [Theory]
+    [InlineData("disk_crit=10")]
+    [InlineData("disk_crit=20")]
+    [InlineData("disk_warn=5")]
+    [InlineData("disk_warn=3,disk_crit=3")]
+    public void Disk_crit_not_below_disk_warn_resets_both_disk_keys(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec + ",io_full_warn=7");
+        Assert.Single(errors);
+        Assert.Contains("disk_crit", errors[0], StringComparison.Ordinal);
+        Assert.Equal(10, v.DiskWarnPct);
+        Assert.Equal(5, v.DiskCritPct);
+        Assert.Equal(7, v.IoFullWarn);
+    }
+
+    [Fact]
+    public void Disk_reset_does_not_touch_the_ram_pair()
+    {
+        var (v, errors) = Thresholds.Parse("ram_warn=30,ram_crit=15,disk_crit=50");
+        Assert.Single(errors);
+        Assert.Equal([30, 15], [v.RamWarnPct, v.RamCritPct]);
+    }
 }

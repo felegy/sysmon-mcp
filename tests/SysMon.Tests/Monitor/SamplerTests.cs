@@ -1,0 +1,96 @@
+using SysMon.Metrics;
+using SysMon.Monitor;
+using SysMon.Tests.Metrics;
+using static SysMon.Tests.Monitor.SampleBuilder;
+
+namespace SysMon.Tests.Monitor;
+
+public sealed class SamplerTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "sysmon-sampler-" + Guid.NewGuid().ToString("N"));
+    private readonly ManualTimeProvider _time = new(T0);
+    private readonly FakeFsStats _stats = new(_ => new FsStat(4096, 1000, 250, 5000, 4000));
+
+    public SamplerTests()
+    {
+        var fixtures = Path.Combine(Fixture.Dir, "root");
+        Directory.CreateDirectory(Path.Combine(_root, "proc", "1"));
+        Directory.CreateDirectory(Path.Combine(_root, "proc", "pressure"));
+        File.Copy(Path.Combine(fixtures, "proc", "meminfo"), Path.Combine(_root, "proc", "meminfo"));
+        File.Copy(Path.Combine(fixtures, "proc", "1", "mountinfo"), Path.Combine(_root, "proc", "1", "mountinfo"));
+        File.Copy(Path.Combine(Fixture.Dir, "psi-io.txt"), Path.Combine(_root, "proc", "pressure", "io"));
+    }
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private Sampler Make(TimeSpan? refresh = null) =>
+        new(new MetricsReader(new ProcFs(_root), _stats), _time, refresh);
+
+    [Fact]
+    public void Take_reads_io_pressure_every_time()
+    {
+        var s = Make().Take();
+        Assert.Equal(87.52, s.IoPressure!.Full!.Avg10);
+        File.WriteAllText(Path.Combine(_root, "proc", "pressure", "io"),
+            "some avg10=1.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=2.00 avg60=0.00 avg300=0.00 total=1\n");
+        Assert.Equal(2.0, Make().Take().IoPressure!.Full!.Avg10);
+    }
+
+    [Fact]
+    public void Missing_io_pressure_is_null()
+    {
+        File.Delete(Path.Combine(_root, "proc", "pressure", "io"));
+        Assert.Null(Make().Take().IoPressure);
+    }
+
+    [Fact]
+    public void Disks_are_cached_until_the_period_has_passed()
+    {
+        var sampler = Make();
+        var first = sampler.Take();
+        Assert.NotEmpty(first.Disks);
+        var calls = _stats.Calls.Count;
+        Assert.True(calls > 0);
+
+        _time.Advance(TimeSpan.FromSeconds(9));
+        var second = sampler.Take();
+        Assert.Equal(calls, _stats.Calls.Count);
+        Assert.Same(first.Disks, second.Disks);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var third = sampler.Take();
+        Assert.Equal(calls * 2, _stats.Calls.Count);
+        Assert.NotSame(first.Disks, third.Disks);
+    }
+
+    [Fact]
+    public void The_refresh_period_is_a_constructor_parameter()
+    {
+        var sampler = Make(TimeSpan.FromSeconds(2));
+        sampler.Take();
+        var calls = _stats.Calls.Count;
+        _time.Advance(TimeSpan.FromSeconds(1));
+        sampler.Take();
+        Assert.Equal(calls, _stats.Calls.Count);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        sampler.Take();
+        Assert.Equal(calls * 2, _stats.Calls.Count);
+    }
+
+    [Fact]
+    public void Fresh_disks_bypass_the_cache_and_renew_it()
+    {
+        var sampler = Make();
+        var first = sampler.Take();
+        var calls = _stats.Calls.Count;
+
+        var forced = sampler.Take(freshDisks: true);
+        Assert.Equal(calls * 2, _stats.Calls.Count);
+        Assert.NotSame(first.Disks, forced.Disks);
+
+        // The forced read restarted the period.
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Same(forced.Disks, sampler.Take().Disks);
+        Assert.Equal(calls * 2, _stats.Calls.Count);
+    }
+}

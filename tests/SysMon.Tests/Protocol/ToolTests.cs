@@ -224,6 +224,9 @@ public sealed class ToolTests : IDisposable
         Assert.Equal(8.0, p.GetProperty("min_ram_available_pct").GetDouble());
         Assert.Equal(25.0, p.GetProperty("max_psi_some_avg10").GetDouble());
         Assert.Equal(12.0, p.GetProperty("max_psi_full_avg10").GetDouble());
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("max_psi_io_full_avg10").ValueKind);
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_avail_pct").ValueKind);
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_mount").ValueKind);
         Assert.Equal("critical", p.GetProperty("worst_status").GetString());
         Assert.Equal(1, p.GetProperty("kernel_oom_kills").GetInt64());
         var t = Assert.Single(p.GetProperty("transitions").EnumerateArray());

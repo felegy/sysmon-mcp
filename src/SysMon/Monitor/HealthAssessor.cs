@@ -7,10 +7,20 @@ public static class HealthAssessor
     public const string Advice =
         "reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap";
 
+    public const string IoAdvice =
+        "reduce parallel disk-heavy work (image pulls, layer extraction, builds)";
+
+    public const string DiskAdvice =
+        "free disk space before starting builds; ask the user before pruning images, volumes or build caches";
+
+    public static bool IsAdvice(string reason) => reason is Advice or IoAdvice or DiskAdvice;
+
     public static Assessment Assess(Sample sample, Thresholds t)
     {
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
+
+        bool memory, io = false, disk = false;
 
         void Raise(HealthStatus s, string reason)
         {
@@ -40,7 +50,42 @@ public static class HealthAssessor
         else if (psi?.Some is { } some && some.Avg10 > t.PsiSomeWarn)
             Raise(HealthStatus.Warn, $"memory PSI some avg10={Up(some.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
 
-        if (status != HealthStatus.Ok) reasons.Add(Advice);
+        // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
+        memory = status != HealthStatus.Ok;
+
+        if (sample.IoPressure?.Full is { } ioFull && ioFull.Avg10 > t.IoFullWarn)
+        {
+            Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {Thresholds.Fmt(t.IoFullWarn)})");
+            io = true;
+        }
+
+        foreach (var d in sample.Disks)
+        {
+            if (!d.Visible || d.Error is not null) continue;
+            if (d.AvailPct is { } avail)
+            {
+                if (avail < t.DiskCritPct)
+                {
+                    Raise(HealthStatus.Critical, $"disk {d.MountPoint} available {Down(avail)}% (< {Thresholds.Fmt(t.DiskCritPct)}%)");
+                    disk = true;
+                }
+                else if (avail < t.DiskWarnPct)
+                {
+                    Raise(HealthStatus.Warn, $"disk {d.MountPoint} available {Down(avail)}% (< {Thresholds.Fmt(t.DiskWarnPct)}%)");
+                    disk = true;
+                }
+            }
+
+            if (d.InodesFreePct is { } inodes && inodes < t.InodeWarnPct)
+            {
+                Raise(HealthStatus.Warn, $"disk {d.MountPoint} inodes free {Down(inodes)}% (< {Thresholds.Fmt(t.InodeWarnPct)}%)");
+                disk = true;
+            }
+        }
+
+        if (memory) reasons.Add(Advice);
+        if (io) reasons.Add(IoAdvice);
+        if (disk) reasons.Add(DiskAdvice);
         return new Assessment(status, reasons);
     }
 

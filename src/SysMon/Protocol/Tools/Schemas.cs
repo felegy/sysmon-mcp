@@ -36,7 +36,9 @@ internal static class Schemas
         + ",'fresh_status':" + Status
         + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'memory':" + MemoryOrNull
         + ",'psi_memory':" + PsiResourceOrNull
-        + ",'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','memory','psi_memory','sampled_at']}");
+        + ",'psi_io':" + PsiResourceOrNull
+        + ",'disks':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'avail_pct':{'type':['number','null']},'avail_mib':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'docker_data':{'type':'boolean'}},'required':['mount','avail_pct','avail_mib','inodes_free_pct','docker_data']}}"
+        + ",'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','memory','psi_memory','psi_io','disks','sampled_at']}");
 
     public static readonly string MemoryOutput = Q(Memory);
 
@@ -57,10 +59,10 @@ internal static class Schemas
         "{'type':'object','properties':{'active':{'type':'string'},'kernel_oom_kill_total':{'type':['integer','null']},'recent_log':{'type':'string'},'kills_in_log':{'type':'integer'},'kills':{'type':'array','items':{'type':'object','properties':{'at':{'type':['string','null']},'signal':{'type':'string','enum':['SIGTERM','SIGKILL']},'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':['integer','null']}},'required':['at','signal','pid','name','rss_mib']}}},'required':['active','kernel_oom_kill_total','recent_log','kills_in_log','kills']}");
 
     public static readonly string PeaksOutput = Q(
-        "{'type':'object','properties':{'window_s':{'type':'integer'},'sample_count':{'type':'integer'},'min_ram_available_pct':{'type':['number','null']},'min_ram_available_mib':{'type':['integer','null']},'min_swap_free_pct':{'type':['number','null']},'max_psi_some_avg10':{'type':['number','null']},'max_psi_full_avg10':{'type':['number','null']},'worst_status':" + Status
+        "{'type':'object','properties':{'window_s':{'type':'integer'},'sample_count':{'type':'integer'},'min_ram_available_pct':{'type':['number','null']},'min_ram_available_mib':{'type':['integer','null']},'min_swap_free_pct':{'type':['number','null']},'max_psi_some_avg10':{'type':['number','null']},'max_psi_full_avg10':{'type':['number','null']},'max_psi_io_full_avg10':{'type':['number','null']},'min_disk_avail_pct':{'type':['number','null']},'min_disk_mount':{'type':['string','null']},'worst_status':" + Status
         + ",'kernel_oom_kills':{'type':['integer','null']},'transitions':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'from':" + Status
         + ",'to':" + Status
-        + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','worst_status','kernel_oom_kills','transitions']}");
+        + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','max_psi_io_full_avg10','min_disk_avail_pct','min_disk_mount','worst_status','kernel_oom_kills','transitions']}");
 
     public static readonly string DiskOutput = Q(
         "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','error']}}},'required':['mounts']}");
