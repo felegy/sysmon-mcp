@@ -6,7 +6,8 @@ public static class CgroupParser
 
     /// <summary>
     /// Parses /proc/&lt;pid&gt;/cgroup. Prefers the cgroup v2 line ("0::/..."), otherwise the first line.
-    /// ContainerId is the 64-hex-char container ID shortened to 12 chars, or null.
+    /// ContainerId is the 64-hex-char container ID shortened to 12 chars, "build:&lt;buildid&gt;" for a BuildKit RUN step
+    /// (the same id as its row in the containers tool), or null.
     /// </summary>
     public static CgroupInfo? Parse(string content)
     {
@@ -37,7 +38,25 @@ public static class CgroupParser
 
     // Recognized: docker-<id>.scope, /docker/<id>, cri-containerd-<id>.scope, libpod-<id>.scope, /kubepods/.../<id>.
     // All of them carry the ID as a whole path segment, optionally with a "<runtime>-" prefix and ".scope" suffix.
-    private static string? FindContainerId(string path) => Identify(path)?.Id;
+    // A BuildKit RUN step has a path segment "<slice>:docker:<buildid>" (see IdentifyBuild) and yields "build:<buildid>".
+    // If a path holds both kinds, the one in the last (deepest) segment wins, like among container segments.
+    private static string? FindContainerId(string path)
+    {
+        var container = Identify(path)?.Id;
+        string? build = null;
+        var buildEnd = 0;
+        foreach (var range in path.AsSpan().Split('/'))
+        {
+            var id = IdentifyBuild(path[range]);
+            if (id is null) continue;
+            build = "build:" + id;
+            buildEnd = range.End.Value;
+        }
+
+        if (build is null) return container;
+        // A container segment after the last build segment is deeper, so it wins.
+        return Identify(path[..buildEnd])?.Id != container ? container : build;
+    }
 
     /// <summary>
     /// Container ID (12 chars) and runtime of a cgroup path, or null. Runtime by prefix: docker-/docker/ = "docker",

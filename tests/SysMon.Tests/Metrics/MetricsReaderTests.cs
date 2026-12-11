@@ -84,6 +84,18 @@ public sealed class MetricsReaderTests : IDisposable
     }
 
     [Fact]
+    public void TopMemoryProcesses_gives_a_build_step_process_the_build_id()
+    {
+        var dir = Path.Combine(_tmp, "proc", "105");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "status"), "Name:\tbuildkit-runc\nPid:\t105\nVmRSS:\t4096 kB\n");
+        File.WriteAllText(Path.Combine(dir, "cgroup"), "0::/system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m\n");
+        var p = Assert.Single(new MetricsReader(new ProcFs(_tmp)).TopMemoryProcesses(10));
+        Assert.Equal("/system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m", p.Cgroup);
+        Assert.Equal("build:trq5zxs3kpcbxshcy6ksa5n3m", p.ContainerId);
+    }
+
+    [Fact]
     public void TopMemoryProcesses_tolerates_missing_cgroup_file()
     {
         var p = Assert.Single(_reader.TopMemoryProcesses(10), x => x.Pid == 102);
