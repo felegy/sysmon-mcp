@@ -15,6 +15,41 @@ public class CommandRunnerTests
         Assert.False(runner.Run("/nonexistent/sysmon-test-binary", [], Timeout).Ok); // must not throw
     }
 
+    [Fact]
+    public void ScrubEnvironment_removes_only_the_service_manager_variables()
+    {
+        var env = new Dictionary<string, string?> { ["PATH"] = "/usr/bin", ["HOME"] = "/root", ["LANG"] = "C" };
+        foreach (var name in CommandRunner.ServiceManagerVariables) env[name] = "x";
+        CommandRunner.ScrubEnvironment(env);
+        Assert.Equal(["HOME", "LANG", "PATH"], env.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["LISTEN_FDNAMES", "LISTEN_FDS", "LISTEN_PID", "NOTIFY_SOCKET", "WATCHDOG_PID", "WATCHDOG_USEC"],
+            CommandRunner.ServiceManagerVariables.Order(StringComparer.Ordinal));
+    }
+
+    // The test process gets NOTIFY_SOCKET etc. for the duration of the call and the old values are restored. Nothing else
+    // in the suite reads these variables (SystemdNotifier takes the lookup as a parameter), so parallel classes are unaffected.
+    [Fact]
+    public void Children_do_not_inherit_service_manager_variables_but_keep_the_rest()
+    {
+        var saved = CommandRunner.ServiceManagerVariables.ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        try
+        {
+            foreach (var name in CommandRunner.ServiceManagerVariables) Environment.SetEnvironmentVariable(name, "/nonexistent/sysmon-test");
+            Environment.SetEnvironmentVariable("SYSMON_TEST_KEEP", "kept");
+            var script = string.Join(';', CommandRunner.ServiceManagerVariables.Select(n => $"printf '%s ' \"${{{n}-unset}}\"")) +
+                         ";printf '%s' \"$SYSMON_TEST_KEEP\"";
+            var r = new CommandRunner().Run("/bin/sh", ["-c", script], Timeout);
+            Assert.True(r.Ok, r.Output);
+            Assert.Equal("unset unset unset unset unset unset kept", r.Output);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SYSMON_TEST_KEEP", null);
+            foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
+        }
+    }
+
     private sealed class FakeRunner(CommandResult result) : CommandRunner
     {
         public override CommandResult Run(string file, string[] args, TimeSpan timeout) => result;
