@@ -1,0 +1,631 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using SysMon.Hooks;
+using SysMon.Metrics;
+using SysMon.Tests.Protocol;
+using SysMon.Tests.Transports;
+
+namespace SysMon.Tests.Hooks;
+
+public class HookInputTests
+{
+    private static HookInput Claude(string json) => HookInput.Parse(HookClientKind.Claude, Encoding.UTF8.GetBytes(json));
+
+    private static HookInput Copilot(string json) => HookInput.Parse(HookClientKind.Copilot, Encoding.UTF8.GetBytes(json));
+
+    [Fact]
+    public void Claude_bash_payload()
+    {
+        var i = Claude("""{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x","description":"d"},"extra":[1,2]}""");
+        Assert.Equal(new HookInput("PreToolUse", "Bash", "docker run x"), i);
+    }
+
+    [Fact]
+    public void Claude_non_shell_tool_has_no_command()
+    {
+        var i = Claude("""{"hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_input":{"file_path":"/x"}}""");
+        Assert.Equal(new HookInput("PostToolUseFailure", "Read", null), i);
+    }
+
+    [Fact]
+    public void Copilot_tool_args_as_an_object()
+    {
+        var i = Copilot("""{"timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":{"command":"make -j8","description":"x"}}""");
+        Assert.Equal("bash", i.ToolName);
+        Assert.Equal("make -j8", i.Command);
+    }
+
+    [Fact]
+    public void Copilot_tool_args_as_a_string_holding_json()
+    {
+        var i = Copilot("""{"toolName":"shell","toolArgs":"{\"command\":\"cargo build\"}"}""");
+        Assert.Equal("shell", i.ToolName);
+        Assert.Equal("cargo build", i.Command);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[1,2]")]
+    [InlineData("null")]
+    [InlineData("{\"toolName\":5,\"toolArgs\":\"{broken\"}")]
+    [InlineData("{\"tool_input\":[1]}")]
+    public void Garbage_never_throws(string json)
+    {
+        _ = Claude(json);
+        var c = Copilot(json);
+        Assert.Null(c.Command);
+    }
+}
+
+public class HookHeavyTests
+{
+    [Theory]
+    [InlineData("docker run x", true)]
+    [InlineData("cd /w && make -j8", true)]
+    [InlineData("go test ./...", true)]
+    [InlineData("dotnet publish -c Release", true)]
+    [InlineData("npm ci", true)]
+    [InlineData("pytest -x", true)]
+    [InlineData("ls -la", false)]
+    [InlineData("git status", false)]
+    [InlineData("echo makefile", false)]
+    [InlineData("cat dockerfile.txt", false)]
+    [InlineData("go vet", false)]
+    [InlineData("", false)]
+    public void Default_regex(string command, bool heavy) =>
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
+
+    [Fact]
+    public void Custom_regex_is_used_and_invalid_falls_back_to_the_default()
+    {
+        Assert.True(HookDecider.IsHeavy(HookSettings.CompileHeavy("^zip\\b"), "zip -r a"));
+        Assert.False(HookDecider.IsHeavy(HookSettings.CompileHeavy("^zip\\b"), "docker run x"));
+        Assert.True(HookDecider.IsHeavy(HookSettings.CompileHeavy("([unclosed"), "docker run x"));
+        // A catastrophic custom pattern hits the match timeout: "not heavy", no exception.
+        Assert.False(HookDecider.IsHeavy(HookSettings.CompileHeavy("^(a+)+$"), new string('a', 60) + "!"));
+    }
+
+    [Theory]
+    [InlineData(HookClientKind.Claude, "Bash", true)]
+    [InlineData(HookClientKind.Claude, "bash", false)]
+    [InlineData(HookClientKind.Claude, "Read", false)]
+    [InlineData(HookClientKind.Copilot, "bash", true)]
+    [InlineData(HookClientKind.Copilot, "Shell", true)]
+    [InlineData(HookClientKind.Copilot, "edit", false)]
+    [InlineData(HookClientKind.Copilot, null, false)]
+    public void Shell_tools(HookClientKind client, string? tool, bool shell) =>
+        Assert.Equal(shell, HookDecider.IsShellTool(client, tool));
+
+    [Fact]
+    public void Settings_defaults_and_overrides()
+    {
+        var d = HookSettings.Load(_ => null);
+        Assert.Equal(300, d.TimeoutMs);
+        Assert.Equal(TimeSpan.FromSeconds(120), d.Repeat);
+        var s = HookSettings.Load(n => n switch { "SYSMON_HOOK_TIMEOUT_MS" => "500", "SYSMON_HOOK_REPEAT_S" => "5", _ => null });
+        Assert.Equal(500, s.TimeoutMs);
+        Assert.Equal(TimeSpan.FromSeconds(5), s.Repeat);
+        Assert.Equal(300, HookSettings.Load(n => n == "SYSMON_HOOK_TIMEOUT_MS" ? "abc" : null).TimeoutMs);
+    }
+}
+
+public class HookDeciderTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
+    private static readonly HookSettings S = HookSettings.Load(_ => null);
+    private static readonly HookHealth Ok = new("ok", []);
+    private static readonly HookHealth Warn = new("warn", ["RAM 18% available (warn below 20%).", "Reduce parallelism."]);
+    private static readonly HookHealth Crit = new("critical", ["RAM 4% available (critical below 5%).", "Stop starting new work"]);
+    private static readonly HookInput Docker = new("PreToolUse", "Bash", "docker run x");
+    private static readonly HookInput Ls = new("PreToolUse", "Bash", "ls");
+
+    private static HookDecision D(HookClientKind c, HookEvent e, HookInput i, HookHealth? h, HookState? st = null,
+        DateTimeOffset? now = null, IReadOnlyList<EarlyOomKill>? kills = null) =>
+        HookDecider.Decide(c, e, i, h, kills, st ?? HookState.Empty, now ?? T0, S);
+
+    [Fact]
+    public void Ok_is_silent()
+    {
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Ok).Output);
+        Assert.Null(D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Ok).Output);
+    }
+
+    [Fact]
+    public void Claude_warn_is_context_before_the_tool_only()
+    {
+        var pre = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn);
+        Assert.False(pre.Output!.Deny);
+        Assert.Contains("warn", pre.Output.Text);
+        Assert.Contains("RAM 18%", pre.Output.Text);
+        Assert.Equal("sysmon: host health is warn: RAM 18% available (warn below 20%); Reduce parallelism.", pre.Output.Text);
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null).Output);
+    }
+
+    [Fact]
+    public void Copilot_warn_is_context_after_the_tool_only()
+    {
+        Assert.Null(D(HookClientKind.Copilot, HookEvent.PreToolUse, Ls, Warn).Output);
+        Assert.NotNull(D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Warn).Output);
+    }
+
+    [Fact]
+    public void Warn_is_throttled_until_the_status_changes_or_the_repeat_time_passes()
+    {
+        var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn);
+        Assert.NotNull(first.Output);
+
+        var soon = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(119));
+        Assert.Null(soon.Output);
+        Assert.Equal(first.State, soon.State);
+
+        var later = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(120));
+        Assert.NotNull(later.Output);
+        Assert.Equal(T0.AddSeconds(120), later.State.LastInjectedAt);
+
+        // warn -> critical (non-heavy command) is a change: injected at once
+        var crit = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Crit, first.State, T0.AddSeconds(5));
+        Assert.NotNull(crit.Output);
+        Assert.False(crit.Output!.Deny);
+        Assert.Equal("critical", crit.State.LastStatus);
+    }
+
+    [Fact]
+    public void Recovery_resets_the_throttle()
+    {
+        var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn);
+        var ok = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Ok, first.State, T0.AddSeconds(10));
+        Assert.Null(ok.Output);
+        Assert.Null(ok.State.LastStatus);
+        Assert.NotNull(D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, ok.State, T0.AddSeconds(20)).Output);
+    }
+
+    [Fact]
+    public void A_clock_that_went_backwards_does_not_silence_the_hook_forever()
+    {
+        var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn);
+        Assert.NotNull(D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddHours(-1)).Output);
+    }
+
+    [Fact]
+    public void Critical_heavy_shell_command_is_denied_and_never_throttled()
+    {
+        var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Crit);
+        Assert.True(first.Output!.Deny);
+        Assert.Contains("RAM 4%", first.Output.Text);
+        Assert.Contains("wait until health is ok", first.Output.Text);
+        Assert.Equal(HookState.Empty, first.State);
+        var again = D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Crit, first.State, T0.AddSeconds(1));
+        Assert.True(again.Output!.Deny);
+    }
+
+    [Fact]
+    public void Copilot_denies_in_pre_tool_use_for_bash_and_shell()
+    {
+        var bash = new HookInput(null, "bash", "make");
+        var shell = new HookInput(null, "SHELL", "cargo build");
+        Assert.True(D(HookClientKind.Copilot, HookEvent.PreToolUse, bash, Crit).Output!.Deny);
+        Assert.True(D(HookClientKind.Copilot, HookEvent.PreToolUse, shell, Crit).Output!.Deny);
+    }
+
+    [Fact]
+    public void Critical_heavy_command_in_a_non_shell_tool_or_on_warn_is_not_denied()
+    {
+        Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, new HookInput(null, "Write", "docker run x"), Crit).Output!.Deny);
+        Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Warn).Output!.Deny);
+    }
+
+    [Fact]
+    public void Critical_light_command_gets_context()
+    {
+        var o = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Crit).Output!;
+        Assert.False(o.Deny);
+        Assert.Contains("critical", o.Text);
+    }
+
+    [Fact]
+    public void Text_is_clipped()
+    {
+        var big = new HookHealth("warn", [new string('x', 5000)]);
+        Assert.True(D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, big).Output!.Text.Length <= HookDecider.MaxTextChars);
+    }
+
+    // ---- earlyoom ----
+
+    [Fact]
+    public void Journal_timestamps_without_a_colon_in_the_offset_parse()
+    {
+        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:06+0000", out var a));
+        Assert.Equal(new DateTimeOffset(2026, 12, 10, 12, 15, 6, TimeSpan.Zero), a);
+        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:12.345678+0200", out var b));
+        Assert.Equal(TimeSpan.FromHours(2), b.Offset);
+        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:06Z", out _));
+        Assert.False(HookDecider.TryParseAt(null, out _));
+        Assert.False(HookDecider.TryParseAt("yesterday-ish", out _));
+    }
+
+    [Fact]
+    public void Recent_kill_is_explained_after_the_tool_with_name_pid_rss_and_time()
+    {
+        var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1234, "stress-ng", 3100);
+        var d = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [kill]);
+        Assert.Equal("earlyoom killed stress-ng (pid 1234, 3100 MiB) at 2026-12-10T11:59:30+0000 because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.",
+            d.Output!.Text);
+        Assert.Equal(T0.AddSeconds(-30), d.State.LastKillAt);
+    }
+
+    [Fact]
+    public void Kill_is_reported_once_old_kills_never()
+    {
+        var recent = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1, "a", 10);
+        var old = new EarlyOomKill("2026-12-10T11:57:00+0000", "SIGKILL", 2, "b", 10);
+        var first = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [old, recent]);
+        Assert.Contains("killed a ", first.Output!.Text);
+        Assert.DoesNotContain("killed b ", first.Output.Text);
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, first.State, T0.AddSeconds(5), [old, recent]).Output);
+
+        var newer = new EarlyOomKill("2026-12-10T12:00:10+0000", "SIGKILL", 3, "c", null);
+        var second = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, first.State, T0.AddSeconds(15), [old, recent, newer]);
+        Assert.Contains("killed c (pid 3) at", second.Output!.Text);
+        Assert.DoesNotContain("killed a ", second.Output.Text);
+    }
+
+    [Fact]
+    public void Kill_with_an_unparsable_time_is_skipped_and_pre_tool_use_ignores_kills()
+    {
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [new EarlyOomKill(null, "SIGKILL", 1, "a", 1)]).Output);
+        var recent = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1, "a", 10);
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Ok, kills: [recent]).Output);
+    }
+
+    [Fact]
+    public void Copilot_post_merges_the_warn_context_and_the_kill_into_one_text()
+    {
+        var recent = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1, "a", 10);
+        var o = D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Warn, kills: [recent]).Output!;
+        Assert.Contains("host health is warn", o.Text);
+        Assert.Contains("earlyoom killed a", o.Text);
+    }
+
+    // ---- output shapes ----
+
+    private static string Json(HookClientKind c, HookEvent e, string? name, HookOutput o) => HookWriter.Render(c, e, name, o);
+
+    [Fact]
+    public void Claude_context_shape_uses_the_input_event_name()
+    {
+        Assert.Equal("""{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"hi q"}}""",
+            Json(HookClientKind.Claude, HookEvent.PreToolUse, "PreToolUse", new HookOutput(false, "hi q")));
+        Assert.Equal("""{"hookSpecificOutput":{"hookEventName":"PostToolUseFailure","additionalContext":"x"}}""",
+            Json(HookClientKind.Claude, HookEvent.PostToolUse, "PostToolUseFailure", new HookOutput(false, "x")));
+        Assert.Equal("""{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"x"}}""",
+            Json(HookClientKind.Claude, HookEvent.PostToolUse, null, new HookOutput(false, "x")));
+        Assert.Equal("""{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"x"}}""",
+            Json(HookClientKind.Claude, HookEvent.PostToolUse, "Bogus", new HookOutput(false, "x")));
+    }
+
+    [Fact]
+    public void Claude_deny_shape() =>
+        Assert.Equal("""{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}""",
+            Json(HookClientKind.Claude, HookEvent.PreToolUse, "PreToolUse", new HookOutput(true, "no")));
+
+    [Fact]
+    public void Copilot_shapes()
+    {
+        Assert.Equal("""{"permissionDecision":"deny","permissionDecisionReason":"no"}""",
+            Json(HookClientKind.Copilot, HookEvent.PreToolUse, null, new HookOutput(true, "no")));
+        Assert.Equal("""{"additionalContext":"x"}""",
+            Json(HookClientKind.Copilot, HookEvent.PostToolUse, null, new HookOutput(false, "x")));
+    }
+}
+
+public sealed class HookStateTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "sysmon-hs-" + Guid.NewGuid().ToString("N")[..10]);
+
+    public HookStateTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private static readonly uint Uid = UnixOwner.CurrentUid();
+
+    [Fact]
+    public void Round_trips_and_uses_a_private_directory()
+    {
+        var store = new HookStateStore(HookClientKind.Claude, _root, Uid);
+        var state = new HookState("warn", new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 10, 11, 0, 0, TimeSpan.Zero));
+        store.Save(state);
+        Assert.Equal(state, new HookStateStore(HookClientKind.Claude, _root, Uid).Load());
+        Assert.Equal(HookState.Empty, new HookStateStore(HookClientKind.Copilot, _root, Uid).Load());
+        var dir = Path.Combine(_root, "sysmon-hook");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir) & (UnixFileMode)0x1FF);
+        Assert.Empty(Directory.GetFiles(dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void Corrupt_file_is_ignored()
+    {
+        var dir = Path.Combine(_root, "sysmon-hook");
+        Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.WriteAllText(Path.Combine(dir, "claude.json"), "{{{nope");
+        Assert.Equal(HookState.Empty, new HookStateStore(HookClientKind.Claude, _root, Uid).Load());
+    }
+
+    [Fact]
+    public void Group_writable_directory_gives_no_state()
+    {
+        var dir = Path.Combine(_root, "sysmon-hook");
+        Directory.CreateDirectory(dir);
+        File.SetUnixFileMode(dir, (UnixFileMode)Convert.ToInt32("770", 8));
+        var store = new HookStateStore(HookClientKind.Claude, _root, Uid);
+        store.Save(new HookState("warn", DateTimeOffset.UnixEpoch, null));
+        Assert.Equal(HookState.Empty, store.Load());
+        Assert.Empty(Directory.GetFiles(dir));
+    }
+
+    [Fact]
+    public void Directory_owned_by_somebody_else_gives_no_state()
+    {
+        var store = new HookStateStore(HookClientKind.Claude, _root, Uid + 1);
+        store.Save(new HookState("warn", DateTimeOffset.UnixEpoch, null));
+        Assert.Equal(HookState.Empty, store.Load());
+    }
+}
+
+public sealed class HookCommandTests : IDisposable
+{
+    private readonly string _state = Path.Combine(Path.GetTempPath(), "sysmon-hc-" + Guid.NewGuid().ToString("N")[..10]);
+
+    public HookCommandTests() => Directory.CreateDirectory(_state);
+
+    public void Dispose() => Directory.Delete(_state, recursive: true);
+
+    private const string ClaudeDocker = """{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x"}}""";
+    private const string ClaudeLs = """{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
+    private const string CritHealth = """{"status":"critical","reasons":["RAM 4% available.","Stop starting new work."]}""";
+
+    private async Task<(int Code, string Out, string Err)> Run(
+        HookClientKind client, HookEvent evt, string stdin, Dictionary<string, string> env)
+    {
+        var o = new StringWriter();
+        var e = new StringWriter();
+        var code = await HookCommand.RunAsync(client, evt, new MemoryStream(Encoding.UTF8.GetBytes(stdin)), o, e,
+            n => env.GetValueOrDefault(n), TimeProvider.System, _state);
+        return (code, o.ToString(), e.ToString());
+    }
+
+    private static Dictionary<string, string> Env(string listen, string? token = null, int timeoutMs = 300)
+    {
+        var env = new Dictionary<string, string> { ["SYSMON_LISTEN"] = listen, ["SYSMON_HOOK_TIMEOUT_MS"] = timeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        if (token is not null) env["SYSMON_TOKEN"] = token;
+        return env;
+    }
+
+    private static string DeadAddress()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return "tcp://127.0.0.1:" + port;
+    }
+
+    [Fact]
+    public async Task Claude_pre_denies_a_heavy_command_at_critical_with_a_token_sent_as_bearer()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env(server.Listen, "s3cret"));
+        Assert.Equal(0, code);
+        Assert.Equal("", stderr);
+        using var doc = JsonDocument.Parse(stdout);
+        var h = doc.RootElement.GetProperty("hookSpecificOutput");
+        Assert.Equal("PreToolUse", h.GetProperty("hookEventName").GetString());
+        Assert.Equal("deny", h.GetProperty("permissionDecision").GetString());
+        Assert.Contains("RAM 4%", h.GetProperty("permissionDecisionReason").GetString());
+        Assert.Equal("Bearer s3cret", Assert.Single(server.Authorizations));
+    }
+
+    [Fact]
+    public async Task Token_file_is_trimmed_and_used()
+    {
+        var file = Path.Combine(_state, "token");
+        await File.WriteAllTextAsync(file, "  filetoken \n", TestContext.Current.CancellationToken);
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok("""{"status":"ok","reasons":[]}"""));
+        var env = Env(server.Listen);
+        env["SYSMON_TOKEN_FILE"] = file;
+        var (code, stdout, _) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, env);
+        Assert.Equal(0, code);
+        Assert.Equal("", stdout);
+        Assert.Equal("Bearer filetoken", Assert.Single(server.Authorizations));
+    }
+
+    [Fact]
+    public async Task Copilot_post_explains_a_recent_kill_once()
+    {
+        var at = DateTimeOffset.UtcNow.AddSeconds(-20).ToString("yyyy-MM-dd'T'HH:mm:ss'+0000'", System.Globalization.CultureInfo.InvariantCulture);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom"
+            ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGKILL","pid":77,"name":"cc1plus","rss_mib":2048}]}""")
+            : FakeHookServer.Ok("""{"status":"ok","reasons":[]}"""));
+        var input = """{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}""";
+        var first = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
+        using var doc = JsonDocument.Parse(first.Out);
+        Assert.Contains("earlyoom killed cc1plus (pid 77, 2048 MiB)", doc.RootElement.GetProperty("additionalContext").GetString());
+        var second = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
+        Assert.Equal("", second.Out);
+    }
+
+    [Fact]
+    public async Task Fail_open_when_nothing_listens()
+    {
+        var (code, stdout, stderr) = await Run(HookClientKind.Copilot, HookEvent.PreToolUse, ClaudeDocker, Env(DeadAddress()));
+        Assert.Equal(0, code);
+        Assert.Equal("", stdout);
+        Assert.Single(stderr.TrimEnd().Split('\n'));
+    }
+
+    [Fact]
+    public async Task Fail_open_when_the_server_is_slower_than_the_timeout()
+    {
+        using var hang = new TcpListener(IPAddress.Loopback, 0);
+        hang.Start();
+        var accept = hang.AcceptSocketAsync(TestContext.Current.CancellationToken).AsTask();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker,
+            Env("tcp://127.0.0.1:" + ((IPEndPoint)hang.LocalEndpoint).Port, timeoutMs: 150));
+        Assert.Equal(0, code);
+        Assert.Equal("", stdout);
+        Assert.Contains("timed out", stderr);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), watch.Elapsed.ToString());
+        (await accept).Dispose();
+    }
+
+    [Theory]
+    [InlineData("garbage")]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nnot j")]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: 50\r\nConnection: close\r\n\r\n{}")]
+    [InlineData("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")]
+    [InlineData("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")]
+    [InlineData("HTTP/1.1 500 X\r\nContent-Length: 2\r\n\r\n{}")]
+    public async Task Fail_open_on_a_garbage_response(string response)
+    {
+        using var server = new FakeHookServer((_, _) => response);
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env(server.Listen));
+        Assert.Equal(0, code);
+        Assert.Equal("", stdout);
+        Assert.NotEqual("", stderr);
+    }
+
+    [Fact]
+    public async Task Fail_open_on_401_and_the_token_is_never_printed()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Http(401, """{"error":"nope"}"""));
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env(server.Listen, "topsecret"));
+        Assert.Equal(0, code);
+        Assert.Equal("", stdout);
+        Assert.Contains("401", stderr);
+        Assert.DoesNotContain("topsecret", stderr);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("")]
+    public async Task Unreadable_input_is_not_an_error(string stdin)
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var (code, stdout, _) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, stdin, Env(server.Listen));
+        Assert.Equal(0, code);
+        Assert.Contains("\"additionalContext\"", stdout); // no tool known: context, not a denial
+    }
+
+    [Fact]
+    public async Task Oversized_input_and_a_bad_address_fail_open()
+    {
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse,
+            new string(' ', HookCommand.MaxInputBytes + 1), Env("tcp://127.0.0.1:1"));
+        Assert.Equal((0, ""), (code, stdout));
+        Assert.Contains("1 MiB", stderr);
+        var bad = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, Env("carrier-pigeon"));
+        Assert.Equal((0, ""), (bad.Code, bad.Out));
+        Assert.Contains("SYSMON_LISTEN", bad.Err);
+    }
+
+    [Theory]
+    [InlineData("/dev/zero")]
+    [InlineData("/nonexistent/token")]
+    public async Task Token_file_that_is_not_a_regular_file_fails_open(string path)
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var env = Env(server.Listen);
+        env["SYSMON_TOKEN_FILE"] = path;
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, env);
+        Assert.Equal((0, ""), (code, stdout));
+        Assert.Contains("SYSMON_TOKEN_FILE", stderr);
+        Assert.Empty(server.Authorizations);
+    }
+
+    [Fact]
+    public async Task Oversized_token_file_fails_open()
+    {
+        var file = Path.Combine(_state, "big");
+        await File.WriteAllTextAsync(file, new string('a', HookCommand.MaxTokenFileBytes + 1), TestContext.Current.CancellationToken);
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var env = Env(server.Listen);
+        env["SYSMON_TOKEN_FILE"] = file;
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, env);
+        Assert.Equal((0, ""), (code, stdout));
+        Assert.Contains("4 KiB", stderr);
+    }
+
+    [Fact]
+    public async Task Stdin_that_never_closes_fails_open_within_about_a_second()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+        var o = new StringWriter();
+        var e = new StringWriter();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var code = await HookCommand.RunAsync(HookClientKind.Claude, HookEvent.PreToolUse, pipe, o, e,
+            n => Env(server.Listen).GetValueOrDefault(n), TimeProvider.System, _state);
+        Assert.Equal(0, code);
+        Assert.Equal("", o.ToString());
+        Assert.Contains("timed out", e.ToString());
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), watch.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void Only_the_first_8_KiB_of_a_command_is_matched()
+    {
+        var heavy = HookSettings.CompileHeavy(null);
+        Assert.False(HookDecider.IsHeavy(heavy, new string(' ', HookDecider.MaxMatchChars) + "docker run x"));
+        Assert.True(HookDecider.IsHeavy(heavy, "docker run x" + new string(' ', 20000)));
+    }
+
+    [Fact]
+    public void Arguments()
+    {
+        Assert.True(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use"], out var c, out var e));
+        Assert.Equal((HookClientKind.Claude, HookEvent.PreToolUse), (c, e));
+        Assert.True(HookCommand.TryParseArgs(["--hook", "copilot", "post-tool-use"], out c, out e));
+        Assert.Equal((HookClientKind.Copilot, HookEvent.PostToolUse), (c, e));
+        Assert.False(HookCommand.TryParseArgs(["--hook", "gemini", "pre-tool-use"], out _, out _));
+        Assert.False(HookCommand.TryParseArgs(["--hook", "claude"], out _, out _));
+    }
+
+    // ---- end to end against the real server with forced thresholds ----
+
+    [Fact]
+    public async Task End_to_end_against_the_real_http_server_at_critical()
+    {
+        // The rig's default root has critical memory pressure; the token goes through the real check.
+        await using var h = HttpHarness.Start(unix: false, rig: new TestRig(calmRoot: false), token: "e2e-token");
+        var listen = "tcp://127.0.0.1:" + ((IPEndPoint)h.Server.LocalEndPoint!).Port;
+
+        var deny = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env(listen, "e2e-token", 2000));
+        Assert.Equal("", deny.Err);
+        using var d = JsonDocument.Parse(deny.Out);
+        Assert.Equal("deny", d.RootElement.GetProperty("hookSpecificOutput").GetProperty("permissionDecision").GetString());
+
+        var ctx = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, Env(listen, "e2e-token", 2000));
+        using var c = JsonDocument.Parse(ctx.Out);
+        Assert.Contains("critical", c.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString());
+
+        var copilot = await Run(HookClientKind.Copilot, HookEvent.PreToolUse,
+            """{"toolName":"bash","toolArgs":{"command":"docker build ."}}""", Env(listen, "e2e-token", 2000));
+        using var p = JsonDocument.Parse(copilot.Out);
+        Assert.Equal("deny", p.RootElement.GetProperty("permissionDecision").GetString());
+
+        var wrongToken = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env(listen, "wrong", 2000));
+        Assert.Equal((0, ""), (wrongToken.Code, wrongToken.Out));
+        Assert.Contains("401", wrongToken.Err);
+    }
+
+    [Fact]
+    public async Task End_to_end_over_a_unix_socket_when_calm_is_silent()
+    {
+        await using var h = HttpHarness.Start(unix: true, rig: new TestRig(calmRoot: true));
+        var r = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env("unix://" + h.SocketPath, null, 2000));
+        Assert.Equal((0, "", ""), (r.Code, r.Out, r.Err));
+    }
+}

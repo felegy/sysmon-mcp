@@ -321,6 +321,23 @@ Other `info` lines: `starting`, `listening`, `subscription opened` / `subscripti
 ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POST path=/mcp mcp_protocol_version=2026-07-28 rpc_method=tools/call client=curl-test/1.0 era=modern version=2026-07-28 status=200 duration_ms=0
 ```
 
+### Client hooks (`--hook`)
+
+`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` is a one-shot for a client's tool-call hooks. It reads
+the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `tcp://127.0.0.1:8765`; `SYSMON_TOKEN`, or
+the file named by `SYSMON_TOKEN_FILE`) for `health` (and `earlyoom` after a tool), and prints one JSON object or nothing.
+
+- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), repeated only when the status
+  changes or after `SYSMON_HOOK_REPEAT_S` seconds (default 120; state under `$XDG_RUNTIME_DIR/sysmon-hook/`).
+- `critical`: a shell command matching `SYSMON_HOOK_HEAVY` (default: docker, podman, make, cargo, dotnet build/test, npm, ...)
+  is denied with the reasons; any other tool gets the context text.
+- After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once.
+- Fail open: a timeout (`SYSMON_HOOK_TIMEOUT_MS`, default 300), a refused connection or a bad reply gives empty stdout, one
+  line on stderr and **exit code 0, always** (Copilot fails closed on a non-zero preToolUse exit).
+
+The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation and not yet
+confirmed against a live client.
+
 ## Build
 
 Requirements: the .NET SDK pinned in [`global.json`](global.json) (`10.0.400`, `rollForward: latestPatch`, so any
@@ -333,7 +350,7 @@ dotnet publish src/SysMon/SysMon.csproj -c Release -r linux-x64     # also linux
 The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (next to a `.dbg` symbol file that you
 do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
 
-Measured on x64 (approximate): binary **3.5 MiB** (3,667,528 bytes), idle **RSS about 7 MB** (HTTP mode, a few seconds after
+Measured on x64 (approximate): binary **4.6 MiB** (4,787,592 bytes, with the hook regex), idle **RSS about 7 MB** (HTTP mode, a few seconds after
 start, no clients). `--version` prints `0.2.5`, plus `+<git commit>` when built in a git checkout.
 
 ```bash
@@ -703,8 +720,8 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 820 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
-| `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `dotnet test` | 897 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `bash tests/integration.sh [binary]` | 63 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout
@@ -713,6 +730,7 @@ sees pressure only when it asks.
 src/SysMon/
   Program.cs, CheckCommand.cs   CLI entry point and the --check one-shot
   Hosting/                      configuration, logfmt logger, listen addresses, sd_notify, service graph
+  Hooks/                        --hook: client hook input, decision, output, state file, tiny HTTP client
   Metrics/                      /proc and /sys readers and parsers, earlyoom via systemctl/journalctl
   Monitor/                      thresholds, assessment, hysteresis, monitor loop, peaks ring buffer
   Protocol/                     JSON-RPC, era selection, MCP dispatcher, tools, payloads
