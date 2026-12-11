@@ -103,12 +103,16 @@ public class HookHeavyTests
     public void Settings_defaults_and_overrides()
     {
         var d = HookSettings.Load(_ => null);
-        Assert.Equal(300, d.TimeoutMs);
+        Assert.Equal(1000, d.TimeoutMs);
+        Assert.Equal(1000, HookSettings.DefaultTimeoutMs);
+        Assert.Equal(2000, d.EarlyOomTimeoutMs);
         Assert.Equal(TimeSpan.FromSeconds(120), d.Repeat);
         var s = HookSettings.Load(n => n switch { "SYSMON_HOOK_TIMEOUT_MS" => "500", "SYSMON_HOOK_REPEAT_S" => "5", _ => null });
         Assert.Equal(500, s.TimeoutMs);
         Assert.Equal(TimeSpan.FromSeconds(5), s.Repeat);
-        Assert.Equal(300, HookSettings.Load(n => n == "SYSMON_HOOK_TIMEOUT_MS" ? "abc" : null).TimeoutMs);
+        Assert.Equal(1000, HookSettings.Load(n => n == "SYSMON_HOOK_TIMEOUT_MS" ? "abc" : null).TimeoutMs);
+        Assert.Equal(7000, HookSettings.Load(n => n == "SYSMON_HOOK_EARLYOOM_TIMEOUT_MS" ? "7000" : null).EarlyOomTimeoutMs);
+        Assert.Equal(2000, HookSettings.Load(n => n == "SYSMON_HOOK_EARLYOOM_TIMEOUT_MS" ? "0" : null).EarlyOomTimeoutMs);
     }
 }
 
@@ -142,6 +146,50 @@ public class HookDeciderTests
         Assert.Contains("RAM 18%", pre.Output.Text);
         Assert.Equal("sysmon: host health is warn: RAM 18% available (warn below 20%); Reduce parallelism.", pre.Output.Text);
         Assert.Null(D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null).Output);
+        // Claude's post hook sees health only for the earlyoom gating: no warn context, or it would be doubled.
+        var post = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, Warn);
+        Assert.Null(post.Output);
+        Assert.Equal(T0, post.State.LastNonOkAt);
+        Assert.Null(post.State.LastInjectedAt);
+    }
+
+    [Fact]
+    public void Claude_post_at_warn_gives_only_the_kill_explainer()
+    {
+        var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 5, "cc1plus", 900);
+        var o = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, Warn, kills: [kill]).Output!;
+        Assert.DoesNotContain("host health", o.Text);
+        Assert.StartsWith("earlyoom killed cc1plus", o.Text);
+    }
+
+    [Fact]
+    public void A_non_ok_status_is_recorded_by_every_hook_and_ok_does_not_clear_it()
+    {
+        foreach (var client in new[] { HookClientKind.Claude, HookClientKind.Copilot })
+            foreach (var evt in new[] { HookEvent.PreToolUse, HookEvent.PostToolUse })
+            {
+                Assert.Equal(T0, D(client, evt, Ls, Warn).State.LastNonOkAt);
+                Assert.Equal(T0, D(client, evt, Ls, Crit).State.LastNonOkAt);
+            }
+
+        // A denial records it too, but leaves the throttle fields alone.
+        Assert.Equal(HookState.Empty with { LastNonOkAt = T0 }, D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Crit).State);
+        var seen = HookState.Empty with { LastNonOkAt = T0 };
+        Assert.Equal(T0, D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, Ok, seen, T0.AddSeconds(10)).State.LastNonOkAt);
+    }
+
+    [Theory]
+    [InlineData("ok", null, false)]
+    [InlineData("ok", 60, true)]
+    [InlineData("ok", 120, true)]
+    [InlineData("ok", 200, false)]
+    [InlineData("warn", null, true)]
+    [InlineData("critical", 500, true)]
+    public void Earlyoom_gate_on_a_post_hook(string status, int? seenSecondsAgo, bool expected)
+    {
+        var state = seenSecondsAgo is { } s ? HookState.Empty with { LastNonOkAt = T0.AddSeconds(-s) } : HookState.Empty;
+        Assert.Equal(expected, HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, new HookHealth(status, []), state, T0));
+        Assert.False(HookDecider.NeedsEarlyOom(HookEvent.PreToolUse, new HookHealth(status, []), state, T0));
     }
 
     [Fact]
@@ -159,7 +207,9 @@ public class HookDeciderTests
 
         var soon = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(119));
         Assert.Null(soon.Output);
-        Assert.Equal(first.State, soon.State);
+        // Only the non-ok marker moves; the throttle fields stay.
+        Assert.Equal(first.State, soon.State with { LastNonOkAt = first.State.LastNonOkAt });
+        Assert.Equal(T0.AddSeconds(119), soon.State.LastNonOkAt);
 
         var later = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(120));
         Assert.NotNull(later.Output);
@@ -196,7 +246,7 @@ public class HookDeciderTests
         Assert.True(first.Output!.Deny);
         Assert.Contains("RAM 4%", first.Output.Text);
         Assert.Contains("wait until health is ok", first.Output.Text);
-        Assert.Equal(HookState.Empty, first.State);
+        Assert.Equal(HookState.Empty with { LastNonOkAt = T0 }, first.State);
         var again = D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Crit, first.State, T0.AddSeconds(1));
         Assert.True(again.Output!.Deny);
     }
@@ -396,9 +446,10 @@ public sealed class HookCommandTests : IDisposable
         return (code, o.ToString(), e.ToString());
     }
 
-    private static Dictionary<string, string> Env(string listen, string? token = null, int timeoutMs = 300)
+    private static Dictionary<string, string> Env(string listen, string? token = null, int timeoutMs = 300, int? earlyOomMs = null)
     {
         var env = new Dictionary<string, string> { ["SYSMON_LISTEN"] = listen, ["SYSMON_HOOK_TIMEOUT_MS"] = timeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+        if (earlyOomMs is { } e) env["SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"] = e.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (token is not null) env["SYSMON_TOKEN"] = token;
         return env;
     }
@@ -447,13 +498,123 @@ public sealed class HookCommandTests : IDisposable
         var at = DateTimeOffset.UtcNow.AddSeconds(-20).ToString("yyyy-MM-dd'T'HH:mm:ss'+0000'", System.Globalization.CultureInfo.InvariantCulture);
         using var server = new FakeHookServer((tool, _) => tool == "earlyoom"
             ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGKILL","pid":77,"name":"cc1plus","rss_mib":2048}]}""")
-            : FakeHookServer.Ok("""{"status":"ok","reasons":[]}"""));
+            : FakeHookServer.Ok("""{"status":"warn","reasons":["RAM 18% available."]}"""));
         var input = """{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}""";
         var first = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
         using var doc = JsonDocument.Parse(first.Out);
         Assert.Contains("earlyoom killed cc1plus (pid 77, 2048 MiB)", doc.RootElement.GetProperty("additionalContext").GetString());
         var second = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
         Assert.Equal("", second.Out);
+    }
+
+    private const string OkHealth = """{"status":"ok","reasons":[]}""";
+    private const string WarnHealth = """{"status":"warn","reasons":["RAM 18% available."]}""";
+    private const string CopilotMake = """{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}""";
+    private const string ClaudePost = """{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"make"}}""";
+
+    private static string KillAt(int secondsAgo) => DateTimeOffset.UtcNow.AddSeconds(-secondsAgo)
+        .ToString("yyyy-MM-dd'T'HH:mm:ss'+0000'", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string EarlyOomReply(int secondsAgo) =>
+        FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{KillAt(secondsAgo)}}","signal":"SIGKILL","pid":9,"name":"cc1plus","rss_mib":1024}]}""");
+
+    private void SeedNonOk(HookClientKind client, int secondsAgo)
+    {
+        var store = new HookStateStore(client, _state, UnixOwner.CurrentUid());
+        store.Save(HookState.Empty with { LastNonOkAt = DateTimeOffset.UtcNow.AddSeconds(-secondsAgo) });
+    }
+
+    private static string[] ToolsOf(FakeHookServer server)
+    {
+        lock (server.Tools) return [.. server.Tools];
+    }
+
+    [Theory]
+    [InlineData(HookClientKind.Claude)]
+    [InlineData(HookClientKind.Copilot)]
+    public async Task Post_with_ok_health_and_no_recent_non_ok_does_not_call_earlyoom(HookClientKind client)
+    {
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(OkHealth));
+        var r = await Run(client, HookEvent.PostToolUse, client == HookClientKind.Claude ? ClaudePost : CopilotMake, Env(server.Listen));
+        Assert.Equal((0, "", ""), (r.Code, r.Out, r.Err));
+        Assert.Equal(["health"], ToolsOf(server));
+    }
+
+    [Fact]
+    public async Task Claude_post_asks_health_first_and_at_warn_calls_earlyoom_without_warn_context()
+    {
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(WarnHealth));
+        var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Equal(["health", "earlyoom"], ToolsOf(server));
+        using var doc = JsonDocument.Parse(r.Out);
+        var ctx = doc.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!;
+        Assert.StartsWith("earlyoom killed cc1plus (pid 9, 1024 MiB)", ctx);
+        Assert.DoesNotContain("host health", ctx);
+    }
+
+    [Fact]
+    public async Task Claude_post_at_warn_without_kills_is_silent()
+    {
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? FakeHookServer.Ok("""{"kills":[]}""") : FakeHookServer.Ok(WarnHealth));
+        var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Equal((0, ""), (r.Code, r.Out));
+        Assert.Equal(["health", "earlyoom"], ToolsOf(server));
+    }
+
+    [Theory]
+    [InlineData(60, true)]
+    [InlineData(200, false)]
+    public async Task Post_with_ok_health_calls_earlyoom_only_after_a_recent_non_ok(int seenSecondsAgo, bool called)
+    {
+        SeedNonOk(HookClientKind.Copilot, seenSecondsAgo);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(OkHealth));
+        var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen));
+        Assert.Equal(0, r.Code);
+        Assert.Equal(called, ToolsOf(server).Contains("earlyoom"));
+        Assert.Equal(called, r.Out.Contains("earlyoom killed cc1plus", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_pre_hook_that_sees_non_ok_makes_the_next_post_call_earlyoom()
+    {
+        using (var warn = new FakeHookServer((_, _) => FakeHookServer.Ok(WarnHealth)))
+            await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, Env(warn.Listen));
+        using var ok = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(OkHealth));
+        var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(ok.Listen));
+        Assert.Equal(["health", "earlyoom"], ToolsOf(ok));
+        Assert.Contains("earlyoom killed cc1plus", r.Out);
+    }
+
+    [Fact]
+    public async Task A_slow_earlyoom_keeps_the_copilot_warn_context_and_exits_0()
+    {
+        using var server = new FakeHookServer((tool, _) =>
+        {
+            if (tool != "earlyoom") return FakeHookServer.Ok(WarnHealth);
+            Thread.Sleep(1500);
+            return EarlyOomReply(5);
+        });
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen, timeoutMs: 1000, earlyOomMs: 300));
+        Assert.Equal(0, r.Code);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.4), watch.Elapsed.ToString());
+        using var doc = JsonDocument.Parse(r.Out);
+        var ctx = doc.RootElement.GetProperty("additionalContext").GetString()!;
+        Assert.Contains("host health is warn", ctx);
+        Assert.DoesNotContain("earlyoom killed", ctx);
+        Assert.Single(r.Err.TrimEnd().Split('\n'));
+        Assert.Contains("earlyoom check failed (timed out)", r.Err);
+    }
+
+    [Fact]
+    public async Task A_failing_earlyoom_call_is_one_stderr_line_and_the_rest_still_goes_out()
+    {
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? FakeHookServer.Http(500, "{}") : FakeHookServer.Ok(WarnHealth));
+        var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen));
+        Assert.Equal(0, r.Code);
+        Assert.Contains("host health is warn", r.Out);
+        Assert.Single(r.Err.TrimEnd().Split('\n'));
+        Assert.Contains("HTTP 500", r.Err);
     }
 
     [Fact]

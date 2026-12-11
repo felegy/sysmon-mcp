@@ -12,6 +12,9 @@ internal sealed class FakeHookServer : IDisposable
     private readonly Func<string, string?, string> _respond;
     public List<string?> Authorizations { get; } = [];
 
+    /// <summary>The <c>Mcp-Name</c> of every request, in arrival order.</summary>
+    public List<string> Tools { get; } = [];
+
     public FakeHookServer(Func<string, string?, string> respond)
     {
         _respond = respond;
@@ -65,6 +68,7 @@ internal sealed class FakeHookServer : IDisposable
                 string? Header(string name) => head.Split("\r\n").Where(l => l.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase))
                     .Select(l => l[(name.Length + 1)..].Trim()).FirstOrDefault();
                 lock (Authorizations) Authorizations.Add(Header("Authorization"));
+                lock (Tools) Tools.Add(Header("Mcp-Name") ?? "");
                 var reply = _respond(Header("Mcp-Name") ?? "", Header("Authorization"));
                 await s.SendAsync(Encoding.UTF8.GetBytes(reply), _stop.Token);
             }

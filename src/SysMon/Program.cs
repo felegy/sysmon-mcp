@@ -15,7 +15,7 @@ internal static class Program
         + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0\n"
         + "  --version        print the version\n"
         + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS\n"
-        + "hook environment: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
+        + "hook environment: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)
     {

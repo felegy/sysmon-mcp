@@ -334,8 +334,50 @@ if wait_ready hook "$HPID"; then
     bad "hook: copilot pre-tool-use denies 'docker run x' at critical" "rc=$HOOK_RC out=$HOOK_OUT"
   fi
 
+  # Post hook against a server whose status is ok: health only, no earlyoom call (it reads the journal), so the
+  # output is empty and the hook is fast. Thresholds are loosened so the host's own load does not matter.
   kill "$HPID" 2>/dev/null || true
   wait "$HPID" 2>/dev/null || true
+  OPORT=$(free_port)
+  start_server hookok "tcp://127.0.0.1:$OPORT" "" "ram_warn=2,ram_crit=1,swap_warn=1,psi_some_warn=100,psi_full_crit=100,io_full_warn=100,disk_warn=2,disk_crit=1,inode_warn=1"
+  OKPID=$LAST_PID
+  URL="http://127.0.0.1:$OPORT/mcp"
+  if wait_ready hookok "$OKPID"; then
+    sleep 1
+    hook() { # CLIENT EVENT STDIN, against the ok server
+      HOOK_RC=0
+      HOOK_OUT=$(printf '%s' "$3" | env -u SYSMON_TOKEN -u SYSMON_TOKEN_FILE XDG_RUNTIME_DIR="$TMP/xdg-ok" \
+        SYSMON_LISTEN="tcp://127.0.0.1:$OPORT" "$BIN" --hook "$1" "$2" 2>"$TMP/hook.err") || HOOK_RC=$?
+    }
+    mkdir -p -m 700 "$TMP/xdg-ok"
+    hook claude pre-tool-use '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
+    if [[ -n $HOOK_OUT ]]; then
+      echo "SKIP  hook: post-tool-use with ok health (host status is not ok: $HOOK_OUT)"
+    else
+      for evt_client in claude copilot; do
+        if [[ $evt_client == claude ]]; then
+          post='{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"make"}}'
+        else
+          post='{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}'
+        fi
+        t0=$(date +%s%N)
+        hook "$evt_client" post-tool-use "$post"
+        ms=$((($(date +%s%N) - t0) / 1000000))
+        echo "      hook $evt_client post-tool-use, ok health: ${ms} ms"
+        if ((HOOK_RC == 0)) && [[ -z $HOOK_OUT && ! -s $TMP/hook.err ]] && ((ms < 500)); then
+          ok "hook: $evt_client post-tool-use with ok health -> empty output, fast (no earlyoom call)"
+        else
+          bad "hook: $evt_client post-tool-use with ok health -> empty output, fast (no earlyoom call)" "rc=$HOOK_RC out=$HOOK_OUT ms=$ms err=$(cat "$TMP/hook.err")"
+        fi
+      done
+    fi
+  fi
+
+  hook() { # CLIENT EVENT STDIN: stdout in $HOOK_OUT, exit code in $HOOK_RC (the server is stopped below)
+    HOOK_RC=0
+    HOOK_OUT=$(printf '%s' "$3" | env -u SYSMON_TOKEN -u SYSMON_TOKEN_FILE XDG_RUNTIME_DIR="$TMP/xdg" \
+      SYSMON_LISTEN="tcp://127.0.0.1:$HPORT" SYSMON_HOOK_TIMEOUT_MS=2000 "$BIN" --hook "$1" "$2" 2>"$TMP/hook.err") || HOOK_RC=$?
+  }
   hook claude pre-tool-use '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x"}}'
   if ((HOOK_RC == 0)) && [[ -z $HOOK_OUT && -s $TMP/hook.err ]]; then
     ok "hook: server stopped -> empty output, exit 0, one line on stderr"

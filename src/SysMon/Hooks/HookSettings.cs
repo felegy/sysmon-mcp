@@ -4,12 +4,19 @@ using System.Text.RegularExpressions;
 namespace SysMon.Hooks;
 
 /// <summary>Hook tuning from the environment. Only the named variables are read; nothing is enumerated.</summary>
-public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs)
+public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, int EarlyOomTimeoutMs)
 {
     public const string DefaultHeavy =
         @"\b(docker|podman|buildah|nerdctl|make|ninja|cargo|go (build|test)|dotnet (build|test|publish)|npm (ci|install|test|run)|pnpm|yarn|pytest|mvn|gradle)\b";
 
-    public const int DefaultTimeoutMs = 300;
+    /// <summary>
+    /// The deadline for the health call. It is normally 8-24 ms, but under heavy memory pressure the service answered
+    /// in more than 300 ms; the client-side hook timeout is 5 s, so 1 s here plus the earlyoom budget fits.
+    /// </summary>
+    public const int DefaultTimeoutMs = 1000;
+
+    /// <summary>The earlyoom tool reads the journal (about 0.4 s), so it gets its own, longer deadline.</summary>
+    public const int DefaultEarlyOomTimeoutMs = 2000;
     public const int DefaultRepeatSeconds = 120;
 
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
@@ -20,7 +27,8 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs)
         return new HookSettings(
             CompileHeavy(heavy),
             TimeSpan.FromSeconds(PositiveInt(getenv("SYSMON_HOOK_REPEAT_S"), DefaultRepeatSeconds, allowZero: true)),
-            PositiveInt(getenv("SYSMON_HOOK_TIMEOUT_MS"), DefaultTimeoutMs, allowZero: false));
+            PositiveInt(getenv("SYSMON_HOOK_TIMEOUT_MS"), DefaultTimeoutMs, allowZero: false),
+            PositiveInt(getenv("SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"), DefaultEarlyOomTimeoutMs, allowZero: false));
     }
 
     /// <summary>

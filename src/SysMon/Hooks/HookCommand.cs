@@ -51,17 +51,32 @@ public static class HookCommand
 
             var address = ListenAddress.Parse(NonEmpty(getenv("SYSMON_LISTEN")) ?? SysMonConfig.DefaultListen, out var listenError);
             if (address is null) throw new HookException("SYSMON_LISTEN: " + listenError);
-            var http = new HookClient(address, ReadToken(getenv), TimeSpan.FromMilliseconds(settings.TimeoutMs));
+            var token = ReadToken(getenv);
 
-            // One deadline for the whole hook, not one per call.
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(settings.TimeoutMs));
-            HookHealth? health = null;
-            IReadOnlyList<Metrics.EarlyOomKill>? kills = null;
-            if (HookDecider.NeedsHealth(client, evt)) health = await http.GetHealthAsync(cts.Token).ConfigureAwait(false);
-            if (HookDecider.NeedsEarlyOom(evt)) kills = await http.GetKillsAsync(cts.Token).ConfigureAwait(false);
+            // Every hook asks health first (fast, normally 8-24 ms). Its failure fails the hook open.
+            var health = await new HookClient(address, token, TimeSpan.FromMilliseconds(settings.TimeoutMs))
+                .GetHealthAsync(CancellationToken.None).ConfigureAwait(false);
 
             var store = new HookStateStore(client, stateRoot ?? NonEmpty(getenv("XDG_RUNTIME_DIR")), UnixOwner.CurrentUid());
             var state = store.Load();
+
+            // The earlyoom tool reads the journal (about 0.4 s), so it is called only when it can matter, with its own
+            // budget. If it fails, the rest of the hook (for example Copilot's warn context) still goes out.
+            IReadOnlyList<Metrics.EarlyOomKill>? kills = null;
+            if (HookDecider.NeedsEarlyOom(evt, health, state, time.GetUtcNow()))
+            {
+                try
+                {
+                    kills = await new HookClient(address, token, TimeSpan.FromMilliseconds(settings.EarlyOomTimeoutMs))
+                        .GetKillsAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    var why = e is HookException ? e.Message : "unexpected " + e.GetType().Name;
+                    Warn(stderr, "earlyoom check failed (" + why + "); continuing without the kill explainer");
+                }
+            }
+
             var decision = HookDecider.Decide(client, evt, input, health, kills, state, time.GetUtcNow(), settings);
             if (decision.State != state) store.Save(decision.State);
 
@@ -85,11 +100,13 @@ public static class HookCommand
         return 0;
     }
 
-    private static void Fail(TextWriter stderr, string message)
+    private static void Fail(TextWriter stderr, string message) => Warn(stderr, message + "; continuing without health context");
+
+    private static void Warn(TextWriter stderr, string message)
     {
         try
         {
-            stderr.WriteLine("sysmon-mcp hook: " + message + "; continuing without health context");
+            stderr.WriteLine("sysmon-mcp hook: " + message);
         }
         catch (Exception)
         {

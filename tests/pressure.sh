@@ -204,14 +204,25 @@ if ((EARLYOOM_LOG)); then
   grep -iE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" 2>/dev/null | head -20 || true
   [[ -f $LOGDIR/earlyoom.log ]] && grep -qiE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" || echo "  none"
 else
-  # The service reads the journal for us: the earlyoom tool returns its last 10 lines (no timestamps).
-  kills=$(mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom \
-    | jq -r '.result.structuredContent.recent_log // empty' 2>/dev/null | grep -iE 'sending sig|killed' || true)
-  if [[ -n $kills ]]; then
-    echo "  (from the sysmon earlyoom tool: last 10 journal lines, no timestamps)"
-    printf '  %s\n' "${kills//$'\n'/$'\n'  }"
+  # The service reads the journal for us. The earlyoom tool returns a structured `kills` array (at, signal, pid, name,
+  # rss_mib); `recent_log` is only a short tail of the journal (last 10 lines, no timestamps), used if `kills` is absent.
+  reply=$(mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom | jq -c '.result.structuredContent // empty' 2>/dev/null || true)
+  if [[ -n $reply ]] && jq -e 'has("kills")' >/dev/null 2>&1 <<<"$reply"; then
+    kills=$(jq -r '.kills[] | "\(.at // "?")  \(.signal // "?")  pid \(.pid // "?")  \(.name // "?")  \(.rss_mib // "?") MiB"' <<<"$reply" 2>/dev/null || true)
+    if [[ -n $kills ]]; then
+      echo "  (from the sysmon earlyoom tool: at, signal, pid, name, rss_mib)"
+      printf '  %s\n' "${kills//$'\n'/$'\n'  }"
+    else
+      echo "  none (checked via the sysmon earlyoom tool)"
+    fi
   else
-    echo "  none (checked via the sysmon earlyoom tool)"
+    kills=$(jq -r '.recent_log // empty' <<<"$reply" 2>/dev/null | grep -iE 'sending sig|killed' || true)
+    if [[ -n $kills ]]; then
+      echo "  (from the sysmon earlyoom tool, no kills array: last 10 journal lines, no timestamps)"
+      printf '  %s\n' "${kills//$'\n'/$'\n'  }"
+    else
+      echo "  none (checked via the sysmon earlyoom tool)"
+    fi
   fi
 fi
 min=$(grep -oE 'ram_avail_pct=[0-9.]+' "$LOGDIR/health.log" 2>/dev/null | cut -d= -f2 | sort -n | head -1)
