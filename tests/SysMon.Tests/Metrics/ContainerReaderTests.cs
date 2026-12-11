@@ -18,7 +18,10 @@ public class ContainerReaderTests
         Assert.Equal(2, s.CgroupVersion);
         Assert.Null(s.Note);
         Assert.Equal(
-            ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:trq5zxs3kpcbxshcy6ksa5n3m", "cccccccccccc", "docker.service", "eeeeeeeeeeee"],
+            [
+                "888888888888", "999999999999", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:rootlessbuild0123456789", "build:trq5zxs3kpcbxshcy6ksa5n3m",
+                "cccccccccccc", "containerd.service@uid1001", "docker.service", "docker.service@uid1001", "eeeeeeeeeeee",
+            ],
             s.Containers.Select(c => c.Id).Order(StringComparer.Ordinal));
     }
 
@@ -37,11 +40,86 @@ public class ContainerReaderTests
     }
 
     [Fact]
-    public void Depth_limit_hides_deeper_scopes_and_boundary_depth_is_found()
+    public void Depth_limit_hides_deeper_scopes_and_rootless_depth_is_found()
     {
         var ids = Read().Containers.Select(c => c.Id).ToList();
-        Assert.DoesNotContain("dddddddddddd", ids);
-        Assert.Contains("eeeeeeeeeeee", ids); // exactly at depth 4
+        Assert.DoesNotContain("dddddddddddd", ids); // level 7
+        Assert.Contains("eeeeeeeeeeee", ids); // level 4
+        Assert.Contains("999999999999", ids); // rootless podman, level 5
+        Assert.Contains("888888888888", ids); // rootless docker, level 5
+    }
+
+    [Fact]
+    public void Depth_6_is_found_and_depth_7_is_not()
+    {
+        using var t = new TempCgroup();
+        var six = t.Dir("a.slice/b.slice/c.slice/d.slice/e.slice/docker-" + new string('1', 64) + ".scope");
+        t.Dir("a.slice/b.slice/c.slice/d.slice/e.slice/f.slice/docker-" + new string('2', 64) + ".scope");
+        Assert.Equal(["111111111111"], t.Read().Containers.Select(c => c.Id));
+        Assert.Null(t.Read().Note);
+        Assert.True(Directory.Exists(six));
+    }
+
+    [Fact]
+    public void Rootless_rows_and_user_daemons_have_uid_suffixed_ids()
+    {
+        Assert.Equal("/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-" + new string('9', 64) + ".scope", Row("999999999999").Cgroup);
+        Assert.Equal("podman", Row("999999999999").Runtime);
+        var d = Row("docker.service@uid1001");
+        Assert.Equal(("daemon", "docker", "/user.slice/user-1001.slice/user@1001.service/app.slice/docker.service"), (d.Kind, d.Runtime, d.Cgroup));
+        var c = Row("containerd.service@uid1001");
+        Assert.Equal(("daemon", "containerd"), (c.Kind, c.Runtime));
+        Assert.Equal("/system.slice/docker.service", Row("docker.service").Cgroup);
+    }
+
+    [Fact]
+    public void Rootless_build_scope_is_a_build_row()
+    {
+        var b = Row("build:rootlessbuild0123456789");
+        Assert.Equal(("build", "docker"), (b.Kind, b.Runtime));
+        Assert.Equal(50331648, b.MemoryCurrentBytes);
+    }
+
+    [Fact]
+    public void Wide_tree_stops_at_the_directory_cap_with_a_note_and_stays_fast()
+    {
+        using var t = new TempCgroup();
+        // 2500 app scopes under a user manager exhaust the cap; the shallow system.slice container is reached first (breadth-first).
+        for (var i = 0; i < 2500; i++) t.Dir($"user.slice/user-1000.slice/user@1000.service/app.slice/app-{i:D5}.scope");
+        t.Dir("system.slice/docker-" + new string('3', 64) + ".scope");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var s = t.Read();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), sw.Elapsed.ToString());
+        Assert.Contains("truncated", s.Note);
+        Assert.Contains("2000", s.Note);
+        Assert.Equal(["333333333333"], s.Containers.Select(c => c.Id)); // breadth-first: reached before the cap
+    }
+
+    [Fact]
+    public void A_tree_within_the_cap_has_no_note()
+    {
+        using var t = new TempCgroup();
+        for (var i = 0; i < 1500; i++) t.Dir($"user.slice/app-{i:D5}.scope");
+        var s = t.Read();
+        Assert.Null(s.Note);
+    }
+
+    private sealed class TempCgroup : IDisposable
+    {
+        private readonly string _root = Path.Combine(Path.GetTempPath(), "sysmon-cg-" + Guid.NewGuid().ToString("N"));
+
+        public TempCgroup()
+        {
+            Directory.CreateDirectory(Path.Combine(_root, "sys/fs/cgroup"));
+            File.WriteAllText(Path.Combine(_root, "sys/fs/cgroup/cgroup.controllers"), "memory\n");
+        }
+
+        public string Dir(string relative) => Directory.CreateDirectory(Path.Combine(_root, "sys/fs/cgroup", relative)).FullName;
+
+        public ContainerSnapshot Read() => new ContainerReader(new ProcFs(_root)).Read();
+
+        public void Dispose() => Directory.Delete(_root, true);
     }
 
     [Fact]

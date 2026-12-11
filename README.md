@@ -89,11 +89,17 @@ consequence is that **container names are not available**, only ids. Match a row
 `docker ps --no-trunc | grep <id>` (the 12-char `id` is a prefix of the full container id). On cgroup v1 (no
 `cgroup.controllers`) the list is empty and `note` says so.
 
-- Discovery walks at most 4 directory levels, skips symlinks, and does not descend into a container's cgroup. It
+- Discovery walks at most 6 directory levels and at most 2000 directories per read, breadth-first (shallow
+  `system.slice` and `user@<uid>.service` levels come before a wide subtree), children in ordinal order, so a cut-off
+  is deterministic. It skips symlinks and does not descend into a container's or build's cgroup. When the cap is hit
+  the walk stops and `note` says it was truncated (otherwise `note` is `null`). Depth 6 reaches rootless Docker and
+  Podman scopes such as `/user.slice/user-1000.slice/user@1000.service/user.slice/libpod-<id>.scope` (level 5). It
   recognises `docker-<id>.scope` and `docker/<id>` (`docker`), `*containerd-<id>.scope` (`containerd`),
   `libpod-<id>.scope` (`podman`), `crio-<id>.scope` (`crio`) and an unprefixed id under `kubepods` (`kubernetes`).
 - A row with `kind: "daemon"` and `id: "docker.service"` (and `containerd.service`, if present) is the daemon's own
-  cgroup under `system.slice`: the daemon processes themselves, **not** the work of builds.
+  cgroup under `system.slice`: the daemon processes themselves, **not** the work of builds. A rootless daemon in
+  `/user.slice/user-<uid>.slice/user@<uid>.service/app.slice/` gets the id `docker.service@uid<uid>` (or
+  `containerd.service@uid<uid>`), e.g. `docker.service@uid1000`.
 - A BuildKit `RUN` step (Docker with the systemd cgroup driver) runs in its own transient cgroup named
   `<slice>:docker:<buildid>`, e.g. `system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m` (the id is 20 to 32
   lowercase letters or digits; only the prefix `docker` is accepted). It is a row with `kind: "build"`,
@@ -635,7 +641,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 726 unit tests (xUnit): `/proc` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 731 unit tests (xUnit): `/proc` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
