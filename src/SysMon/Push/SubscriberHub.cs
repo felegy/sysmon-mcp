@@ -64,7 +64,8 @@ public sealed class SubscriberHub(Log log, int maxSubscribers = 32, int queueCap
             else
             {
                 legacy ??= Messages.LegacyStatus(change.To,
-                    HealthReasons.Combine(change.To, change.Snapshot.Raw, change.Snapshot.Effective));
+                    HealthReasons.Combine(change.To, change.Snapshot.Raw, change.Snapshot.Effective,
+                        change.Snapshot.HeldAdvice));
                 message = new PushMessage(legacy, "legacy_message", status);
             }
 

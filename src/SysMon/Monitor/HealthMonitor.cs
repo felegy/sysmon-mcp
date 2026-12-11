@@ -15,6 +15,7 @@ public sealed class HealthMonitor(
 {
     private readonly Hysteresis _hysteresis = new(calmSamplesRequired);
     private volatile HealthSnapshot? _current;
+    private IReadOnlyList<string> _heldAdvice = [];
 
     /// <summary>Latest published snapshot; null before the first successful tick.</summary>
     public HealthSnapshot? Current => _current;
@@ -42,7 +43,11 @@ public sealed class HealthMonitor(
 
             var before = _hysteresis.Current;
             var changed = _hysteresis.Step(raw.Status);
-            var snapshot = new HealthSnapshot(s, raw, _hysteresis.Current, time.GetUtcNow());
+            var effective = _hysteresis.Current;
+            if (effective == HealthStatus.Ok) _heldAdvice = [];
+            else if (raw.Status != HealthStatus.Ok && raw.Status >= effective)
+                _heldAdvice = raw.Reasons.Where(HealthAssessor.IsAdvice).ToList();
+            var snapshot = new HealthSnapshot(s, raw, effective, time.GetUtcNow()) { HeldAdvice = _heldAdvice };
 
             if (changed)
             {

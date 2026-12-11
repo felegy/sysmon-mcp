@@ -206,8 +206,9 @@ Each disk is checked on its own and named in the reason.
 For a status other than `ok`, the last reasons are advice lines, one per category that raised, in this order:
 memory (*"reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap"*),
 IO (*"reduce parallel disk-heavy work (image pulls, layer extraction, builds)"*) and disk (*"free disk space before
-starting builds; ask the user before pruning images, volumes or build caches"*). A status that is only held by the
-monitor, with nothing raised in the fresh sample, carries the memory advice. The memory thresholds fire **before**
+starting builds; ask the user before pruning images, volumes or build caches"*). While the monitor holds a status
+that the fresh sample no longer raises, the advice is that of the category that raised it (memory, IO or disk); the
+memory advice only stands in when the cause is unknown. The memory thresholds fire **before**
 earlyoom does.
 
 **Disk data freshness.** Reading mountinfo and calling `statvfs` for every filesystem costs more than a 1 s tick, so
@@ -702,7 +703,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 809 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 820 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
