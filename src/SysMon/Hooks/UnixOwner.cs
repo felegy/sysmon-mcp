@@ -18,6 +18,22 @@ public static partial class UnixOwner
     [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int Statx(int dirfd, string path, int flags, uint mask, ref byte buffer);
 
+    /// <summary>True if the path (symlinks followed) is a regular file; false if not or unreadable.</summary>
+    public static bool IsRegularFile(string path)
+    {
+        try
+        {
+            Span<byte> buffer = stackalloc byte[256];
+            buffer.Clear();
+            if (Statx(AtFdCwd, path, 0, StatxBasicStats, ref MemoryMarshal.GetReference(buffer)) != 0) return false;
+            return (BinaryPrimitives.ReadUInt16LittleEndian(buffer[ModeOffset..]) & 0xF000) == 0x8000;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     public static uint CurrentUid() => GetEuid();
 
     /// <summary>The owner uid and whether the path is a real directory (not a symlink); null if it cannot be read.</summary>

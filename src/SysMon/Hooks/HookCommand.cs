@@ -11,6 +11,8 @@ namespace SysMon.Hooks;
 public static class HookCommand
 {
     public const int MaxInputBytes = 1024 * 1024;
+    public const int MaxTokenFileBytes = 4096;
+    private static readonly TimeSpan StdinTimeout = TimeSpan.FromSeconds(1);
 
     public static bool TryParseArgs(string[] args, out HookClientKind client, out HookEvent evt)
     {
@@ -41,7 +43,10 @@ public static class HookCommand
     {
         try
         {
-            var input = HookInput.Parse(client, await ReadCappedAsync(stdin).ConfigureAwait(false));
+            // Separate, short deadline: if a client kept stdin open, the hook must not hang until the client's own
+            // hook timeout. Hook payloads are tiny and arrive at once, so one second is generous.
+            using var stdinDeadline = new CancellationTokenSource(StdinTimeout);
+            var input = HookInput.Parse(client, await ReadCappedAsync(stdin, stdinDeadline.Token).ConfigureAwait(false));
             var settings = HookSettings.Load(getenv);
 
             var address = ListenAddress.Parse(NonEmpty(getenv("SYSMON_LISTEN")) ?? SysMonConfig.DefaultListen, out var listenError);
@@ -99,8 +104,20 @@ public static class HookCommand
         if (NonEmpty(getenv("SYSMON_TOKEN_FILE")) is not { } path) return null;
         try
         {
-            var text = File.ReadAllText(path).Trim();
+            // A regular file only (not /dev/zero or a FIFO), at most 4 KiB.
+            if (!UnixOwner.IsRegularFile(path)) throw new HookException("SYSMON_TOKEN_FILE is not a regular file");
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var buffer = new byte[MaxTokenFileBytes + 1];
+            var n = 0;
+            int r;
+            while (n < buffer.Length && (r = fs.Read(buffer, n, buffer.Length - n)) > 0) n += r;
+            if (n > MaxTokenFileBytes) throw new HookException("SYSMON_TOKEN_FILE is larger than 4 KiB");
+            var text = Encoding.UTF8.GetString(buffer, 0, n).Trim();
             return text.Length == 0 ? null : text;
+        }
+        catch (HookException)
+        {
+            throw;
         }
         catch (Exception)
         {
@@ -108,13 +125,23 @@ public static class HookCommand
         }
     }
 
-    private static async Task<byte[]> ReadCappedAsync(Stream stdin)
+    private static async Task<byte[]> ReadCappedAsync(Stream stdin, CancellationToken ct)
     {
         using var ms = new MemoryStream();
         var buffer = new byte[16 * 1024];
         while (true)
         {
-            var n = await stdin.ReadAsync(buffer).ConfigureAwait(false);
+            // WaitAsync: a console stream's read may block and ignore the token; this still returns at the deadline.
+            int n;
+            try
+            {
+                n = await stdin.ReadAsync(buffer, ct).AsTask().WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new HookException("timed out reading hook input");
+            }
+
             if (n == 0) break;
             if (ms.Length + n > MaxInputBytes) throw new HookException("hook input is larger than 1 MiB");
             ms.Write(buffer, 0, n);

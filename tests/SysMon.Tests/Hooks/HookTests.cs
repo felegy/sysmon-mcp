@@ -84,7 +84,8 @@ public class HookHeavyTests
         Assert.True(HookDecider.IsHeavy(HookSettings.CompileHeavy("^zip\\b"), "zip -r a"));
         Assert.False(HookDecider.IsHeavy(HookSettings.CompileHeavy("^zip\\b"), "docker run x"));
         Assert.True(HookDecider.IsHeavy(HookSettings.CompileHeavy("([unclosed"), "docker run x"));
-        Assert.True(HookDecider.IsHeavy(HookSettings.CompileHeavy("(?<=a)b"), "docker run x")); // lookbehind: not supported
+        // A catastrophic custom pattern hits the match timeout: "not heavy", no exception.
+        Assert.False(HookDecider.IsHeavy(HookSettings.CompileHeavy("^(a+)+$"), new string('a', 60) + "!"));
     }
 
     [Theory]
@@ -528,6 +529,57 @@ public sealed class HookCommandTests : IDisposable
         var bad = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, Env("carrier-pigeon"));
         Assert.Equal((0, ""), (bad.Code, bad.Out));
         Assert.Contains("SYSMON_LISTEN", bad.Err);
+    }
+
+    [Theory]
+    [InlineData("/dev/zero")]
+    [InlineData("/nonexistent/token")]
+    public async Task Token_file_that_is_not_a_regular_file_fails_open(string path)
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var env = Env(server.Listen);
+        env["SYSMON_TOKEN_FILE"] = path;
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, env);
+        Assert.Equal((0, ""), (code, stdout));
+        Assert.Contains("SYSMON_TOKEN_FILE", stderr);
+        Assert.Empty(server.Authorizations);
+    }
+
+    [Fact]
+    public async Task Oversized_token_file_fails_open()
+    {
+        var file = Path.Combine(_state, "big");
+        await File.WriteAllTextAsync(file, new string('a', HookCommand.MaxTokenFileBytes + 1), TestContext.Current.CancellationToken);
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        var env = Env(server.Listen);
+        env["SYSMON_TOKEN_FILE"] = file;
+        var (code, stdout, stderr) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, env);
+        Assert.Equal((0, ""), (code, stdout));
+        Assert.Contains("4 KiB", stderr);
+    }
+
+    [Fact]
+    public async Task Stdin_that_never_closes_fails_open_within_about_a_second()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.In);
+        var o = new StringWriter();
+        var e = new StringWriter();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var code = await HookCommand.RunAsync(HookClientKind.Claude, HookEvent.PreToolUse, pipe, o, e,
+            n => Env(server.Listen).GetValueOrDefault(n), TimeProvider.System, _state);
+        Assert.Equal(0, code);
+        Assert.Equal("", o.ToString());
+        Assert.Contains("timed out", e.ToString());
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), watch.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void Only_the_first_8_KiB_of_a_command_is_matched()
+    {
+        var heavy = HookSettings.CompileHeavy(null);
+        Assert.False(HookDecider.IsHeavy(heavy, new string(' ', HookDecider.MaxMatchChars) + "docker run x"));
+        Assert.True(HookDecider.IsHeavy(heavy, "docker run x" + new string(' ', 20000)));
     }
 
     [Fact]

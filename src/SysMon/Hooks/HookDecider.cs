@@ -17,6 +17,9 @@ public sealed record HookDecision(HookOutput? Output, HookState State);
 public static class HookDecider
 {
     public const int MaxTextChars = 2000;
+
+    /// <summary>Only the first 8 KiB of a command is matched.</summary>
+    public const int MaxMatchChars = 8192;
     public static readonly TimeSpan KillWindow = TimeSpan.FromSeconds(120);
 
     public static bool IsShellTool(HookClientKind client, string? tool) => tool is not null && (client == HookClientKind.Claude
@@ -26,6 +29,7 @@ public static class HookDecider
     public static bool IsHeavy(Regex heavy, string? command)
     {
         if (string.IsNullOrEmpty(command)) return false;
+        if (command.Length > MaxMatchChars) command = command[..MaxMatchChars];
         try
         {
             return heavy.IsMatch(command);

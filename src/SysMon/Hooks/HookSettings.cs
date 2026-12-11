@@ -23,7 +23,10 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs)
             PositiveInt(getenv("SYSMON_HOOK_TIMEOUT_MS"), DefaultTimeoutMs, allowZero: false));
     }
 
-    /// <summary>Non-backtracking (linear time) and with a timeout; an empty or invalid pattern gives the default.</summary>
+    /// <summary>
+    /// The normal backtracking engine (NonBacktracking adds about 1.1 MB to the AOT binary) with a short match
+    /// timeout; an empty or invalid pattern gives the default, which has no nested quantifiers.
+    /// </summary>
     public static Regex CompileHeavy(string? pattern)
     {
         if (!string.IsNullOrWhiteSpace(pattern))
@@ -41,7 +44,7 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs)
     }
 
     private static Regex Build(string pattern) =>
-        new(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, MatchTimeout);
+        new(pattern, RegexOptions.CultureInvariant, MatchTimeout);
 
     private static int PositiveInt(string? text, int fallback, bool allowZero) =>
         int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var v) && (v > 0 || (allowZero && v == 0))
