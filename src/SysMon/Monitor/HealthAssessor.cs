@@ -53,8 +53,9 @@ public static class HealthAssessor
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
         memory = status != HealthStatus.Ok;
 
-        // avg60 holds the warning through short dips of avg10 (and clears about a minute after the load ends),
-        // which keeps the status from flapping while the disk load stays high. This stays stateless.
+        // avg60 holds the warning through short dips of avg10 (it clears once avg60 falls below io_full_warn, plus
+        // the calm samples: within about a minute after a short burst, a few minutes after sustained heavy load, measured
+        // about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping while the disk load stays high. This stays stateless.
         if (sample.IoPressure?.Full is { } ioFull)
         {
             var limit = Thresholds.Fmt(t.IoFullWarn);
