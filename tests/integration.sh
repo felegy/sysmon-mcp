@@ -293,6 +293,58 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
+# 6. Client hooks: --hook against a server with forced thresholds (critical at once), then with the server stopped
+# ---------------------------------------------------------------------------------------------------------------
+HPORT=$(free_port)
+CURL=()
+AUTH=()
+URL="http://127.0.0.1:$HPORT/mcp"
+start_server hook "tcp://127.0.0.1:$HPORT" "" "ram_warn=99,ram_crit=98"
+HPID=$LAST_PID
+if wait_ready hook "$HPID"; then
+  mkdir -p -m 700 "$TMP/xdg"
+  hook() { # CLIENT EVENT STDIN: stdout in $HOOK_OUT, exit code in $HOOK_RC
+    HOOK_RC=0
+    HOOK_OUT=$(printf '%s' "$3" | env -u SYSMON_TOKEN -u SYSMON_TOKEN_FILE XDG_RUNTIME_DIR="$TMP/xdg" \
+      SYSMON_LISTEN="tcp://127.0.0.1:$HPORT" SYSMON_HOOK_TIMEOUT_MS=2000 "$BIN" --hook "$1" "$2" 2>"$TMP/hook.err") || HOOK_RC=$?
+  }
+  # The status needs a few samples to settle on critical.
+  for _ in $(seq 1 30); do
+    hook claude pre-tool-use '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x"}}'
+    [[ $HOOK_OUT == *deny* ]] && break
+    sleep 0.2
+  done
+  if ((HOOK_RC == 0)) && jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and .permissionDecision == "deny" and (.permissionDecisionReason | length > 0)' >/dev/null 2>&1 <<<"$HOOK_OUT"; then
+    ok "hook: claude pre-tool-use denies 'docker run x' at critical"
+  else
+    bad "hook: claude pre-tool-use denies 'docker run x' at critical" "rc=$HOOK_RC out=$HOOK_OUT err=$(cat "$TMP/hook.err")"
+  fi
+
+  hook claude pre-tool-use '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
+  if ((HOOK_RC == 0)) && jq -e '.hookSpecificOutput | .hookEventName == "PreToolUse" and (.additionalContext | contains("critical")) and (has("permissionDecision") | not)' >/dev/null 2>&1 <<<"$HOOK_OUT"; then
+    ok "hook: claude pre-tool-use gives context for 'ls' at critical"
+  else
+    bad "hook: claude pre-tool-use gives context for 'ls' at critical" "rc=$HOOK_RC out=$HOOK_OUT"
+  fi
+
+  hook copilot pre-tool-use '{"toolName":"bash","toolArgs":"{\"command\":\"docker run x\"}"}'
+  if ((HOOK_RC == 0)) && jq -e '.permissionDecision == "deny"' >/dev/null 2>&1 <<<"$HOOK_OUT"; then
+    ok "hook: copilot pre-tool-use denies 'docker run x' at critical"
+  else
+    bad "hook: copilot pre-tool-use denies 'docker run x' at critical" "rc=$HOOK_RC out=$HOOK_OUT"
+  fi
+
+  kill "$HPID" 2>/dev/null || true
+  wait "$HPID" 2>/dev/null || true
+  hook claude pre-tool-use '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x"}}'
+  if ((HOOK_RC == 0)) && [[ -z $HOOK_OUT && -s $TMP/hook.err ]]; then
+    ok "hook: server stopped -> empty output, exit 0, one line on stderr"
+  else
+    bad "hook: server stopped -> empty output, exit 0, one line on stderr" "rc=$HOOK_RC out=$HOOK_OUT"
+  fi
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

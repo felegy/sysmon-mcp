@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SysMon.Hooks;
 using SysMon.Hosting;
 
 namespace SysMon;
@@ -6,12 +7,15 @@ namespace SysMon;
 internal static class Program
 {
     private const string Usage =
-        "usage: sysmon-mcp [--http [ADDR]] | --check | --version\n"
+        "usage: sysmon-mcp [--http [ADDR]] | --check | --hook CLIENT EVENT | --version\n"
         + "  (no arguments)   speak MCP over stdin/stdout\n"
         + "  --http [ADDR]    serve MCP over HTTP on tcp://IP:PORT or unix:///PATH (default tcp://127.0.0.1:8765)\n"
         + "  --check          print the health JSON once; exit 1 if critical\n"
+        + "  --hook CLIENT EVENT  client hook: CLIENT is claude or copilot, EVENT is pre-tool-use or post-tool-use;\n"
+        + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0\n"
         + "  --version        print the version\n"
-        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS";
+        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS\n"
+        + "hook environment: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)
     {
@@ -26,6 +30,19 @@ internal static class Program
             // Only this one variable is read; the environment is never enumerated.
             return CheckCommand.Run("/", Environment.GetEnvironmentVariable("SYSMON_THRESHOLDS"),
                 Console.Out, Console.Error);
+        }
+
+        if (args.Length > 0 && args[0] == "--hook")
+        {
+            // A bad hook command line must not fail a client's tool call either: usage on stderr, exit 0.
+            if (!HookCommand.TryParseArgs(args, out var hookClient, out var hookEvent))
+            {
+                Console.Error.WriteLine("sysmon-mcp hook: expected --hook <claude|copilot> <pre-tool-use|post-tool-use>");
+                return 0;
+            }
+
+            return await HookCommand.RunAsync(hookClient, hookEvent, Console.OpenStandardInput(), Console.Out, Console.Error,
+                Environment.GetEnvironmentVariable, TimeProvider.System).ConfigureAwait(false);
         }
 
         var (config, errors) = SysMonConfig.Load(args, Environment.GetEnvironmentVariable);
