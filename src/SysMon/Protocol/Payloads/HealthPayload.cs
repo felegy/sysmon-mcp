@@ -15,6 +15,9 @@ public static class HealthPayload
         w.WriteStartArray("reasons");
         foreach (var r in report.Reasons) w.WriteStringValue(r);
         w.WriteEndArray();
+        w.WriteStartArray("notes");
+        foreach (var n in report.Notes ?? []) w.WriteStringValue(n);
+        w.WriteEndArray();
 
         if (report.Sample.Memory is { } mem)
         {
@@ -45,6 +48,9 @@ public static class HealthPayload
         {
             w.WriteNull("psi_io");
         }
+
+        PayloadUtil.Number(w, "disk_busy_pct", report.Sample.DiskBusy?.Latest);
+        w.WriteBoolean("io_psi_without_disk_activity", report.IoPsiWithoutDiskActivity);
 
         w.WriteStartArray("disks");
         foreach (var d in report.Sample.Disks)

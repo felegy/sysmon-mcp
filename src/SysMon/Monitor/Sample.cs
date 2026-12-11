@@ -3,7 +3,8 @@ using SysMon.Metrics;
 namespace SysMon.Monitor;
 
 /// <param name="IoPressure">/proc/pressure/io; null if unreadable.</param>
+/// <param name="DiskBusy">Block device utilisation; null if /proc/diskstats gave no usable window.</param>
 /// <param name="Disks">Writable real filesystems (visible or not); possibly a few seconds old, see <see cref="Sampler"/>.</param>
 public sealed record Sample(
     DateTimeOffset At, MemInfo? Memory, PsiResource? MemoryPressure, long? OomKillTotal,
-    PsiResource? IoPressure, IReadOnlyList<DiskMount> Disks);
+    PsiResource? IoPressure, IReadOnlyList<DiskMount> Disks, DiskBusy? DiskBusy = null);

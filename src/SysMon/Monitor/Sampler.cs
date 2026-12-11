@@ -5,25 +5,78 @@ namespace SysMon.Monitor;
 /// <summary>
 /// Reads one <see cref="Sample"/>. Memory and PSI are read on every call. The disk list (mountinfo plus statvfs) is
 /// costly next to a 1 s tick, so it is cached and refreshed at most every <c>diskRefresh</c> (default 10 s), unless a
-/// caller asks for fresh data. Thread-safe: the monitor thread and tool calls share one instance.
+/// caller asks for fresh data. Block device utilisation comes from /proc/diskstats: <see cref="Take()"/> (the monitor's
+/// tick) records an observation and measures against the previous one; <see cref="Take(bool)"/> (tool calls, --check)
+/// reuses a monitor observation younger than 3 s, otherwise reads twice 500 ms apart. Thread-safe: the monitor thread
+/// and tool calls share one instance.
 /// </summary>
-public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null)
+public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null, Action<TimeSpan>? sleep = null)
 {
     public static readonly TimeSpan DefaultDiskRefresh = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan BusyFreshFor = TimeSpan.FromSeconds(3);
+    public static readonly TimeSpan BusyWindow = TimeSpan.FromMilliseconds(500);
 
     private readonly TimeSpan _period = diskRefresh ?? DefaultDiskRefresh;
+    private readonly Action<TimeSpan> _sleep = sleep ?? Thread.Sleep;
     private readonly Lock _lock = new();
+    private readonly Lock _busyLock = new();
+    private readonly DiskBusyTracker _busy = new();
     private IReadOnlyList<DiskMount>? _disks;
     private DateTimeOffset _disksAt;
 
-    public Sample Take() => Take(freshDisks: false);
+    /// <summary>The monitor's sample: records a diskstats observation.</summary>
+    public Sample Take()
+    {
+        var now = time.GetUtcNow();
+        DiskBusy? busy;
+        lock (_busyLock)
+        {
+            var hadPrevious = _busy.HasPrevious;
+            var snapshot = reader.DiskIo(now);
+            busy = _busy.Observe(snapshot);
+            if (busy is null && !hadPrevious && snapshot is not null)
+            {
+                // The very first observation has no window; take one now so the first tick does not fall back to PSI
+                // alone on a machine whose pressure is not disk related.
+                _sleep(BusyWindow);
+                now = time.GetUtcNow();
+                busy = _busy.Observe(reader.DiskIo(now));
+            }
+        }
+        return Build(now, freshDisks: false, busy);
+    }
 
+    /// <summary>A tool call's sample.</summary>
     public Sample Take(bool freshDisks)
     {
         var now = time.GetUtcNow();
-        return new Sample(now, reader.Memory(), reader.MemoryPressure(), reader.OomKillTotal(), reader.IoPressure(),
-            Disks(now, freshDisks));
+        DiskBusy? busy;
+        lock (_busyLock)
+        {
+            busy = _busy.Latest(now, BusyFreshFor);
+            if (busy is null)
+            {
+                busy = MeasureBusy(now);
+                now = time.GetUtcNow();
+            }
+        }
+        return Build(now, freshDisks, busy);
     }
+
+    private DiskBusy? MeasureBusy(DateTimeOffset now)
+    {
+        var first = reader.DiskIo(now);
+        if (first is null) return null;
+        _sleep(BusyWindow);
+        var at = time.GetUtcNow();
+        var second = reader.DiskIo(at);
+        if (second is null || DiskIoSnapshot.Busiest(first, second) is not { } measured) return null;
+        return _busy.Combine(at, measured);
+    }
+
+    private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy) =>
+        new(now, reader.Memory(), reader.MemoryPressure(), reader.OomKillTotal(), reader.IoPressure(),
+            Disks(now, freshDisks), busy);
 
     private IReadOnlyList<DiskMount> Disks(DateTimeOffset now, bool fresh)
     {

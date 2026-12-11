@@ -53,21 +53,39 @@ public static class HealthAssessor
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
         memory = status != HealthStatus.Ok;
 
-        // avg60 holds the warning through short dips of avg10 (it clears once avg60 falls below io_full_warn, plus
-        // the calm samples: within about a minute after a short burst, a few minutes after sustained heavy load, measured
-        // about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping while the disk load stays high. This stays stateless.
+        // IO PSI counts waiting tasks, and a task parked in io_uring (terminals, editors, runtimes) counts as stalled even
+        // while every disk is idle. So the PSI condition only raises the warning while a block device is really busy
+        // (io_busy_min, from /proc/diskstats io_ticks). The avg10 rule needs activity within the last 10 s; the avg60 hold
+        // needs activity within the last 60 s, so it still bridges short idle dips during sustained load. Without disk
+        // data (unreadable diskstats, no eligible device, no window yet) the PSI alone decides, as before. This stays stateless:
+        // the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
+        // below io_full_warn, plus the calm samples: within about a minute after a short burst, a few minutes after
+        // sustained heavy load, measured about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping.
+        var notes = new List<string>();
+        var ioWithoutDisk = false;
         if (sample.IoPressure?.Full is { } ioFull)
         {
             var limit = Thresholds.Fmt(t.IoFullWarn);
-            if (ioFull.Avg10 > t.IoFullWarn)
+            var psi10 = ioFull.Avg10 > t.IoFullWarn;
+            var psi60 = ioFull.Avg60 > t.IoFullWarn;
+            var busy = sample.DiskBusy;
+            if (psi10 && (busy is null || busy.Max10 >= t.IoBusyMin))
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {limit})");
                 io = true;
             }
-            else if (ioFull.Avg60 > t.IoFullWarn)
+            else if (psi60 && (busy is null || busy.Max60 >= t.IoBusyMin))
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg60={Up(ioFull.Avg60)} (> {limit}), avg10={Up(ioFull.Avg10)}");
                 io = true;
+            }
+            else if ((psi10 || psi60) && busy is not null)
+            {
+                var label = psi10 ? $"avg10={Up(ioFull.Avg10)}" : $"avg60={Up(ioFull.Avg60)}";
+                var seen = psi10 ? busy.Max10 : busy.Max60;
+                notes.Add($"IO PSI full {label} but disks idle (busy {Down(seen)}% < {Thresholds.Fmt(t.IoBusyMin)}%): "
+                    + "likely io_uring or other non-disk waits; not counted");
+                ioWithoutDisk = true;
             }
         }
 
@@ -98,7 +116,7 @@ public static class HealthAssessor
         if (memory) reasons.Add(Advice);
         if (io) reasons.Add(IoAdvice);
         if (disk) reasons.Add(DiskAdvice);
-        return new Assessment(status, reasons);
+        return new Assessment(status, reasons, notes, ioWithoutDisk);
     }
 
     // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:

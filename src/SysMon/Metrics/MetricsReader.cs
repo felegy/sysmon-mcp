@@ -68,6 +68,21 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
     /// <summary>Raw per-container cgroup counters (cgroup v2 only), unsorted; the tool sorts and limits.</summary>
     public ContainerSnapshot Containers() => _containers.Read();
 
+    /// <summary>
+    /// io_ticks of the whole physical or stacked block disks (names in /sys/block, so no partitions; zram, loop and ram
+    /// are dropped by the parser). Null if /proc/diskstats is unreadable or no such device exists.
+    /// </summary>
+    public DiskIoSnapshot? DiskIo(DateTimeOffset at)
+    {
+        var text = fs.ReadText("proc/diskstats");
+        if (text is null) return null;
+
+        var ticks = new Dictionary<string, long>();
+        foreach (var d in DiskStatsParser.Parse(text))
+            if (fs.DirectoryExists($"sys/block/{d.Name}")) ticks[d.Name] = d.IoTicksMs;
+        return ticks.Count == 0 ? null : new DiskIoSnapshot(at, ticks);
+    }
+
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
 
     private T? Parse<T>(string path, Func<string, T?> parser)

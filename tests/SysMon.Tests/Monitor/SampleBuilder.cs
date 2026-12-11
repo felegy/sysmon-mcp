@@ -11,7 +11,8 @@ internal static class SampleBuilder
     public static Sample Make(
         double availablePct = 50, double? swapFreePct = 100, double? some = 0, double? full = 0,
         bool memory = true, bool psi = true, long? oom = null, DateTimeOffset? at = null,
-        double? ioFull = null, double? ioSome = 0, double ioFull60 = 0, IReadOnlyList<DiskMount>? disks = null)
+        double? ioFull = null, double? ioSome = 0, double ioFull60 = 0, IReadOnlyList<DiskMount>? disks = null,
+        DiskBusy? busy = null)
     {
         MemInfo? mem = null;
         if (memory)
@@ -27,7 +28,7 @@ internal static class SampleBuilder
         PsiResource? io = ioFull is null
             ? null
             : new PsiResource(ioSome is null ? null : new PsiLine(ioSome.Value, 0, 0, 0), new PsiLine(ioFull.Value, ioFull60, 0, 0));
-        return new Sample(at ?? T0, mem, p, oom, io, disks ?? []);
+        return new Sample(at ?? T0, mem, p, oom, io, disks ?? [], busy);
     }
 
     /// <summary>A visible disk with the given free percentages (inodes null like btrfs unless given).</summary>

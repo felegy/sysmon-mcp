@@ -13,7 +13,9 @@ public sealed record HealthReport(
     HealthStatus FreshStatus,
     HealthStatus? MonitorStatus,
     IReadOnlyList<string> Reasons,
-    Sample Sample);
+    Sample Sample,
+    IReadOnlyList<string>? Notes = null,
+    bool IoPsiWithoutDiskActivity = false);
 
 /// <summary>Combines a fresh sample with the monitor's state into the payload of the health tool and resource.</summary>
 public sealed class HealthService(Sampler sampler, Thresholds thresholds, HealthMonitor? monitor)
@@ -27,7 +29,7 @@ public sealed class HealthService(Sampler sampler, Thresholds thresholds, Health
 
         var reasons = HealthReasons.Combine(status, fresh, held);
 
-        return new HealthReport(status, fresh.Status, held, reasons, sample);
+        return new HealthReport(status, fresh.Status, held, reasons, sample, fresh.Notes, fresh.IoPsiWithoutDiskActivity);
     }
 
     public void WriteHealth(Utf8JsonWriter w) => HealthPayload.Write(w, Check());
