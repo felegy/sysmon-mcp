@@ -208,6 +208,40 @@ public sealed class HealthAssessorTests
     }
 
     [Fact]
+    public void Io_avg60_alone_holds_the_warning_with_its_own_reason()
+    {
+        var a = A(Make(ioFull: 6.15, ioFull60: 10.95));
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(["IO PSI full avg60=11.0 (> 10), avg10=6.2", HealthAssessor.IoAdvice], a.Reasons);
+    }
+
+    [Fact]
+    public void Io_avg10_wins_the_reason_when_both_are_high()
+    {
+        var a = A(Make(ioFull: 12.25, ioFull60: 30));
+        Assert.Equal(["IO PSI full avg10=12.3 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+    }
+
+    [Theory]
+    [InlineData(5, 10, HealthStatus.Ok)]
+    [InlineData(10, 10, HealthStatus.Ok)]
+    [InlineData(10, 10.01, HealthStatus.Warn)]
+    [InlineData(0, 0, HealthStatus.Ok)]
+    public void Io_avg60_boundary_is_strictly_greater(double avg10, double avg60, HealthStatus expected)
+    {
+        var a = A(Make(ioFull: avg10, ioFull60: avg60));
+        Assert.Equal(expected, a.Status);
+        if (expected == HealthStatus.Ok) Assert.Empty(a.Reasons);
+    }
+
+    [Fact]
+    public void Io_avg60_on_a_missing_full_line_is_ignored()
+    {
+        var s = Make() with { IoPressure = new SysMon.Metrics.PsiResource(new SysMon.Metrics.PsiLine(5, 99, 0, 0), null) };
+        Assert.Empty(A(s).Reasons);
+    }
+
+    [Fact]
     public void Io_threshold_is_configurable()
     {
         var t = Thresholds.Default with { IoFullWarn = 2 };

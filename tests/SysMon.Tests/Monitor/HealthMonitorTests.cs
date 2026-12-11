@@ -160,4 +160,28 @@ public sealed class HealthMonitorTests
         await cts.CancelAsync();
         await m.RunAsync(TimeSpan.FromMilliseconds(20), cts.Token).WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
     }
+
+    [Fact]
+    public void Oscillating_io_avg10_with_high_avg60_does_not_flap_and_clears_after_avg60_falls()
+    {
+        var avg10 = new double[] { 46.8, 8, 13, 7, 14, 6, 9, 5 };
+        var samples = new List<Sample>();
+        foreach (var v in avg10) samples.Add(Make(ioFull: v, ioFull60: 25));
+        for (var i = 0; i < 6; i++) samples.Add(Make(ioFull: 2, ioFull60: 6));
+        var (m, changes, _) = Create(Script([.. samples]), calm: 5);
+
+        for (var i = 0; i < avg10.Length; i++) m.Tick();
+        Assert.Single(changes);
+        Assert.Equal(HealthStatus.Warn, m.Current!.Raw.Status);
+        Assert.Equal(HealthStatus.Warn, m.Current.Effective);
+
+        for (var i = 0; i < 4; i++) m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Raw.Status);
+        Assert.Equal(HealthStatus.Warn, m.Current.Effective);
+        m.Tick();
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Equal(2, changes.Count);
+        Assert.Equal((HealthStatus.Warn, HealthStatus.Ok), (changes[1].From, changes[1].To));
+    }
 }
