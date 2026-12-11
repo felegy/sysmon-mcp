@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Checks the Kairos bundle.
-#   check.sh                 static: the yip file shape, and the embedded unit against deploy/systemd/sysmon-mcp.service
+#   check.sh                 static: the yip file shape, the embedded unit against deploy/systemd/sysmon-mcp.service,
+#                            the hook configs in deploy/hooks, and the hooks step run against temp roots
 #   check.sh --image <ref>   also inspect a built bundle image and run its run.sh against temp roots (needs docker)
-# Needs yq (mikefarah, v4).
+# Needs yq (mikefarah, v4). The hook configs in deploy/hooks are the only copy; the image build ships them, and --image
+# compares the shipped files with them.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -37,11 +39,12 @@ trap cleanup EXIT
 first=$(head -n 1 "$yaml")
 [[ $first == "#cloud-config" ]] || fail "the first line must be #cloud-config"
 
-# Shape: one boot step with one file and the three commands, in this order.
+# Shape: two boot steps. The first has one file and the three commands, in this order; the second (the opt-in hook
+# configs) has one command and no files.
 yq -e '
   .name == "sysmon-mcp" and
   (.stages | keys | length == 1) and
-  (.stages.boot | length == 1) and
+  (.stages.boot | length == 2) and
   (.stages.boot[0] | keys | sort | join(",")) == "commands,files,if,name,only_service_manager" and
   .stages.boot[0].only_service_manager == "systemd" and
   .stages.boot[0].if == "[ ! -f \"/run/cos/recovery_mode\" ]" and
@@ -55,6 +58,19 @@ yq -e '
   .stages.boot[0].commands[1] == "systemctl enable sysmon-mcp.service" and
   .stages.boot[0].commands[2] == "systemctl start --no-block sysmon-mcp.service"
 ' "$yaml" >/dev/null || fail "the yip file does not have the expected shape (stage, step, file path, commands)"
+yq -e '
+  (.stages.boot[1] | keys | sort | join(",")) == "commands,if,name,only_service_manager" and
+  .stages.boot[1].only_service_manager == "systemd" and
+  (.stages.boot[1].if | contains("[ ! -f \"/run/cos/recovery_mode\" ]")) and
+  (.stages.boot[1].if | contains("SYSMON_HOOKS=1")) and
+  (.stages.boot[1].commands | length == 1)
+' "$yaml" >/dev/null || fail "the hooks step of the yip file does not have the expected shape"
+# The env file may hold the token: the hooks step may only grep it, for SYSMON_HOOKS=1 and the SYSMON_LISTEN line.
+env_uses=$(yq -r '.stages.boot[1].if, .stages.boot[1].commands[0]' "$yaml" | grep -E 'envf|sysmon-mcp\.env' \
+  | grep -vE '^\[ ! -f "/run/cos/recovery_mode" \] && grep -qsx "SYSMON_HOOKS=1" /usr/local/etc/sysmon-mcp\.env$|^ *envf=/usr/local/etc/sysmon-mcp\.env$|^ *listen=\$\(grep -s -m1 .\^SYSMON_LISTEN=. "\$envf" \| cut -d= -f2- \|\| true\)$' || true)
+if [[ -n $env_uses ]]; then
+  fail "the hooks step touches the env file other than by grep of SYSMON_HOOKS / SYSMON_LISTEN"
+fi
 
 # Drift guard: the embedded unit may differ from the reference only by the header comment (everything before
 # [Unit]), the ExecStart line and the added EnvironmentFile line (right after the active SYSMON_LISTEN line).
@@ -78,6 +94,62 @@ if ! diff -u "$ref_unit" "$work/embedded.norm"; then
   fail "the embedded unit drifted from deploy/systemd/sysmon-mcp.service (diff above: reference vs embedded)"
 fi
 echo "ok: yip file shape and embedded unit"
+
+# Hook configs: valid JSON, every command points at the installed binary and carries no token.
+hooks_dir="$root/deploy/hooks"
+yq -p json -o json -e '
+  (([.hooks[][].hooks[].command] | length) == 3) and
+  ([.hooks[][].hooks[].command] | all_c(test("^/usr/local/bin/sysmon-mcp --hook claude (pre|post)-tool-use$"))) and
+  ((.hooks | keys | sort | join(",")) == "PostToolUse,PostToolUseFailure,PreToolUse") and
+  ([.hooks[][].matcher] | all_c(. == "*")) and ([.hooks[][].hooks[].timeout] | all_c(. > 0 and . <= 10))
+' "$hooks_dir/claude-managed-settings.json" >/dev/null || fail "deploy/hooks/claude-managed-settings.json is invalid or off the expected shape"
+yq -p json -o json -e '
+  (.version == 1) and ((.hooks | keys | sort | join(",")) == "postToolUse,preToolUse") and
+  (([.hooks[][].bash] | length) == 2) and (([.hooks[][].bash] | all_c(test("^/usr/local/bin/sysmon-mcp --hook copilot (pre|post)-tool-use$")))) and
+  ([.hooks[][].timeoutSec] | all_c(. > 0 and . <= 10)) and ([.hooks[][] | has("env")] | all_c(. == false))
+' "$hooks_dir/copilot-policy.json" >/dev/null || fail "deploy/hooks/copilot-policy.json is invalid or off the expected shape"
+! grep -qiE 'token|bearer' "$hooks_dir"/*.json || fail "a hook config mentions a token: it must come from SYSMON_TOKEN_FILE at install time"
+echo "ok: hook configs"
+
+# The hooks step run against a temp root (paths under /usr/local/share, /usr/local/etc and /etc are rewritten).
+run_hooks_step() { # <root> ; prints nothing, installs into <root>
+  local r=$1
+  yq -r '.stages.boot[1].commands[0]' "$yaml" \
+    | sed -e "s|/usr/local/share|$r&|g" -e "s|/usr/local/etc|$r&|g" -e "s|/etc/claude-code|$r&|g" -e "s|/etc/github-copilot|$r&|g" \
+    > "$work/hooks-step.sh"
+  sh "$work/hooks-step.sh"
+}
+seed_root() {
+  mkdir -p "$1/usr/local/share/sysmon-mcp/hooks" "$1/usr/local/etc"
+  cp "$hooks_dir"/*.json "$1/usr/local/share/sysmon-mcp/hooks/"
+}
+cl_out() { echo "$1/etc/claude-code/managed-settings.d/50-sysmon-mcp.json"; }
+co_out() { echo "$1/etc/github-copilot/policy.d/sysmon-mcp.json"; }
+# (1) no token file, no env file: the files equal the sources, mode 644, directories 755.
+h1="$work/hooks-1"; seed_root "$h1"
+run_hooks_step "$h1"
+cmp "$(cl_out "$h1")" "$hooks_dir/claude-managed-settings.json" || fail "hooks step (1): Claude file differs from the source"
+cmp "$(co_out "$h1")" "$hooks_dir/copilot-policy.json" || fail "hooks step (1): Copilot file differs from the source"
+[[ $(stat -c %a "$(cl_out "$h1")") == 644 && $(stat -c %a "$(co_out "$h1")") == 644 ]] || fail "hooks step (1): file mode is not 644"
+[[ $(stat -c %a "$h1/etc/claude-code/managed-settings.d") == 755 && $(stat -c %a "$h1/etc/github-copilot/policy.d") == 755 ]] \
+  || fail "hooks step (1): directory mode is not 755"
+# (2) token file and a custom listen address: env prefix for Claude, env field for Copilot, both still valid JSON.
+h2="$work/hooks-2"; seed_root "$h2"
+echo secret-token-value > "$h2/usr/local/etc/sysmon-mcp-hook.token"
+printf 'SYSMON_TOKEN=secret-token-value\nSYSMON_LISTEN=unix:///run/sysmon/sysmon.sock\nSYSMON_HOOKS=1\n' > "$h2/usr/local/etc/sysmon-mcp.env"
+run_hooks_step "$h2"
+tokpath="$h2/usr/local/etc/sysmon-mcp-hook.token"
+yq -p json -o json -e ".hooks.PreToolUse[0].hooks[0].command == \"SYSMON_TOKEN_FILE=$tokpath SYSMON_LISTEN=unix:///run/sysmon/sysmon.sock /usr/local/bin/sysmon-mcp --hook claude pre-tool-use\"" \
+  "$(cl_out "$h2")" >/dev/null || fail "hooks step (2): Claude command lacks the env prefix"
+yq -p json -o json -e ".hooks.preToolUse[0].env.SYSMON_TOKEN_FILE == \"$tokpath\" and .hooks.postToolUse[0].env.SYSMON_LISTEN == \"unix:///run/sysmon/sysmon.sock\" and .hooks.preToolUse[0].bash == \"/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use\"" \
+  "$(co_out "$h2")" >/dev/null || fail "hooks step (2): Copilot env field is wrong"
+! grep -q secret-token-value "$(cl_out "$h2")" "$(co_out "$h2")" || fail "hooks step (2): the token value leaked into a hook config"
+# (3) a SYSMON_LISTEN with shell metacharacters is ignored.
+h3="$work/hooks-3"; seed_root "$h3"
+printf 'SYSMON_LISTEN=tcp://x;touch /tmp/pwned\n' > "$h3/usr/local/etc/sysmon-mcp.env"
+run_hooks_step "$h3"
+cmp "$(cl_out "$h3")" "$hooks_dir/claude-managed-settings.json" || fail "hooks step (3): an unsafe SYSMON_LISTEN was used"
+echo "ok: hooks step (run against temp roots)"
 
 [[ -z $image ]] && exit 0
 
@@ -105,16 +177,22 @@ bad=$(awk '
     if (name == "run.sh" && mode == "-rwxr-xr-x") next
     if (name == "payload/sysmon-mcp" && mode == "-rwxr-xr-x") next
     if (name == "payload/90_sysmon-mcp.yaml" && mode == "-rw-r--r--") next
+    if (name == "payload/hooks/" && mode == "drwxr-xr-x") next
+    if (name == "payload/hooks/claude-managed-settings.json" && mode == "-rw-r--r--") next
+    if (name == "payload/hooks/copilot-policy.json" && mode == "-rw-r--r--") next
     print
   }' "$work/listing")
 [[ -z $bad ]] || fail "unexpected entries in the bundle image:"$'\n'"$bad"
-for f in run.sh payload/ payload/sysmon-mcp payload/90_sysmon-mcp.yaml; do
+for f in run.sh payload/ payload/sysmon-mcp payload/90_sysmon-mcp.yaml payload/hooks/ payload/hooks/claude-managed-settings.json payload/hooks/copilot-policy.json; do
   grep -q " ${f}\$" "$work/listing" || fail "missing ${f} in the bundle image"
 done
 
 mkdir "$work/x"
 tar -xf "$work/image.tar" -C "$work/x" run.sh payload
 cmp "$work/x/payload/90_sysmon-mcp.yaml" "$yaml" || fail "the yip file in the image differs from the repository copy"
+for h in claude-managed-settings.json copilot-policy.json; do
+  cmp "$work/x/payload/hooks/$h" "$hooks_dir/$h" || fail "the hook config $h in the image differs from deploy/hooks"
+done
 printed=$("$work/x/payload/sysmon-mcp" --version)
 echo "$printed"
 printed=${printed#sysmon-mcp }
@@ -133,6 +211,11 @@ expect_mode "$ra/usr/local/cloud-config/90_sysmon-mcp.yaml" 644
 expect_mode "$ra/usr/local/bin" 755
 expect_mode "$ra/usr/local/cloud-config" 700
 cmp "$ra/usr/local/cloud-config/90_sysmon-mcp.yaml" "$yaml" || fail "(a) installed yip file differs"
+for h in claude-managed-settings.json copilot-policy.json; do
+  cmp "$ra/usr/local/share/sysmon-mcp/hooks/$h" "$hooks_dir/$h" || fail "(a) installed hook config $h differs"
+  expect_mode "$ra/usr/local/share/sysmon-mcp/hooks/$h" 644
+done
+expect_mode "$ra/usr/local/share/sysmon-mcp/hooks" 755
 echo "ok: (a) empty root"
 
 # (b) existing cloud-config dir with mode 0770 and another file: mode and file stay.

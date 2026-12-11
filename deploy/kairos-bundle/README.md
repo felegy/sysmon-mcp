@@ -5,16 +5,17 @@ Image: `ghcr.io/felegy/sysmon-mcp-bundle` (multi-arch, same tags as the main ima
 
 ## What it contains
 
-Exactly three files in the image (`FROM scratch`, no OS):
+Exactly five files in the image (`FROM scratch`, no OS):
 
 | Path in the image | Purpose |
 |---|---|
 | `/run.sh` | the installer (POSIX sh), run by `kairos-agent` on the host |
 | `/payload/sysmon-mcp` | the Native AOT binary, installed to `/usr/local/bin/sysmon-mcp` (0755) |
-| `/payload/90_sysmon-mcp.yaml` | a yip file, installed to `/usr/local/cloud-config/` (0644); it writes the unit, enables and starts the service on every boot |
+| `/payload/90_sysmon-mcp.yaml` | a yip file, installed to `/usr/local/cloud-config/` (0644); it writes the unit, enables and starts the service on every boot, and (opt-in) installs the client hook configs |
+| `/payload/hooks/claude-managed-settings.json`, `/payload/hooks/copilot-policy.json` | the client hook configs from `deploy/hooks`, installed to `/usr/local/share/sysmon-mcp/hooks/` (0644); stored only, see [Client hooks](#client-hooks-opt-in) |
 
 `kairos-agent` extracts a `run://` bundle into a temp dir and runs `./run.sh` there. `run.sh` creates `/usr/local/bin`
-(0755) and `/usr/local/cloud-config` (0700) only if they are missing, never changes an existing directory, and writes each
+(0755), `/usr/local/cloud-config` (0700) and `/usr/local/share/sysmon-mcp/hooks` (0755) only if they are missing, never changes an existing directory, and writes each
 file atomically (a temp name, then `mv`), so it also works while the binary runs. On an immutable Kairos only `/usr/local`
 is persistent and writable (`/usr` is read-only, most of `/etc` is rebuilt at boot). The yip file recreates
 `/etc/systemd/system/sysmon-mcp.service` at each boot. Kairos reads `/usr/local/cloud-config/*.yaml` at boot.
@@ -72,6 +73,34 @@ Kairos image.
 The Unix-socket variant needs a static `sysmon` user and a drop-in; see the
 [main README](../../README.md#deployment-systemd). It is not wired in this bundle.
 
+## Client hooks (opt-in)
+
+The hooks make Claude Code and Copilot CLI ask the service for the health status on every tool call (a warning as
+context, a denial of heavy commands such as `docker` or `make` while the status is `critical`). See the
+[main README](../../README.md#client-hooks---hook) for what they do. The bundle only stores the two config files; the second
+boot step of the yip file installs them when `/usr/local/etc/sysmon-mcp.env` has the line
+
+```
+SYSMON_HOOKS=1
+```
+
+(only that exact line; the step reads the env file with `grep` for it and for the `SYSMON_LISTEN` line, nothing else, and
+never prints it). At that boot it writes, as root:root 0644 (directories 0755):
+
+- `/etc/claude-code/managed-settings.d/50-sysmon-mcp.json` (Claude Code managed settings: the agent user cannot disable them),
+- `/etc/github-copilot/policy.d/sysmon-mcp.json` (Copilot CLI policy hooks: root-owned, not group- or world-writable, cannot be disabled).
+
+`/etc` is rebuilt at every Kairos boot, so removing the line (or the bundle) and rebooting removes both files. The step
+does not run in recovery mode.
+
+**Token.** The config files are world-readable and never contain a token. If the service uses `SYSMON_TOKEN`, put the
+same token alone into `/usr/local/etc/sysmon-mcp-hook.token` (owner root, group = the agents' group, mode 0640, for
+example `install -m 0640 -o root -g <agent group> /dev/stdin /usr/local/etc/sysmon-mcp-hook.token`). You create it; the
+bundle does not. If the file exists at boot, the step adds `SYSMON_TOKEN_FILE=<path>` to the Claude command and to the
+`env` field of the Copilot hooks; if it does not, nothing is added (a hook with a missing token file fails without
+context). A custom `SYSMON_LISTEN=` line in the env file is passed on the same way (plain address characters only,
+anything else is ignored). Create or change the token file before the reboot that installs the hooks.
+
 ## Update
 
 Re-run `install-bundle` with the new tag, then `sudo systemctl restart sysmon-mcp`.
@@ -80,6 +109,7 @@ Re-run `install-bundle` with the new tag, then `sudo systemctl restart sysmon-mc
 
 ```bash
 sudo rm /usr/local/bin/sysmon-mcp /usr/local/cloud-config/90_sysmon-mcp.yaml
+sudo rm -r /usr/local/share/sysmon-mcp   # the stored hook configs; the ones in /etc disappear at the next boot
 sudo systemctl disable --now sysmon-mcp
 sudo rm /etc/systemd/system/sysmon-mcp.service
 sudo systemctl daemon-reload
@@ -103,7 +133,7 @@ Add `-H "Authorization: Bearer <token>"` to the curl if `SYSMON_TOKEN` is set.
 ## Check the bundle (development)
 
 ```bash
-bash deploy/kairos-bundle/check.sh                                   # yip file shape and unit drift (needs yq v4)
+bash deploy/kairos-bundle/check.sh                                   # yip file shape, unit drift, hook configs, hooks step (needs yq v4)
 docker build -f deploy/kairos-bundle/Dockerfile -t sysmon-mcp-bundle .   # from the repo root
-bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # exactly the three files; run.sh against temp roots
+bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # exactly the five files; run.sh against temp roots
 ```

@@ -94,3 +94,43 @@ stages:
         - systemctl daemon-reload
         - systemctl enable sysmon-mcp.service
         - systemctl start --no-block sysmon-mcp.service
+    - name: "Install the client hook configs (opt-in: SYSMON_HOOKS=1)"
+      # Only when /usr/local/etc/sysmon-mcp.env has the line SYSMON_HOOKS=1. grep -q prints nothing, and the file
+      # (which may hold the token) is never read otherwise here. /etc is rebuilt at every boot, so removing the line
+      # and rebooting removes the hook configs. Not in recovery mode.
+      if: '[ ! -f "/run/cos/recovery_mode" ] && grep -qsx "SYSMON_HOOKS=1" /usr/local/etc/sysmon-mcp.env'
+      only_service_manager: "systemd"
+      # The hook commands carry no token. When the token file exists, SYSMON_TOKEN_FILE is added (in the command string
+      # for Claude Code, whose command runs in a shell; in the env field for Copilot CLI). A hook whose token file is
+      # missing would fail without context, so the variable is only set for an existing file. A non-default
+      # SYSMON_LISTEN (its line only, a plain address) is passed the same way. Needs a root run (yip): files are
+      # created root:root.
+      commands:
+        - |
+          set -eu
+          hooks=/usr/local/share/sysmon-mcp/hooks
+          envf=/usr/local/etc/sysmon-mcp.env
+          tok=/usr/local/etc/sysmon-mcp-hook.token
+          cl=""
+          co=""
+          if [ -f "$tok" ]; then
+            cl="SYSMON_TOKEN_FILE=$tok "
+            co="\"SYSMON_TOKEN_FILE\": \"$tok\""
+          fi
+          listen=$(grep -s -m1 '^SYSMON_LISTEN=' "$envf" | cut -d= -f2- || true)
+          case "$listen" in
+            *[!]A-Za-z0-9:/._[-]*) listen="" ;;
+          esac
+          if [ -n "$listen" ]; then
+            cl="${cl}SYSMON_LISTEN=$listen "
+            co="${co:+$co, }\"SYSMON_LISTEN\": \"$listen\""
+          fi
+          envjson=""
+          if [ -n "$co" ]; then envjson="\"env\": {$co}, "; fi
+          install -d -m 0755 /etc/claude-code /etc/claude-code/managed-settings.d /etc/github-copilot /etc/github-copilot/policy.d
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          sed "s|\"command\": \"/usr/local/bin/|\"command\": \"${cl}/usr/local/bin/|" "$hooks/claude-managed-settings.json" > "$tmp"
+          install -m 0644 "$tmp" /etc/claude-code/managed-settings.d/50-sysmon-mcp.json
+          sed "s|\"timeoutSec\"|${envjson}\"timeoutSec\"|" "$hooks/copilot-policy.json" > "$tmp"
+          install -m 0644 "$tmp" /etc/github-copilot/policy.d/sysmon-mcp.json
