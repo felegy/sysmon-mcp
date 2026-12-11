@@ -62,7 +62,7 @@ internal sealed class TestRig : IDisposable
         var runner = new FakeRunner(file => file == "systemctl"
             ? new CommandResult(true, "active")
             : new CommandResult(true, "earlyoom: mem avail 5000 MiB\nearlyoom: ok"));
-        var real = ToolRegistry.Create(reader, new EarlyOomReader(runner), Health, Monitor, Time);
+        var real = ToolRegistry.Create(reader, new EarlyOomReader(runner), Health, Monitor, Time, d => Time.Advance(d));
         Registry = extraTool is null ? real : new ToolRegistry([.. real.Tools, extraTool]);
         Server = new McpServer(Registry, Health, "9.9.9");
     }

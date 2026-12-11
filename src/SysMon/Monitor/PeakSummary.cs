@@ -13,4 +13,5 @@ public sealed record PeakSummary(
     IReadOnlyList<Transition> Transitions,
     double? MaxPsiIoFullAvg10 = null,
     double? MinDiskAvailablePct = null,
-    string? MinDiskMount = null);
+    string? MinDiskMount = null,
+    IReadOnlyList<ContainerPeak>? Containers = null);

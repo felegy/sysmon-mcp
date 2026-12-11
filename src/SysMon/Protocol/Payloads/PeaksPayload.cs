@@ -21,6 +21,19 @@ public static class PeaksPayload
         else w.WriteString("min_disk_mount", s.MinDiskMount);
         w.WriteString("worst_status", s.WorstStatus.ToWire());
         PayloadUtil.Long(w, "kernel_oom_kills", s.KernelOomKills);
+        w.WriteStartArray("containers");
+        foreach (var c in s.Containers ?? [])
+        {
+            w.WriteStartObject();
+            w.WriteString("id", c.Id);
+            w.WriteString("kind", c.Kind);
+            w.WriteString("runtime", c.Runtime);
+            PayloadUtil.Number(w, "cpu_pct_max", c.CpuPctMax);
+            PayloadUtil.Number(w, "memory_peak_mib", c.MemoryPeakBytes / (1024.0 * 1024));
+            w.WriteString("last_seen", PayloadUtil.Iso(c.LastSeen));
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
         w.WriteStartArray("transitions");
         foreach (var t in s.Transitions)
         {

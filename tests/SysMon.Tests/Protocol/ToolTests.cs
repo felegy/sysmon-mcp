@@ -321,7 +321,7 @@ public sealed class ToolTests : IDisposable
         Directory.CreateDirectory(empty);
         try
         {
-            var result = new ContainersTool(new MetricsReader(new ProcFs(empty))).Run(null);
+            var result = new ContainersTool(new MetricsReader(new ProcFs(empty)), null, TimeProvider.System).Run(null);
             using var d = JsonDocument.Parse(JsonOut.Write(Assert.IsType<ToolOk>(result).Write));
             Assert.Equal(0, d.RootElement.GetProperty("containers_total").GetInt32());
             Assert.Equal(0, d.RootElement.GetProperty("containers").GetArrayLength());

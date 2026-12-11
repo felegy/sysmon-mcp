@@ -14,9 +14,10 @@ public sealed class ToolRegistry(IReadOnlyList<ITool> tools)
         return null;
     }
 
-    /// <summary>The ten sysmon tools in their fixed order. <paramref name="monitor"/> is null outside server mode.</summary>
+    /// <summary>The ten sysmon tools in their fixed order. <paramref name="monitor"/> is null outside server mode. <paramref name="sleep"/> is the pause of the sampled container rates (tests inject one).</summary>
     public static ToolRegistry Create(
-        MetricsReader reader, EarlyOomReader earlyOom, HealthService health, HealthMonitor? monitor, TimeProvider time) =>
+        MetricsReader reader, EarlyOomReader earlyOom, HealthService health, HealthMonitor? monitor, TimeProvider time,
+        Action<TimeSpan>? sleep = null) =>
         new([
             new HealthTool(health),
             new MemoryTool(reader),
@@ -27,6 +28,6 @@ public sealed class ToolRegistry(IReadOnlyList<ITool> tools)
             new EarlyOomTool(reader, earlyOom),
             new PeaksTool(monitor, time),
             new DiskTool(reader),
-            new ContainersTool(reader),
+            new ContainersTool(reader, monitor?.Containers, time, sleep),
         ]);
 }

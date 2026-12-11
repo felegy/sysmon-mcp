@@ -10,7 +10,8 @@ public sealed class HealthMonitor(
     PeakRing peaks,
     TimeProvider time,
     int calmSamplesRequired = 5,
-    Action<Exception>? onError = null)
+    Action<Exception>? onError = null,
+    ContainerWatcher? containers = null)
 {
     private readonly Hysteresis _hysteresis = new(calmSamplesRequired);
     private volatile HealthSnapshot? _current;
@@ -19,6 +20,9 @@ public sealed class HealthMonitor(
     public HealthSnapshot? Current => _current;
 
     public PeakRing Peaks => peaks;
+
+    /// <summary>Feeds container rates and peaks on each tick; null if container data is not collected.</summary>
+    public ContainerWatcher? Containers => containers;
 
     /// <summary>
     /// Raised synchronously on the tick thread, once per effective status change. Handlers must not block (the push
@@ -34,6 +38,7 @@ public sealed class HealthMonitor(
             var s = sample();
             var raw = HealthAssessor.Assess(s, thresholds);
             peaks.Add(s, raw.Status);
+            containers?.Observe(s.At);
 
             var before = _hysteresis.Current;
             var changed = _hysteresis.Step(raw.Status);

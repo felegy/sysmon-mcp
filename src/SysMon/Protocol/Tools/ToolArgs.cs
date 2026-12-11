@@ -18,4 +18,15 @@ internal static class ToolArgs
             return (def, $"argument '{name}' must be an integer");
         return (Math.Clamp(n, min, max), null);
     }
+
+    /// <summary>An optional string argument that must be one of <paramref name="allowed"/>; absent or null gives the default.</summary>
+    public static (string Value, string? Error) OptionalEnum(JsonElement? args, string name, string def, params string[] allowed)
+    {
+        if (args is not { ValueKind: JsonValueKind.Object } a || !a.TryGetProperty(name, out var v)
+            || v.ValueKind == JsonValueKind.Null)
+            return (def, null);
+
+        if (v.ValueKind == JsonValueKind.String && v.GetString() is { } s && Array.IndexOf(allowed, s) >= 0) return (s, null);
+        return (def, $"argument '{name}' must be one of: {string.Join(", ", allowed)}");
+    }
 }

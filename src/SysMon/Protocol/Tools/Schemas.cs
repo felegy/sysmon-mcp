@@ -60,15 +60,15 @@ internal static class Schemas
 
     public static readonly string PeaksOutput = Q(
         "{'type':'object','properties':{'window_s':{'type':'integer'},'sample_count':{'type':'integer'},'min_ram_available_pct':{'type':['number','null']},'min_ram_available_mib':{'type':['integer','null']},'min_swap_free_pct':{'type':['number','null']},'max_psi_some_avg10':{'type':['number','null']},'max_psi_full_avg10':{'type':['number','null']},'max_psi_io_full_avg10':{'type':['number','null']},'min_disk_avail_pct':{'type':['number','null']},'min_disk_mount':{'type':['string','null']},'worst_status':" + Status
-        + ",'kernel_oom_kills':{'type':['integer','null']},'transitions':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'from':" + Status
+        + ",'kernel_oom_kills':{'type':['integer','null']},'containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string','enum':['container','daemon']},'runtime':{'type':'string'},'cpu_pct_max':{'type':['number','null']},'memory_peak_mib':{'type':'number'},'last_seen':{'type':'string','format':'date-time'}},'required':['id','kind','runtime','cpu_pct_max','memory_peak_mib','last_seen']}},'transitions':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'from':" + Status
         + ",'to':" + Status
-        + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','max_psi_io_full_avg10','min_disk_avail_pct','min_disk_mount','worst_status','kernel_oom_kills','transitions']}");
+        + ",'reasons':{'type':'array','items':{'type':'string'}}},'required':['at','from','to','reasons']}}},'required':['window_s','sample_count','min_ram_available_pct','min_ram_available_mib','min_swap_free_pct','max_psi_some_avg10','max_psi_full_avg10','max_psi_io_full_avg10','min_disk_avail_pct','min_disk_mount','worst_status','kernel_oom_kills','containers','transitions']}");
 
     public static readonly string DiskOutput = Q(
         "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','error']}}},'required':['mounts']}");
 
     public static readonly string ContainersInput = Q(
-        "{'type':'object','properties':{'limit':{'type':'integer','description':'How many rows to return (clamped to 1..50).','default':20,'minimum':1,'maximum':50}},'additionalProperties':false}");
+        "{'type':'object','properties':{'limit':{'type':'integer','description':'How many rows to return (clamped to 1..50).','default':20,'minimum':1,'maximum':50},'sort':{'type':'string','description':'Order of the rows: memory (current), cpu (cpu_pct) or io (read + write MiB/s).','enum':['memory','cpu','io'],'default':'memory'}},'additionalProperties':false}");
 
     private const string Pressure =
         "{'type':['object','null'],'properties':{'some_avg10':{'type':['number','null']},'full_avg10':{'type':['number','null']}},'required':['some_avg10','full_avg10']}";
@@ -76,10 +76,11 @@ internal static class Schemas
     private const string ContainerNum = "{'type':['number','null']}";
 
     public static readonly string ContainersOutput = Q(
-        "{'type':'object','properties':{'cgroup_version':{'type':['integer','null']},'containers_total':{'type':'integer'},'containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string','enum':['container','daemon']},'runtime':{'type':'string'},'cgroup':{'type':'string'},"
+        "{'type':'object','properties':{'cgroup_version':{'type':['integer','null']},'containers_total':{'type':'integer'},'rate_window_ms':{'type':'integer'},'rate_source':{'type':'string','enum':['monitor','sampled']},'containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string','enum':['container','daemon']},'runtime':{'type':'string'},'cgroup':{'type':'string'},"
         + "'memory_current_mib':" + ContainerNum + ",'memory_peak_mib':" + ContainerNum + ",'memory_max_mib':" + ContainerNum + ",'memory_pct_of_host':" + ContainerNum
         + ",'oom_events':{'type':['integer','null']},'oom_kills':{'type':['integer','null']},'pids':{'type':['integer','null']},'cpu_usage_sec':" + ContainerNum
         + ",'io_read_mib':" + ContainerNum + ",'io_write_mib':" + ContainerNum
+        + ",'cpu_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum
         + ",'psi':{'type':'object','properties':{'cpu':" + Pressure + ",'memory':" + Pressure + ",'io':" + Pressure + "},'required':['cpu','memory','io']},'main_process':{'type':['string','null']}},"
-        + "'required':['id','kind','runtime','cgroup','memory_current_mib','memory_peak_mib','memory_max_mib','memory_pct_of_host','oom_events','oom_kills','pids','cpu_usage_sec','io_read_mib','io_write_mib','psi','main_process']}},'note':{'type':['string','null']}},'required':['cgroup_version','containers_total','containers','note']}");
+        + "'required':['id','kind','runtime','cgroup','memory_current_mib','memory_peak_mib','memory_max_mib','memory_pct_of_host','oom_events','oom_kills','pids','cpu_usage_sec','io_read_mib','io_write_mib','cpu_pct','io_read_mib_s','io_write_mib_s','psi','main_process']}},'note':{'type':['string','null']}},'required':['cgroup_version','containers_total','rate_window_ms','rate_source','containers','note']}");
 }
