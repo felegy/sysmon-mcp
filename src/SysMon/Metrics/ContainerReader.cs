@@ -1,16 +1,22 @@
 namespace SysMon.Metrics;
 
 /// <summary>
-/// Per-container usage from cgroup v2 files only (no Docker socket). Walks /sys/fs/cgroup down to <see cref="MaxDepth"/>
-/// levels (symlinks skipped); a directory recognised as a container is not descended into. The docker.service and
-/// containerd.service units under system.slice are added as "daemon" rows (the daemon processes themselves). BuildKit RUN
-/// steps have their own transient cgroups named "&lt;slice&gt;:docker:&lt;buildid&gt;"; they are "build" rows with the id
+/// Per-container usage from cgroup v2 files only (no Docker socket). Walks /sys/fs/cgroup breadth-first down to
+/// <see cref="MaxDepth"/> levels and at most <see cref="MaxDirectories"/> directories per read (symlinks skipped, children
+/// in ordinal order, so a truncated walk is deterministic). Breadth-first, so the shallow system.slice and
+/// user@&lt;uid&gt;.service levels are reached before a wide subtree can use up the cap. When the cap is hit the walk stops
+/// and the snapshot note says so. A directory recognised as a container or build scope is not descended into.
+/// Depth 6 covers rootless runtimes: /user.slice/user-1000.slice/user@1000.service/user.slice/libpod-&lt;id&gt;.scope is level 5.
+/// Daemon rows: docker.service and containerd.service under /system.slice (ids "docker.service", "containerd.service") and
+/// under /user.slice/user-&lt;uid&gt;.slice/user@&lt;uid&gt;.service/app.slice (ids "docker.service@uid&lt;uid&gt;", ...).
+/// BuildKit RUN steps have their own transient cgroups named "&lt;slice&gt;:docker:&lt;buildid&gt;"; they are "build" rows with the id
 /// "build:&lt;buildid&gt;" and exist only while the step runs.
 /// Only proc/&lt;pid&gt;/comm is read for processes, never cmdline or environ.
 /// </summary>
 public sealed class ContainerReader(ProcFs fs)
 {
-    public const int MaxDepth = 4;
+    public const int MaxDepth = 6;
+    public const int MaxDirectories = 2000;
     private const int MaxChildDirsForMain = 8;
     private const string Root = "sys/fs/cgroup";
 
@@ -24,29 +30,60 @@ public sealed class ContainerReader(ProcFs fs)
 
         var memTotal = MemTotalBytes();
         var rows = new List<ContainerUsage>();
-        Walk("", 0, memTotal, rows);
+        var truncated = Walk(memTotal, rows);
 
-        foreach (var (unit, runtime) in new[] { ("docker.service", "docker"), ("containerd.service", "containerd") })
+        foreach (var (unit, runtime) in Daemons)
         {
             var path = "/system.slice/" + unit;
             if (fs.DirectoryExists(Root + path)) rows.Add(Measure(unit, "daemon", runtime, path, memTotal));
         }
-        return new ContainerSnapshot(2, rows, null);
+        // Rootless daemons live in the user's systemd manager.
+        foreach (var user in fs.SubDirectories(Root + "/user.slice"))
+        {
+            var uid = UserSliceUid(user);
+            if (uid is null) continue;
+            foreach (var (unit, runtime) in Daemons)
+            {
+                var path = $"/user.slice/{user}/user@{uid}.service/app.slice/{unit}";
+                if (fs.DirectoryExists(Root + path)) rows.Add(Measure($"{unit}@uid{uid}", "daemon", runtime, path, memTotal));
+            }
+        }
+        return new ContainerSnapshot(2, rows, truncated ? $"cgroup walk truncated after {MaxDirectories} directories; some containers may be missing" : null);
     }
 
-    private void Walk(string relative, int depth, long? memTotal, List<ContainerUsage> rows)
+    private static readonly (string Unit, string Runtime)[] Daemons = [("docker.service", "docker"), ("containerd.service", "containerd")];
+
+    // "user-1000.slice" -> "1000"; anything else (or a non-numeric uid) -> null.
+    private static string? UserSliceUid(string name)
     {
-        if (depth >= MaxDepth) return;
-        foreach (var name in fs.SubDirectories(relative.Length == 0 ? Root : Root + relative))
+        if (!name.StartsWith("user-", StringComparison.Ordinal) || !name.EndsWith(".slice", StringComparison.Ordinal)) return null;
+        var uid = name["user-".Length..^".slice".Length];
+        return uid.Length is > 0 and <= 10 && uid.All(char.IsAsciiDigit) ? uid : null;
+    }
+
+    // Breadth-first; returns true when the directory cap stopped the walk.
+    private bool Walk(long? memTotal, List<ContainerUsage> rows)
+    {
+        var visited = 0;
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue(("", 0));
+        while (queue.Count > 0)
         {
-            var path = relative + "/" + name;
-            if (CgroupParser.IdentifyBuild(name) is { } build)
-                rows.Add(Measure("build:" + build, "build", "docker", path, memTotal));
-            else if (CgroupParser.Identify(path) is { } c)
-                rows.Add(Measure(c.Id, "container", c.Runtime, path, memTotal));
-            else
-                Walk(path, depth + 1, memTotal, rows);
+            var (relative, depth) = queue.Dequeue();
+            foreach (var name in fs.SubDirectories(Root + relative))
+            {
+                if (visited >= MaxDirectories) return true;
+                visited++;
+                var path = relative + "/" + name;
+                if (CgroupParser.IdentifyBuild(name) is { } build)
+                    rows.Add(Measure("build:" + build, "build", "docker", path, memTotal));
+                else if (CgroupParser.Identify(path) is { } c)
+                    rows.Add(Measure(c.Id, "container", c.Runtime, path, memTotal));
+                else if (depth + 1 < MaxDepth)
+                    queue.Enqueue((path, depth + 1));
+            }
         }
+        return false;
     }
 
     private ContainerUsage Measure(string id, string kind, string runtime, string path, long? memTotal)
