@@ -5,7 +5,8 @@ namespace SysMon.Tests.Monitor;
 
 public sealed class HealthAssessorTests
 {
-    private static Assessment A(Sample s, Thresholds? t = null) => HealthAssessor.Assess(s, t ?? Thresholds.Default);
+    private static Assessment A(Sample s, Thresholds? t = null, bool ioActive = false) =>
+        HealthAssessor.Assess(s, t ?? Thresholds.Default, ioActive);
 
     [Fact]
     public void Healthy_sample_is_ok_without_reasons()
@@ -208,11 +209,50 @@ public sealed class HealthAssessorTests
     }
 
     [Fact]
-    public void Io_avg60_alone_holds_the_warning_with_its_own_reason()
+    public void Io_avg60_alone_holds_an_active_warning_with_its_own_reason()
     {
-        var a = A(Make(ioFull: 6.15, ioFull60: 10.95));
+        var a = A(Make(ioFull: 6.15, ioFull60: 10.95), ioActive: true);
         Assert.Equal(HealthStatus.Warn, a.Status);
         Assert.Equal(["IO PSI full avg60=11.0 (> 10), avg10=6.2", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.True(a.IoWarning);
+    }
+
+    [Fact]
+    public void Io_avg60_alone_never_starts_a_warning()
+    {
+        var a = A(Make(ioFull: 3.2, ioFull60: 10.7));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.Empty(a.Notes);
+        Assert.False(a.IoWarning);
+        Assert.False(a.IoPsiWithoutDiskActivity);
+    }
+
+    [Fact]
+    public void Io_avg10_starts_a_warning_whether_or_not_one_is_active()
+    {
+        foreach (var active in new[] { false, true })
+        {
+            var a = A(Make(ioFull: 12.25, ioFull60: 30), ioActive: active);
+            Assert.Equal(["IO PSI full avg10=12.3 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        }
+    }
+
+    [Fact]
+    public void Memory_only_warning_does_not_let_avg60_create_an_io_reason()
+    {
+        var m = new HealthMonitor(
+            new Queue<Sample>([
+                Make(availablePct: 15),
+                Make(availablePct: 15, ioFull: 3, ioFull60: 20),
+            ]).Dequeue, Thresholds.Default, new PeakRing(10), new ManualTimeProvider(T0));
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.False(m.Current.IoWarnActive);
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.DoesNotContain(m.Current.Raw.Reasons, r => r.StartsWith("IO PSI", StringComparison.Ordinal));
+        Assert.False(m.Current.Raw.IoWarning);
     }
 
     [Fact]
@@ -229,7 +269,7 @@ public sealed class HealthAssessorTests
     [InlineData(0, 0, HealthStatus.Ok)]
     public void Io_avg60_boundary_is_strictly_greater(double avg10, double avg60, HealthStatus expected)
     {
-        var a = A(Make(ioFull: avg10, ioFull60: avg60));
+        var a = A(Make(ioFull: avg10, ioFull60: avg60), ioActive: true);
         Assert.Equal(expected, a.Status);
         if (expected == HealthStatus.Ok) Assert.Empty(a.Reasons);
     }

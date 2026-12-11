@@ -20,10 +20,14 @@ public sealed record HealthReport(
 /// <summary>Combines a fresh sample with the monitor's state into the payload of the health tool and resource.</summary>
 public sealed class HealthService(Sampler sampler, Thresholds thresholds, HealthMonitor? monitor)
 {
+    /// <summary>
+    /// The avg60 IO rule only keeps a warning the monitor already has, so without a monitor (a standalone --check) only
+    /// the avg10 rule applies.
+    /// </summary>
     public HealthReport Check()
     {
         var sample = sampler.Take(freshDisks: true);
-        var fresh = HealthAssessor.Assess(sample, thresholds);
+        var fresh = HealthAssessor.Assess(sample, thresholds, monitor?.Current?.IoWarnActive ?? false);
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 
