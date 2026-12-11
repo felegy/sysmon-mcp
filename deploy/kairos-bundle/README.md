@@ -40,10 +40,10 @@ A bundle runs once, when it is installed; its files then persist in `/usr/local`
 
 ```bash
 # online
-sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.3
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.4
 
 # offline: docker save the image, copy the tarball, install it (flags go before the target)
-docker save -o bundle.tar ghcr.io/felegy/sysmon-mcp-bundle:0.2.3
+docker save -o bundle.tar ghcr.io/felegy/sysmon-mcp-bundle:0.2.4
 sudo kairos-agent install-bundle --local-file run:///path/to/bundle.tar
 ```
 
@@ -52,7 +52,7 @@ Or in the cloud-config, at first boot (or under `install:`):
 ```yaml
 bundles:
   - targets:
-      - run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.3
+      - run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.4
 ```
 
 The yip file runs at boot, so the service is written and started at the next boot: reboot after installing.

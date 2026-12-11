@@ -7,7 +7,7 @@ earlyoom) to AI coding agents such as **Claude Code** and **GitHub Copilot CLI**
 when the health status changes. Agents can then reduce parallel work (Docker containers, builds, test suites)
 **before** earlyoom kills it.
 
-It is a single **.NET 10 Native AOT** binary with no runtime dependencies (version 0.2.3, see
+It is a single **.NET 10 Native AOT** binary with no runtime dependencies (version 0.2.4, see
 [`src/SysMon/SysMon.csproj`](src/SysMon/SysMon.csproj)). It runs as a hardened **systemd system service**, so the
 unprivileged agent user cannot stop it or tamper with it.
 
@@ -295,7 +295,7 @@ The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (nex
 do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
 
 Measured on x64 (approximate): binary **3.5 MiB** (3,667,528 bytes), idle **RSS about 7 MB** (HTTP mode, a few seconds after
-start, no clients). `--version` prints `0.2.3`, plus `+<git commit>` when built in a git checkout.
+start, no clients). `--version` prints `0.2.4`, plus `+<git commit>` when built in a git checkout.
 
 ```bash
 dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)
@@ -506,7 +506,7 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 `/usr/local/cloud-config`, which writes the unit and starts the service at every boot:
 
 ```bash
-sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.3
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.2.4
 ```
 
 A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
