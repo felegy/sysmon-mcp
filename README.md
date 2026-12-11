@@ -48,7 +48,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest block device, `null` without data), `io_psi_without_disk_activity` (`true` when IO PSI is high but the disks are idle, see below), `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
@@ -133,10 +133,31 @@ consequence is that **container names are not available**, only ids. Match a row
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
-| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg60` holds the warning through short dips of `avg10` under sustained load, so it does not flap, and it clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
+| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`), **and** a disk is busy (`io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg60` holds the warning through short dips of `avg10` under sustained load, so it does not flap, and it clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
 | A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
+
+**IO pressure only counts while a disk is busy.** PSI counts every task that waits for I/O as stalled, and a task
+parked in `io_uring` (terminals such as Ghostty, editors, runtimes) counts too, even when no disk does any work. That
+once kept `health` at `warn` on an idle laptop (`IO PSI full avg10=90.9`, disks idle). So the IO rows above raise the
+warning only if the busiest block device is at least `io_busy_min` percent busy (default 20):
+
+- Utilisation is the delta of `io_ticks` (milliseconds with I/O in flight, `/proc/diskstats` field 13) divided by the
+  elapsed wall time, per device, clamped to 0..100, and the **maximum** over the devices is used (so stacked devices
+  such as dm-crypt on NVMe never double count). A counter that went backwards is skipped. Only whole disks count: the
+  names that exist in `/sys/block` (no partitions); `zram*`, `loop*` and `ram*` are skipped. `dm-*` and `md*` are kept
+  (they are in `/sys/block`).
+- The monitor keeps the previous `diskstats` observation (and the busy value of each tick for 60 s). `health` and
+  `--check` reuse a monitor observation younger than 3 s, otherwise they read twice, 500 ms apart.
+- The `avg10` rule needs a busy disk within the last **10 s**. The `avg60` hold needs one within the last **60 s**.
+  The hold exists to bridge short dips of `avg10` during sustained load, and in a dip the disk may already be idle, so
+  "busy right now" would defeat it; a machine whose only pressure is io_uring never has a busy minute and never warns,
+  and the hold ends once a full minute without disk activity has passed.
+- When the PSI condition holds but the disks are idle, status is not raised: `io_psi_without_disk_activity` is `true`
+  and `notes` says `IO PSI full avg10=90.9 but disks idle (busy 0.3% < 20%): likely io_uring or other non-disk waits; not counted`.
+- If `/proc/diskstats` cannot be read, there is no eligible device, or no window has been measured yet, the PSI alone
+  decides, as before (nothing is suppressed silently; `disk_busy_pct` is `null`). `io_busy_min=0` turns the gate off.
 
 The comparisons are strict (`>` for PSI, `<` for RAM, swap and disks). The status is the worst of all matching rows.
 Reasons show one decimal rounded away from the limit, so the text never contradicts the rule (for example
@@ -179,6 +200,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
 | `io_full_warn` | 10 | `warn` when IO PSI `full avg10` or `full avg60` is above this (warn only) |
+| `io_busy_min` | 20 | IO PSI only counts while the busiest block device is at least this percent busy (0 turns the gate off) |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
 | `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
@@ -197,7 +219,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=20
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -641,7 +663,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 731 unit tests (xUnit): `/proc` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 768 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

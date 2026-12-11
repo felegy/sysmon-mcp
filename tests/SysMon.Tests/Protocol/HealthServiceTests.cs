@@ -16,6 +16,20 @@ public sealed class HealthServiceTests
         [.. d.RootElement.GetProperty("reasons").EnumerateArray().Select(e => e.GetString()!)];
 
     [Fact]
+    public void Payload_carries_notes_disk_busy_and_the_idle_flag()
+    {
+        var sample = SampleBuilder.Make(ioFull: 90.9, busy: new DiskBusy(0.34, 0.34, 0.34));
+        var a = HealthAssessor.Assess(sample, Thresholds.Default);
+        var report = new HealthReport(a.Status, a.Status, null, a.Reasons, sample, a.Notes, a.IoPsiWithoutDiskActivity);
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.HealthPayload.Write(w, report)));
+        var root = d.RootElement;
+        Assert.Equal("ok", root.GetProperty("status").GetString());
+        Assert.Equal(0.3, root.GetProperty("disk_busy_pct").GetDouble());
+        Assert.True(root.GetProperty("io_psi_without_disk_activity").GetBoolean());
+        Assert.Contains("disks idle", Assert.Single(root.GetProperty("notes").EnumerateArray()).GetString());
+    }
+
+    [Fact]
     public void Without_a_monitor_status_is_the_fresh_status_and_monitor_status_is_null()
     {
         using var rig = new TestRig(calmRoot: true);

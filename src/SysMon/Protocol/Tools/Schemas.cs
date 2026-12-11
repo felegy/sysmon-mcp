@@ -34,11 +34,12 @@ internal static class Schemas
     public static readonly string HealthOutput = Q(
         "{'type':'object','properties':{'status':" + Status
         + ",'fresh_status':" + Status
-        + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'memory':" + MemoryOrNull
+        + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'notes':{'type':'array','items':{'type':'string'},'description':'Informational lines that never change the status'},'memory':" + MemoryOrNull
         + ",'psi_memory':" + PsiResourceOrNull
         + ",'psi_io':" + PsiResourceOrNull
+        + ",'disk_busy_pct':{'type':['number','null'],'description':'Utilisation 0..100 of the busiest block device (io_ticks), null without data'},'io_psi_without_disk_activity':{'type':'boolean','description':'IO PSI is above io_full_warn but the disks are below io_busy_min, so it is not counted'}"
         + ",'disks':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'avail_pct':{'type':['number','null']},'avail_mib':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'docker_data':{'type':'boolean'}},'required':['mount','avail_pct','avail_mib','inodes_free_pct','docker_data']}}"
-        + ",'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','memory','psi_memory','psi_io','disks','sampled_at']}");
+        + ",'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','notes','memory','psi_memory','psi_io','disk_busy_pct','io_psi_without_disk_activity','disks','sampled_at']}");
 
     public static readonly string MemoryOutput = Q(Memory);
 

@@ -23,6 +23,29 @@ public sealed class ThresholdsTests
     }
 
     [Fact]
+    public void Io_busy_min_defaults_to_20_and_parses_within_0_to_100()
+    {
+        Assert.Equal(20, Thresholds.Default.IoBusyMin);
+        var (v, errors) = Thresholds.Parse("io_busy_min=35.5");
+        Assert.Empty(errors);
+        Assert.Equal(35.5, v.IoBusyMin);
+        Assert.Equal(0, Thresholds.Parse("io_busy_min=0").Value.IoBusyMin);
+        Assert.Equal(100, Thresholds.Parse("io_busy_min=100").Value.IoBusyMin);
+    }
+
+    [Theory]
+    [InlineData("io_busy_min=101")]
+    [InlineData("io_busy_min=-1")]
+    [InlineData("io_busy_min=x")]
+    [InlineData("io_busy_min=")]
+    public void Bad_io_busy_min_keeps_the_default_and_reports(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Equal(20, v.IoBusyMin);
+        Assert.Single(errors);
+    }
+
+    [Fact]
     public void Parses_all_keys_with_whitespace()
     {
         var (v, errors) = Thresholds.Parse(" ram_warn = 30 , ram_crit=5,swap_warn=25.5, psi_some_warn=40,psi_full_crit =12 ");

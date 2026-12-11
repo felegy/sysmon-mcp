@@ -10,6 +10,7 @@ public sealed class HealthTool(HealthService health) : ITool
 
     public string Description =>
         "Overall memory health of this machine: status (ok, warn, critical), the reasons, a memory summary and memory pressure. "
+        + "IO pressure only counts while a disk is busy (disk_busy_pct >= io_busy_min); otherwise io_psi_without_disk_activity is true and a note explains it. "
         + "Call this first, and before starting heavy parallel work.";
 
     public string InputSchema => Schemas.NoArgs;
