@@ -127,7 +127,7 @@ consequence is that **container names are not available**, only ids. Match a row
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
-| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg60` holds the warning through short dips of `avg10` under sustained load, so it does not flap, and it clears about a minute after the load ends |
+| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg60` holds the warning through short dips of `avg10` under sustained load, so it does not flap, and it clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
 | A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
