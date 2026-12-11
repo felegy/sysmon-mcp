@@ -50,6 +50,8 @@ public static class HealthPayload
         }
 
         PayloadUtil.Number(w, "disk_busy_pct", report.Sample.DiskBusy?.Latest);
+        PayloadUtil.Number(w, "disk_queue_depth", report.Sample.DiskBusy?.QueueLatest, 2);
+        PayloadUtil.Number(w, "disk_window_s", report.Sample.DiskBusy?.WindowSeconds);
         w.WriteBoolean("io_psi_without_disk_activity", report.IoPsiWithoutDiskActivity);
 
         w.WriteStartArray("disks");

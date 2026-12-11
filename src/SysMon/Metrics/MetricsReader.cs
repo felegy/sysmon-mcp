@@ -69,8 +69,10 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
     public ContainerSnapshot Containers() => _containers.Read();
 
     /// <summary>
-    /// io_ticks of the whole physical or stacked block disks (names in /sys/block, so no partitions; zram, loop and ram
-    /// are dropped by the parser). Null if /proc/diskstats is unreadable or no such device exists.
+    /// io_ticks and weighted I/O time of the bottom-layer block disks: names in /sys/block (so no partitions), zram, loop
+    /// and ram dropped by the parser, and no stacked devices (dm-*, md*: a non-empty /sys/block/NAME/slaves). A stacked
+    /// device shows its own latency (dm-crypt queues) without the physical disk being congested, while real contention
+    /// always shows on the members underneath. A slaves directory that is missing or unreadable keeps the device. Null if /proc/diskstats is unreadable or no such device exists.
     /// </summary>
     public DiskIoSnapshot? DiskIo(DateTimeOffset at)
     {
@@ -78,9 +80,14 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
         if (text is null) return null;
 
         var ticks = new Dictionary<string, long>();
+        var weighted = new Dictionary<string, long>();
         foreach (var d in DiskStatsParser.Parse(text))
-            if (fs.DirectoryExists($"sys/block/{d.Name}")) ticks[d.Name] = d.IoTicksMs;
-        return ticks.Count == 0 ? null : new DiskIoSnapshot(at, ticks);
+        {
+            if (!fs.DirectoryExists($"sys/block/{d.Name}") || fs.HasEntries($"sys/block/{d.Name}/slaves")) continue;
+            ticks[d.Name] = d.IoTicksMs;
+            weighted[d.Name] = d.WeightedMs;
+        }
+        return ticks.Count == 0 ? null : new DiskIoSnapshot(at, ticks, weighted);
     }
 
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);

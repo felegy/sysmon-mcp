@@ -12,12 +12,26 @@ public sealed record Thresholds(
     double DiskWarnPct = 10,
     double DiskCritPct = 5,
     double InodeWarnPct = 10,
-    double IoBusyMin = 20)
+    double IoBusyMin = 80,
+    double IoQueueMin = 1)
 {
     public static Thresholds Default { get; } = new();
 
+    /// <summary>Both IO gate limits are 0: every IO PSI reading counts, whatever the disks do.</summary>
+    public bool IoGateOff => IoBusyMin <= 0 && IoQueueMin <= 0;
+
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=20". Never throws: every bad item
+    /// A disk is congested if its average queue depth is at least io_queue_min or its utilisation at least io_busy_min.
+    /// A limit of 0 disables that criterion (it is not "always true"); with both at 0 the gate is off.
+    /// An unknown queue depth (null) never satisfies the queue criterion.
+    /// </summary>
+    public bool Congested(double busyPct, double? queueDepth) =>
+        IoGateOff
+        || (IoBusyMin > 0 && busyPct >= IoBusyMin)
+        || (IoQueueMin > 0 && queueDepth is { } q && q >= IoQueueMin);
+
+    /// <summary>
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1". Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)
@@ -28,7 +42,7 @@ public sealed record Thresholds(
 
         double ramWarn = d.RamWarnPct, ramCrit = d.RamCritPct, swapWarn = d.SwapWarnPct,
             psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn,
-            diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin;
+            diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin, ioQueue = d.IoQueueMin;
 
         foreach (var raw in spec.Split(','))
         {
@@ -46,7 +60,7 @@ public sealed record Thresholds(
             var text = item[(eq + 1)..].Trim();
 
             if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"
-                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min"))
+                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min"))
             {
                 errors.Add($"threshold '{key}': unknown key");
                 continue;
@@ -59,9 +73,10 @@ public sealed record Thresholds(
                 continue;
             }
 
-            if (value is < 0 or > 100)
+            var max = key == "io_queue_min" ? 1000 : 100;
+            if (value < 0 || value > max)
             {
-                errors.Add($"threshold '{key}': {text} is outside 0..100");
+                errors.Add($"threshold '{key}': {text} is outside 0..{max}");
                 continue;
             }
 
@@ -76,7 +91,8 @@ public sealed record Thresholds(
                 case "disk_warn": diskWarn = value; break;
                 case "disk_crit": diskCrit = value; break;
                 case "inode_warn": inodeWarn = value; break;
-                default: ioBusy = value; break;
+                case "io_busy_min": ioBusy = value; break;
+                default: ioQueue = value; break;
             }
         }
 
@@ -94,7 +110,7 @@ public sealed record Thresholds(
             diskCrit = d.DiskCritPct;
         }
 
-        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn, ioBusy), errors);
+        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue), errors);
     }
 
     internal static string Fmt(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);

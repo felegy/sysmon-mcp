@@ -5,12 +5,14 @@ namespace SysMon.Metrics;
 /// <summary>
 /// Parses /proc/diskstats (Documentation/admin-guide/iostats.rst). A line is "major minor name" followed by the stats
 /// fields; io_ticks (milliseconds the device had I/O in flight) is the 10th stats field, i.e. whitespace token 12
-/// counting from 0. Kernels append discard (4.18+) and flush (5.5+) fields: lines with 14, 18 or 20 tokens all carry
-/// io_ticks at the same place. Short lines (old-style partition lines with 7 tokens) are skipped. Never throws.
+/// counting from 0, and right after it comes field 11, the weighted time spent doing I/Os (token 13; the sum over
+/// requests of their time in flight, so delta/wall time is the average queue depth). Kernels append discard (4.18+) and flush (5.5+) fields: lines with 14, 18 or 20 tokens all carry
+/// both at the same place. Short lines (old-style partition lines with 7 tokens) are skipped. Never throws.
 /// </summary>
 public static class DiskStatsParser
 {
     private const int IoTicksToken = 12;
+    private const int WeightedToken = 13;
 
     /// <summary>
     /// Every parsable device except zram, loop and ram disks (memory-backed or file-backed, not hardware). Partitions are
@@ -23,12 +25,13 @@ public static class DiskStatsParser
         foreach (var line in text.Split('\n'))
         {
             var tokens = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length <= IoTicksToken + 1) continue;
+            if (tokens.Length <= WeightedToken) continue;
 
             var name = tokens[2];
             if (!IsSafeName(name) || IsVirtual(name)) continue;
             if (!long.TryParse(tokens[IoTicksToken], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)) continue;
-            result.Add(new DiskIoStat(name, ticks));
+            if (!long.TryParse(tokens[WeightedToken], NumberStyles.None, CultureInfo.InvariantCulture, out var weighted)) continue;
+            result.Add(new DiskIoStat(name, ticks, weighted));
         }
         return result;
     }

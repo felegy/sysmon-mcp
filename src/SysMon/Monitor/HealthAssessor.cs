@@ -58,9 +58,11 @@ public static class HealthAssessor
         memory = status != HealthStatus.Ok;
 
         // IO PSI counts waiting tasks, and a task parked in io_uring (terminals, editors, runtimes) counts as stalled even
-        // while every disk is idle. So the PSI condition only raises the warning while a block device is really busy
-        // (io_busy_min, from /proc/diskstats io_ticks). The avg10 rule needs activity within the last 10 s; the avg60 hold
-        // needs activity within the last 60 s, so it still bridges short idle dips during sustained load. Without disk
+        // while every disk is idle. So the PSI condition only raises the warning while a block device is really congested
+        // is congested: queue depth >= io_queue_min (weighted I/O time) or utilisation >= io_busy_min (io_ticks), see
+        // Thresholds.Congested. Utilisation alone is not enough: a parallel device (NVMe) at 30% busy with a queue depth
+        // below 1 is not contended. The avg10 rule needs congestion within the last 10 s; the avg60 hold
+        // needs it within the last 60 s, so it still bridges short idle dips during sustained load. Without disk
         // data (unreadable diskstats, no eligible device, no window yet) the PSI alone decides, as before. This stays stateless:
         // the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
         // below io_full_warn, plus the calm samples: within about a minute after a short burst, a few minutes after
@@ -75,22 +77,28 @@ public static class HealthAssessor
             var psi10 = ioFull.Avg10 > t.IoFullWarn;
             var psi60 = ioFull.Avg60 > t.IoFullWarn;
             var busy = sample.DiskBusy;
-            if (psi10 && (busy is null || busy.Max10 >= t.IoBusyMin))
+            if (psi10 && (busy is null || t.Congested(busy.Max10, busy.QueueMax10)))
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {limit})");
                 io = true;
             }
-            else if (ioWarnActive && psi60 && (busy is null || busy.Max60 >= t.IoBusyMin))
+            else if (ioWarnActive && psi60 && (busy is null || t.Congested(busy.Max60, busy.QueueMax60)))
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg60={Up(ioFull.Avg60)} (> {limit}), avg10={Up(ioFull.Avg10)}");
                 io = true;
             }
-            else if ((psi10 || psi60) && busy is not null && (psi10 || busy.Max60 < t.IoBusyMin))
+            else if ((psi10 || psi60) && busy is not null && (psi10 || !t.Congested(busy.Max60, busy.QueueMax60)))
             {
                 var label = psi10 ? $"avg10={Up(ioFull.Avg10)}" : $"avg60={Up(ioFull.Avg60)}";
                 var seen = psi10 ? busy.Max10 : busy.Max60;
-                notes.Add($"IO PSI full {label} but disks idle (busy {Down(seen)}% < {Thresholds.Fmt(t.IoBusyMin)}%): "
-                    + "likely io_uring or other non-disk waits; not counted");
+                var seenQueue = psi10 ? busy.QueueMax10 : busy.QueueMax60;
+                var figures = new List<string>();
+                if (t.IoQueueMin > 0 && seenQueue is { } sq)
+                    figures.Add($"queue {Fmt2(sq)} < {Thresholds.Fmt(t.IoQueueMin)}");
+                if (t.IoBusyMin > 0)
+                    figures.Add($"busy {Down(seen)}% < {Thresholds.Fmt(t.IoBusyMin)}%");
+                notes.Add($"IO PSI full {label} but no disk congestion ({string.Join(", ", figures)}): "
+                    + "not counted (io_uring waits or a finished load decaying)");
                 ioWithoutDisk = true;
             }
         }
@@ -131,6 +139,9 @@ public static class HealthAssessor
     private static string Down(double v) => One(Math.Floor(Math.Round(v * 10, 6)) / 10);
 
     private static string Up(double v) => One(Math.Ceiling(Math.Round(v * 10, 6)) / 10);
+
+    // Rounded down, like Down, so the text never shows a value that looks at or above its limit.
+    private static string Fmt2(double v) => (Math.Floor(Math.Round(v * 100, 6)) / 100).ToString("0.##", CultureInfo.InvariantCulture);
 
     private static string One(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
 }
