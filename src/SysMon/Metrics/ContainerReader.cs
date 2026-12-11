@@ -17,7 +17,10 @@ public sealed class ContainerReader(ProcFs fs)
 {
     public const int MaxDepth = 6;
     public const int MaxDirectories = 2000;
-    private const int MaxChildDirsForMain = 8;
+    /// <summary>How many levels of child cgroups below the scope are searched for the main process (rootless Podman: container/init is 2).</summary>
+    public const int MainSearchDepth = 3;
+    /// <summary>How many descendant cgroup directories are examined per row when searching for the main process.</summary>
+    public const int MainSearchDirectories = 16;
     private const string Root = "sys/fs/cgroup";
 
     public ContainerSnapshot Read()
@@ -105,16 +108,26 @@ public sealed class ContainerReader(ProcFs fs)
             Psi("cpu.pressure"), Psi("memory.pressure"), Psi("io.pressure"), MainProcess(path));
     }
 
-    // The first PID of the cgroup itself, else of its first child cgroups (bounded); only /proc/<pid>/comm is read.
+    // The first PID of the cgroup itself, else of its descendant cgroups: breadth-first, children in ordinal order, at most
+    // MainSearchDepth levels and MainSearchDirectories directories (symlinks skipped). Only /proc/<pid>/comm is read.
     private string? MainProcess(string path)
     {
         var pid = CgroupFileParser.FirstPid(fs.ReadText($"{Root}{path}/cgroup.procs"));
         if (pid is null)
         {
-            foreach (var child in fs.SubDirectories(Root + path).Take(MaxChildDirsForMain))
+            var queue = new Queue<(string Dir, int Depth)>();
+            queue.Enqueue((path, 0));
+            var examined = 0;
+            while (pid is null && examined < MainSearchDirectories && queue.TryDequeue(out var cur))
             {
-                pid = CgroupFileParser.FirstPid(fs.ReadText($"{Root}{path}/{child}/cgroup.procs"));
-                if (pid is not null) break;
+                foreach (var child in fs.SubDirectories(Root + cur.Dir))
+                {
+                    if (examined++ >= MainSearchDirectories) break;
+                    var dir = $"{cur.Dir}/{child}";
+                    pid = CgroupFileParser.FirstPid(fs.ReadText($"{Root}{dir}/cgroup.procs"));
+                    if (pid is not null) break;
+                    if (cur.Depth + 1 < MainSearchDepth) queue.Enqueue((dir, cur.Depth + 1));
+                }
             }
         }
         var comm = pid is { } p ? fs.ReadText($"proc/{p}/comm")?.Trim() : null;
