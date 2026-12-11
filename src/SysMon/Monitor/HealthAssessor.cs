@@ -58,13 +58,13 @@ public static class HealthAssessor
         memory = status != HealthStatus.Ok;
 
         // IO PSI counts waiting tasks, and a task parked in io_uring (terminals, editors, runtimes) counts as stalled even
-        // while every disk is idle. So the PSI condition only raises the warning while a block device is really congested
-        // is congested: queue depth >= io_queue_min (weighted I/O time) or utilisation >= io_busy_min (io_ticks), see
+        // while every disk is idle. So the PSI condition only raises the warning while a block device is really congested:
+        // queue depth >= io_queue_min (weighted I/O time) or utilisation >= io_busy_min (io_ticks), see
         // Thresholds.Congested. Utilisation alone is not enough: a parallel device (NVMe) at 30% busy with a queue depth
         // below 1 is not contended. The avg10 rule needs congestion within the last 10 s; the avg60 hold
         // needs it within the last 60 s, so it still bridges short idle dips during sustained load. Without disk
-        // data (unreadable diskstats, no eligible device, no window yet) the PSI alone decides, as before. This stays stateless:
-        // the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
+        // data (unreadable diskstats, no eligible device, no window yet) the PSI alone decides, as before. This stays
+        // stateless: the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
         // below io_full_warn, plus the calm samples: within about a minute after a short burst, a few minutes after
         // sustained heavy load, measured about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping.
         // The avg60 rule only keeps a warning that is already in effect (ioWarnActive); it never starts one, otherwise a
@@ -92,12 +92,17 @@ public static class HealthAssessor
                 var label = psi10 ? $"avg10={Up(ioFull.Avg10)}" : $"avg60={Up(ioFull.Avg60)}";
                 var seen = psi10 ? busy.Max10 : busy.Max60;
                 var seenQueue = psi10 ? busy.QueueMax10 : busy.QueueMax60;
+                // Max10 is the newest 10 s average; Max60 is the highest 10 s average of the last 60 s. Say which one the
+                // figures are, since disk_busy_pct and disk_queue_depth in the payload are always the newest average.
+                var window = psi10 ? "10" : "60";
+                var queuePrefix = psi10 ? "" : "peak 10 s ";
+                var busyPrefix = psi10 ? "" : "peak ";
                 var figures = new List<string>();
                 if (t.IoQueueMin > 0 && seenQueue is { } sq)
-                    figures.Add($"queue {Fmt2(sq)} < {Thresholds.Fmt(t.IoQueueMin)}");
+                    figures.Add($"{queuePrefix}queue {Fmt2(sq)} < {Thresholds.Fmt(t.IoQueueMin)}");
                 if (t.IoBusyMin > 0)
-                    figures.Add($"busy {Down(seen)}% < {Thresholds.Fmt(t.IoBusyMin)}%");
-                notes.Add($"IO PSI full {label} but no disk congestion ({string.Join(", ", figures)}): "
+                    figures.Add($"{busyPrefix}busy {Down(seen)}% < {Thresholds.Fmt(t.IoBusyMin)}%");
+                notes.Add($"IO PSI full {label} but no disk congestion in the last {window} s ({string.Join(", ", figures)}): "
                     + "not counted (io_uring waits or a finished load decaying)");
                 ioWithoutDisk = true;
             }
