@@ -53,7 +53,7 @@ internal static class Schemas
         "{'type':'object','properties':{'load1':{'type':'number'},'load5':{'type':'number'},'load15':{'type':'number'},'cpus':{'type':'integer'}},'required':['load1','load5','load15','cpus']}");
 
     public static readonly string TopOutput = Q(
-        "{'type':'object','properties':{'processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':'integer'},'cgroup':{'type':['string','null']},'container_id':{'type':['string','null']}},'required':['pid','name','rss_mib','cgroup','container_id']}}},'required':['processes']}");
+        "{'type':'object','properties':{'processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':'integer'},'cgroup':{'type':['string','null']},'container_id':{'type':['string','null'],'description':'12-char container id, or build:<buildid> for a BuildKit RUN step; matches the containers tool id'}},'required':['pid','name','rss_mib','cgroup','container_id']}}},'required':['processes']}");
 
     public static readonly string EarlyOomOutput = Q(
         "{'type':'object','properties':{'active':{'type':'string'},'kernel_oom_kill_total':{'type':['integer','null']},'recent_log':{'type':'string'},'kills_in_log':{'type':'integer'},'kills':{'type':'array','items':{'type':'object','properties':{'at':{'type':['string','null']},'signal':{'type':'string','enum':['SIGTERM','SIGKILL']},'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':['integer','null']}},'required':['at','signal','pid','name','rss_mib']}}},'required':['active','kernel_oom_kill_total','recent_log','kills_in_log','kills']}");

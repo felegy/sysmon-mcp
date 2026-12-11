@@ -11,7 +11,8 @@ public sealed class TopMemoryProcessesTool(MetricsReader reader) : ITool
     public string Title => "Top memory processes";
 
     public string Description =>
-        "The processes with the largest resident memory (RSS), with their cgroup and container id when known.";
+        "The processes with the largest resident memory (RSS), with their cgroup and container id when known: the 12-char container id, "
+        + "or build:<buildid> for a BuildKit RUN step; both match the id in the containers tool.";
 
     public string InputSchema => Schemas.TopInput;
 

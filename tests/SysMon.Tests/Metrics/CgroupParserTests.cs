@@ -61,4 +61,28 @@ public class CgroupParserTests
     [Fact]
     public void Identify_ignores_non_containers() =>
         Assert.Null(CgroupParser.Identify("/system.slice/docker.service"));
+
+    private const string Hex64 = "3f4a9c1b7e2d5a6b8c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
+
+    [Theory]
+    [InlineData("0::/system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m", "build:trq5zxs3kpcbxshcy6ksa5n3m")]
+    [InlineData("0::/system.slice/system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m/sub", "build:trq5zxs3kpcbxshcy6ksa5n3m")]
+    [InlineData("0::/system.slice/system.slice:podman:trq5zxs3kpcbxshcy6ksa5n3m", null)]
+    [InlineData("0::/system.slice/system.slice:docker:short", null)]
+    [InlineData("0::/system.slice/system.slice:docker:TRQ5ZXS3KPCBXSHCY6KSA5N3M", null)]
+    [InlineData("0::/system.slice/docker:trq5zxs3kpcbxshcy6ksa5n3m", null)]
+    public void Build_step_segment_gives_a_build_id(string line, string? id)
+    {
+        var c = CgroupParser.Parse(line);
+        Assert.NotNull(c);
+        Assert.Equal(id, c.ContainerId);
+    }
+
+    [Fact]
+    public void Last_matching_segment_wins_between_build_and_container()
+    {
+        var build = "system.slice:docker:trq5zxs3kpcbxshcy6ksa5n3m";
+        Assert.Equal("3f4a9c1b7e2d", CgroupParser.Parse($"0::/{build}/docker-{Hex64}.scope")!.ContainerId);
+        Assert.Equal("build:trq5zxs3kpcbxshcy6ksa5n3m", CgroupParser.Parse($"0::/docker-{Hex64}.scope/{build}")!.ContainerId);
+    }
 }
