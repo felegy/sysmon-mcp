@@ -19,7 +19,8 @@ public sealed class ContainersTool(
     public string Description =>
         "Per-container memory, CPU, IO, pids and pressure read from cgroup v2 files only (no Docker socket), sorted by current memory (or by sort=cpu or io rate). "
         + "Container names are not available: match the 12-char id with `docker ps --no-trunc` (it is a prefix of the full id). "
-        + "Daemon rows (docker.service, containerd.service) cover the daemon processes themselves, not the work of builds. "
+        + "Rootless Docker and Podman containers (under user@<uid>.service) are found too. "
+        + "Daemon rows (docker.service, containerd.service) cover the daemon processes themselves, not the work of builds; a rootless daemon's id carries the uid, e.g. docker.service@uid1000. "
         + "A BuildKit RUN step shows up as its own kind=build row (id build:<buildid>) only while the step runs; builds are short-lived, so use the peaks tool to see their maxima afterwards. Memory values are in MiB. "
         + "cpu_pct (100 = one core) and io_*_mib_s are rates from the monitor's last two ticks (rate_source monitor) or from two reads 500 ms apart (sampled).";
 

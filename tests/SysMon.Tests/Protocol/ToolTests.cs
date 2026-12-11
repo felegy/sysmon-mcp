@@ -258,10 +258,10 @@ public sealed class ToolTests : IDisposable
     {
         var p = Payload("containers");
         Assert.Equal(2, p.GetProperty("cgroup_version").GetInt32());
-        Assert.Equal(6, p.GetProperty("containers_total").GetInt32());
+        Assert.Equal(11, p.GetProperty("containers_total").GetInt32());
         Assert.Equal(JsonValueKind.Null, p.GetProperty("note").ValueKind);
         var rows = p.GetProperty("containers").EnumerateArray().ToList();
-        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:trq5zxs3kpcbxshcy6ksa5n3m", "docker.service", "cccccccccccc", "eeeeeeeeeeee"],
+        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:trq5zxs3kpcbxshcy6ksa5n3m", "docker.service", "888888888888", "docker.service@uid1001", "cccccccccccc", "999999999999", "eeeeeeeeeeee", "build:rootlessbuild0123456789", "containerd.service@uid1001"],
             rows.Select(r => r.GetProperty("id").GetString()));
         var a = rows[0];
         Assert.Equal("container", a.GetProperty("kind").GetString());
@@ -289,14 +289,14 @@ public sealed class ToolTests : IDisposable
     [InlineData("{\"limit\":2}", 2)]
     [InlineData("{\"limit\":0}", 1)]
     [InlineData("{\"limit\":-4}", 1)]
-    [InlineData("{\"limit\":500}", 6)]
-    [InlineData("{\"limit\":null}", 6)]
-    [InlineData("{}", 6)]
+    [InlineData("{\"limit\":500}", 11)]
+    [InlineData("{\"limit\":null}", 11)]
+    [InlineData("{}", 11)]
     public void Containers_limit_defaults_and_clamps_but_keeps_the_total(string args, int expected)
     {
         var p = Payload("containers", args);
         Assert.Equal(expected, p.GetProperty("containers").GetArrayLength());
-        Assert.Equal(6, p.GetProperty("containers_total").GetInt32());
+        Assert.Equal(11, p.GetProperty("containers_total").GetInt32());
     }
 
     [Fact]
