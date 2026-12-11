@@ -53,10 +53,21 @@ public static class HealthAssessor
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
         memory = status != HealthStatus.Ok;
 
-        if (sample.IoPressure?.Full is { } ioFull && ioFull.Avg10 > t.IoFullWarn)
+        // avg60 holds the warning through short dips of avg10 (and clears about a minute after the load ends),
+        // which keeps the status from flapping while the disk load stays high. This stays stateless.
+        if (sample.IoPressure?.Full is { } ioFull)
         {
-            Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {Thresholds.Fmt(t.IoFullWarn)})");
-            io = true;
+            var limit = Thresholds.Fmt(t.IoFullWarn);
+            if (ioFull.Avg10 > t.IoFullWarn)
+            {
+                Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {limit})");
+                io = true;
+            }
+            else if (ioFull.Avg60 > t.IoFullWarn)
+            {
+                Raise(HealthStatus.Warn, $"IO PSI full avg60={Up(ioFull.Avg60)} (> {limit}), avg10={Up(ioFull.Avg10)}");
+                io = true;
+            }
         }
 
         foreach (var d in sample.Disks)

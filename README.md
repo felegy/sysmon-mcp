@@ -127,7 +127,7 @@ consequence is that **container names are not available**, only ids. Match a row
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
-| IO PSI `full avg10` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills) |
+| IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg60` holds the warning through short dips of `avg10` under sustained load, so it does not flap, and it clears about a minute after the load ends |
 | A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
@@ -172,7 +172,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `swap_warn` | 15 | `warn` when swap free is below this |
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
-| `io_full_warn` | 10 | `warn` when IO PSI `full avg10` is above this (warn only) |
+| `io_full_warn` | 10 | `warn` when IO PSI `full avg10` or `full avg60` is above this (warn only) |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
 | `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
