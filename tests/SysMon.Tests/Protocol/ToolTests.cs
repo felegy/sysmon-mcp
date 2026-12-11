@@ -28,7 +28,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void All_schemas_parse_and_input_schemas_are_objects()
     {
-        Assert.Equal(9, _rig.Registry.Tools.Count);
+        Assert.Equal(10, _rig.Registry.Tools.Count);
         foreach (var t in _rig.Registry.Tools)
         {
             using var input = JsonDocument.Parse(t.InputSchema);
@@ -43,7 +43,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void Schemas_declare_every_property_the_payload_has()
     {
-        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk" })
+        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers" })
         {
             var tool = _rig.Registry.Find(name)!;
             using var schema = JsonDocument.Parse(tool.OutputSchema);
@@ -254,6 +254,87 @@ public sealed class ToolTests : IDisposable
     }
 
     [Fact]
+    public void Containers_payload_is_sorted_by_memory_with_daemon_and_nulls()
+    {
+        var p = Payload("containers");
+        Assert.Equal(2, p.GetProperty("cgroup_version").GetInt32());
+        Assert.Equal(5, p.GetProperty("containers_total").GetInt32());
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("note").ValueKind);
+        var rows = p.GetProperty("containers").EnumerateArray().ToList();
+        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "docker.service", "cccccccccccc", "eeeeeeeeeeee"],
+            rows.Select(r => r.GetProperty("id").GetString()));
+        var a = rows[0];
+        Assert.Equal("container", a.GetProperty("kind").GetString());
+        Assert.Equal(1536.0, a.GetProperty("memory_current_mib").GetDouble());
+        Assert.Equal(2048.0, a.GetProperty("memory_peak_mib").GetDouble());
+        Assert.Equal(JsonValueKind.Null, a.GetProperty("memory_max_mib").ValueKind);
+        Assert.Equal(9.7, a.GetProperty("memory_pct_of_host").GetDouble());
+        Assert.Equal(12.3, a.GetProperty("cpu_usage_sec").GetDouble());
+        Assert.Equal(4.0, a.GetProperty("io_read_mib").GetDouble());
+        Assert.Equal(2.0, a.GetProperty("io_write_mib").GetDouble());
+        Assert.Equal(1.5, a.GetProperty("psi").GetProperty("cpu").GetProperty("some_avg10").GetDouble());
+        Assert.Equal("java", a.GetProperty("main_process").GetString());
+        Assert.Equal(1024.0, rows[1].GetProperty("memory_max_mib").GetDouble());
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("memory_peak_mib").ValueKind);
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("psi").GetProperty("cpu").ValueKind);
+        Assert.Equal("daemon", rows[2].GetProperty("kind").GetString());
+    }
+
+    [Theory]
+    [InlineData("{\"limit\":2}", 2)]
+    [InlineData("{\"limit\":0}", 1)]
+    [InlineData("{\"limit\":-4}", 1)]
+    [InlineData("{\"limit\":500}", 5)]
+    [InlineData("{\"limit\":null}", 5)]
+    [InlineData("{}", 5)]
+    public void Containers_limit_defaults_and_clamps_but_keeps_the_total(string args, int expected)
+    {
+        var p = Payload("containers", args);
+        Assert.Equal(expected, p.GetProperty("containers").GetArrayLength());
+        Assert.Equal(5, p.GetProperty("containers_total").GetInt32());
+    }
+
+    [Fact]
+    public void Containers_limit_keeps_the_largest_rows()
+    {
+        var ids = Payload("containers", "{\"limit\":2}").GetProperty("containers").EnumerateArray()
+            .Select(r => r.GetProperty("id").GetString());
+        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb"], ids);
+    }
+
+    [Theory]
+    [InlineData("{\"limit\":\"3\"}")]
+    [InlineData("{\"limit\":2.5}")]
+    [InlineData("{\"limit\":true}")]
+    public void Containers_non_integer_limit_is_is_error(string args)
+    {
+        using var doc = _rig.CallTool("containers", args);
+        var r = doc.RootElement.GetProperty("result");
+        Assert.True(r.GetProperty("isError").GetBoolean());
+        Assert.Contains("'limit'", r.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Containers_on_cgroup_v1_is_empty_with_a_note()
+    {
+        var empty = Path.Combine(Path.GetTempPath(), "sysmon-empty-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(empty);
+        try
+        {
+            var result = new ContainersTool(new MetricsReader(new ProcFs(empty))).Run(null);
+            using var d = JsonDocument.Parse(JsonOut.Write(Assert.IsType<ToolOk>(result).Write));
+            Assert.Equal(0, d.RootElement.GetProperty("containers_total").GetInt32());
+            Assert.Equal(0, d.RootElement.GetProperty("containers").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("cgroup_version").ValueKind);
+            Assert.Contains("v1", d.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(empty, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Peaks_without_a_monitor_is_is_error()
     {
         using var rig = new TestRig();
@@ -265,7 +346,7 @@ public sealed class ToolTests : IDisposable
     public void Tools_have_stable_names_in_order()
     {
         Assert.Equal(
-            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk"],
+            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers"],
             _rig.Registry.Tools.Select(t => t.Name));
         Assert.Null(_rig.Registry.Find("nope"));
     }

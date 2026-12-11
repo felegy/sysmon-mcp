@@ -4,6 +4,8 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
 {
     private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats());
 
+    private readonly ContainerReader _containers = new(fs);
+
     private const int MinTop = 1;
     private const int MaxTop = 50;
 
@@ -62,6 +64,9 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
 
     /// <summary>Space and inodes of the writable real filesystems, sorted by mount point.</summary>
     public IReadOnlyList<DiskMount> Disks() => _disks.Read();
+
+    /// <summary>Raw per-container cgroup counters (cgroup v2 only), unsorted; the tool sorts and limits.</summary>
+    public ContainerSnapshot Containers() => _containers.Read();
 
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
 

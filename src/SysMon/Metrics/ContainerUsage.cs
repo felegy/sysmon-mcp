@@ -1,0 +1,15 @@
+namespace SysMon.Metrics;
+
+/// <summary>Raw cgroup counters of one container (or container daemon) cgroup; every value is null if its file is unusable.</summary>
+/// <param name="Kind">"container" or "daemon".</param>
+/// <param name="Cgroup">Path relative to the cgroup root, e.g. /system.slice/docker-&lt;id&gt;.scope.</param>
+/// <param name="MemoryMaxBytes">Null when unlimited ("max").</param>
+/// <param name="CpuUsageUsec">Cumulative cpu.stat usage_usec; IoReadBytes/IoWriteBytes are cumulative too (for rates).</param>
+public sealed record ContainerUsage(
+    string Id, string Kind, string Runtime, string Cgroup,
+    long? MemoryCurrentBytes, long? MemoryPeakBytes, long? MemoryMaxBytes, double? MemoryPctOfHost,
+    long? OomEvents, long? OomKills, long? Pids, long? CpuUsageUsec, long? IoReadBytes, long? IoWriteBytes,
+    PsiResource? CpuPsi, PsiResource? MemoryPsi, PsiResource? IoPsi, string? MainProcess);
+
+/// <param name="CgroupVersion">2, 1 (legacy hierarchy seen) or null (no cgroup mount found).</param>
+public sealed record ContainerSnapshot(int? CgroupVersion, IReadOnlyList<ContainerUsage> Containers, string? Note);

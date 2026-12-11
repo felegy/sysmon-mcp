@@ -28,6 +28,27 @@ public sealed class ProcFs(string root = "/")
                 yield return pid;
     }
 
+    public bool FileExists(string relativePath) => File.Exists(Path.Combine(_root, relativePath.TrimStart('/')));
+
+    public bool DirectoryExists(string relativePath) => Directory.Exists(Path.Combine(_root, relativePath.TrimStart('/')));
+
+    /// <summary>Names of the real subdirectories (symlinks skipped) of a directory, sorted ordinally; empty on any error.</summary>
+    public IReadOnlyList<string> SubDirectories(string relativeDir)
+    {
+        var names = new List<string>();
+        try
+        {
+            foreach (var entry in new DirectoryInfo(Path.Combine(_root, relativeDir.TrimStart('/'))).EnumerateDirectories())
+                if (entry.LinkTarget is null && (entry.Attributes & FileAttributes.ReparsePoint) == 0) names.Add(entry.Name);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // directory missing, vanished or unreadable: no entries
+        }
+        names.Sort(StringComparer.Ordinal);
+        return names;
+    }
+
     /// <summary>Names (zram0, zram1, ...) of /sys/block/zram*, sorted ordinally.</summary>
     public IEnumerable<string> ZramDevices() =>
         ListNames("sys/block", "zram*").OrderBy(n => n, StringComparer.Ordinal);

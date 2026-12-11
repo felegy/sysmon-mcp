@@ -37,10 +37,16 @@ public static class CgroupParser
 
     // Recognized: docker-<id>.scope, /docker/<id>, cri-containerd-<id>.scope, libpod-<id>.scope, /kubepods/.../<id>.
     // All of them carry the ID as a whole path segment, optionally with a "<runtime>-" prefix and ".scope" suffix.
-    private static string? FindContainerId(string path)
+    private static string? FindContainerId(string path) => Identify(path)?.Id;
+
+    /// <summary>
+    /// Container ID (12 chars) and runtime of a cgroup path, or null. Runtime by prefix: docker-/docker/ = "docker",
+    /// *containerd-* = "containerd", libpod- = "podman", crio- = "crio"; an unprefixed ID under kubepods = "kubernetes".
+    /// </summary>
+    public static ContainerRef? Identify(string path)
     {
         var inKubepods = path.Contains("kubepods", StringComparison.Ordinal);
-        string? found = null;
+        ContainerRef? found = null;
 
         foreach (var range in path.AsSpan().Split('/'))
         {
@@ -52,13 +58,17 @@ public static class CgroupParser
             var prefix = dash >= 0 ? segment[..dash] : default;
 
             if (!IsContainerId(candidate)) continue;
-            var known = dash < 0
-                ? inKubepods || path.StartsWith("/docker/", StringComparison.Ordinal)
-                : prefix.EndsWith("docker", StringComparison.Ordinal)
-                  || prefix.EndsWith("containerd", StringComparison.Ordinal)
-                  || prefix.EndsWith("libpod", StringComparison.Ordinal)
-                  || prefix.EndsWith("crio", StringComparison.Ordinal);
-            if (known) found = candidate[..ShortIdLength].ToString();
+            string? runtime = null;
+            if (dash < 0)
+            {
+                if (path.StartsWith("/docker/", StringComparison.Ordinal)) runtime = "docker";
+                else if (inKubepods) runtime = "kubernetes";
+            }
+            else if (prefix.EndsWith("docker", StringComparison.Ordinal)) runtime = "docker";
+            else if (prefix.EndsWith("containerd", StringComparison.Ordinal)) runtime = "containerd";
+            else if (prefix.EndsWith("libpod", StringComparison.Ordinal)) runtime = "podman";
+            else if (prefix.EndsWith("crio", StringComparison.Ordinal)) runtime = "crio";
+            if (runtime is not null) found = new ContainerRef(candidate[..ShortIdLength].ToString(), runtime);
         }
 
         return found;

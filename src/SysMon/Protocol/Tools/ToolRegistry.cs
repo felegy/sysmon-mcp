@@ -14,7 +14,7 @@ public sealed class ToolRegistry(IReadOnlyList<ITool> tools)
         return null;
     }
 
-    /// <summary>The nine sysmon tools in their fixed order. <paramref name="monitor"/> is null outside server mode.</summary>
+    /// <summary>The ten sysmon tools in their fixed order. <paramref name="monitor"/> is null outside server mode.</summary>
     public static ToolRegistry Create(
         MetricsReader reader, EarlyOomReader earlyOom, HealthService health, HealthMonitor? monitor, TimeProvider time) =>
         new([
@@ -27,5 +27,6 @@ public sealed class ToolRegistry(IReadOnlyList<ITool> tools)
             new EarlyOomTool(reader, earlyOom),
             new PeaksTool(monitor, time),
             new DiskTool(reader),
+            new ContainersTool(reader),
         ]);
 }
