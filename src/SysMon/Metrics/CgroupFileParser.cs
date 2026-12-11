@@ -25,10 +25,12 @@ public static class CgroupFileParser
         return null;
     }
 
-    /// <summary>Sums rbytes= and wbytes= over all lines of io.stat. A sum is null if no line carried the field.</summary>
+    /// <summary>Sums rbytes= and wbytes= over all lines of io.stat. A sum is null if lines exist but none carried the field.
+    /// Readable but empty content (a cgroup that has done no IO yet) is (0, 0); a missing file (null) is (null, null).</summary>
     public static (long? ReadBytes, long? WriteBytes) IoBytes(string? content)
     {
         if (content is null) return (null, null);
+        if (content.AsSpan().Trim().IsEmpty) return (0, 0);
         long? read = null, write = null;
         foreach (var raw in content.AsSpan().EnumerateLines())
         {

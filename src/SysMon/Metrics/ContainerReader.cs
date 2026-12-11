@@ -3,7 +3,9 @@ namespace SysMon.Metrics;
 /// <summary>
 /// Per-container usage from cgroup v2 files only (no Docker socket). Walks /sys/fs/cgroup down to <see cref="MaxDepth"/>
 /// levels (symlinks skipped); a directory recognised as a container is not descended into. The docker.service and
-/// containerd.service units under system.slice are added as "daemon" rows (BuildKit work runs inside docker.service).
+/// containerd.service units under system.slice are added as "daemon" rows (the daemon processes themselves). BuildKit RUN
+/// steps have their own transient cgroups named "&lt;slice&gt;:docker:&lt;buildid&gt;"; they are "build" rows with the id
+/// "build:&lt;buildid&gt;" and exist only while the step runs.
 /// Only proc/&lt;pid&gt;/comm is read for processes, never cmdline or environ.
 /// </summary>
 public sealed class ContainerReader(ProcFs fs)
@@ -38,7 +40,9 @@ public sealed class ContainerReader(ProcFs fs)
         foreach (var name in fs.SubDirectories(relative.Length == 0 ? Root : Root + relative))
         {
             var path = relative + "/" + name;
-            if (CgroupParser.Identify(path) is { } c)
+            if (CgroupParser.IdentifyBuild(name) is { } build)
+                rows.Add(Measure("build:" + build, "build", "docker", path, memTotal));
+            else if (CgroupParser.Identify(path) is { } c)
                 rows.Add(Measure(c.Id, "container", c.Runtime, path, memTotal));
             else
                 Walk(path, depth + 1, memTotal, rows);
