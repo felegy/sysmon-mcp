@@ -1,7 +1,7 @@
 namespace SysMon.Metrics;
 
 /// <summary>Raw cgroup counters of one container (or container daemon) cgroup; every value is null if its file is unusable.</summary>
-/// <param name="Kind">"container" or "daemon".</param>
+/// <param name="Kind">"container", "daemon" or "build" (a BuildKit RUN step, id "build:&lt;buildid&gt;").</param>
 /// <param name="Cgroup">Path relative to the cgroup root, e.g. /system.slice/docker-&lt;id&gt;.scope.</param>
 /// <param name="MemoryMaxBytes">Null when unlimited ("max").</param>
 /// <param name="CpuUsageUsec">Cumulative cpu.stat usage_usec; IoReadBytes/IoWriteBytes are cumulative too (for rates).</param>

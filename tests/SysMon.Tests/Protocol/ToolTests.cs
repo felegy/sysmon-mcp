@@ -258,10 +258,10 @@ public sealed class ToolTests : IDisposable
     {
         var p = Payload("containers");
         Assert.Equal(2, p.GetProperty("cgroup_version").GetInt32());
-        Assert.Equal(5, p.GetProperty("containers_total").GetInt32());
+        Assert.Equal(6, p.GetProperty("containers_total").GetInt32());
         Assert.Equal(JsonValueKind.Null, p.GetProperty("note").ValueKind);
         var rows = p.GetProperty("containers").EnumerateArray().ToList();
-        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "docker.service", "cccccccccccc", "eeeeeeeeeeee"],
+        Assert.Equal(["aaaaaaaaaaaa", "bbbbbbbbbbbb", "build:trq5zxs3kpcbxshcy6ksa5n3m", "docker.service", "cccccccccccc", "eeeeeeeeeeee"],
             rows.Select(r => r.GetProperty("id").GetString()));
         var a = rows[0];
         Assert.Equal("container", a.GetProperty("kind").GetString());
@@ -277,21 +277,26 @@ public sealed class ToolTests : IDisposable
         Assert.Equal(1024.0, rows[1].GetProperty("memory_max_mib").GetDouble());
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("memory_peak_mib").ValueKind);
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("psi").GetProperty("cpu").ValueKind);
-        Assert.Equal("daemon", rows[2].GetProperty("kind").GetString());
+        Assert.Equal("build", rows[2].GetProperty("kind").GetString());
+        Assert.Equal("docker", rows[2].GetProperty("runtime").GetString());
+        Assert.Equal(0.0, rows[2].GetProperty("io_read_mib").GetDouble());
+        Assert.Equal(0.0, rows[2].GetProperty("io_write_mib").GetDouble());
+        Assert.Equal("cc1", rows[2].GetProperty("main_process").GetString());
+        Assert.Equal("daemon", rows[3].GetProperty("kind").GetString());
     }
 
     [Theory]
     [InlineData("{\"limit\":2}", 2)]
     [InlineData("{\"limit\":0}", 1)]
     [InlineData("{\"limit\":-4}", 1)]
-    [InlineData("{\"limit\":500}", 5)]
-    [InlineData("{\"limit\":null}", 5)]
-    [InlineData("{}", 5)]
+    [InlineData("{\"limit\":500}", 6)]
+    [InlineData("{\"limit\":null}", 6)]
+    [InlineData("{}", 6)]
     public void Containers_limit_defaults_and_clamps_but_keeps_the_total(string args, int expected)
     {
         var p = Payload("containers", args);
         Assert.Equal(expected, p.GetProperty("containers").GetArrayLength());
-        Assert.Equal(5, p.GetProperty("containers_total").GetInt32());
+        Assert.Equal(6, p.GetProperty("containers_total").GetInt32());
     }
 
     [Fact]

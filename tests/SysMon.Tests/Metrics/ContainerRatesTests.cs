@@ -126,6 +126,18 @@ public sealed class ContainersRateToolTests : IDisposable
         if (rd is not null && wr is not null) File.WriteAllText(Path.Combine(dir, "io.stat"), $"8:0 rbytes={rd} wbytes={wr}\n");
     }
 
+    private const string BuildId = "trq5zxs3kpcbxshcy6ksa5n3m";
+
+    private string BuildDir => Path.Combine(_root, "sys/fs/cgroup/system.slice", "system.slice:docker:" + BuildId);
+
+    private void SetBuild(long cpuUsec)
+    {
+        Directory.CreateDirectory(BuildDir);
+        File.WriteAllText(Path.Combine(BuildDir, "memory.current"), 400 * Mib + "\n");
+        File.WriteAllText(Path.Combine(BuildDir, "cpu.stat"), $"usage_usec {cpuUsec}\n");
+        File.WriteAllText(Path.Combine(BuildDir, "io.stat"), "");
+    }
+
     // Over one 500 ms sample: A uses 0.25 core and reads 1 MiB, B uses 0.5 core and writes 2 MiB, C is idle.
     private long _bursts;
 
@@ -191,6 +203,47 @@ public sealed class ContainersRateToolTests : IDisposable
         Assert.Equal("aaaaaaaaaaaa", a.GetProperty("id").GetString());
         Assert.Equal(50.0, a.GetProperty("cpu_pct").GetDouble());
         Assert.Equal(3.0, a.GetProperty("io_read_mib_s").GetDouble());
+    }
+
+    [Fact]
+    public void A_build_row_gets_rates_samples_on_first_sight_and_vanishes_cleanly()
+    {
+        var peaks = new ContainerPeaks();
+        var watcher = new ContainerWatcher(_reader, TimeSpan.FromSeconds(1), peaks);
+        watcher.Observe(_time.GetUtcNow());
+        _time.Advance(TimeSpan.FromSeconds(1));
+        watcher.Observe(_time.GetUtcNow());
+
+        SetBuild(0); // appears after the last observation: the monitor does not know it
+        var burn = 0L;
+        void Sleep(TimeSpan d) { burn += 750_000; SetBuild(burn); _time.Advance(d); }
+        var p = Run(Tool(watcher, Sleep));
+        Assert.Equal("sampled", p.GetProperty("rate_source").GetString());
+        var row = p.GetProperty("containers").EnumerateArray().Single(r => r.GetProperty("kind").GetString() == "build");
+        Assert.Equal("build:" + BuildId, row.GetProperty("id").GetString());
+        Assert.Equal("docker", row.GetProperty("runtime").GetString());
+        Assert.Equal(150.0, row.GetProperty("cpu_pct").GetDouble(), 6);
+        Assert.Equal(0.0, row.GetProperty("io_read_mib_s").GetDouble());
+        Assert.Equal(0.0, row.GetProperty("io_write_mib_s").GetDouble());
+        Assert.Equal("build:" + BuildId, Ids(Run(Tool(watcher, Sleep), "{\"sort\":\"cpu\"}"))[0]);
+
+        // the monitor sees it for two ticks (peaks record it), then it is gone: the monitor data stays usable
+        _time.Advance(TimeSpan.FromSeconds(1));
+        watcher.Observe(_time.GetUtcNow());
+        _time.Advance(TimeSpan.FromSeconds(1));
+        watcher.Observe(_time.GetUtcNow());
+        Assert.Equal("monitor", Run(Tool(watcher, _ => throw new InvalidOperationException())).GetProperty("rate_source").GetString());
+        Directory.Delete(BuildDir, recursive: true);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        watcher.Observe(_time.GetUtcNow());
+        var after = Run(Tool(watcher, _ => throw new InvalidOperationException()));
+        Assert.Equal("monitor", after.GetProperty("rate_source").GetString());
+        Assert.DoesNotContain("build:" + BuildId, Ids(after));
+
+        var peak = peaks.Summarize(TimeSpan.FromMinutes(1), _time.GetUtcNow(), 10).Single(r => r.Kind == "build");
+        Assert.Equal("build:" + BuildId, peak.Id);
+        Assert.Equal("docker", peak.Runtime);
+        Assert.Equal(400 * Mib, peak.MemoryPeakBytes);
     }
 
     [Fact]
