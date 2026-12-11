@@ -121,8 +121,9 @@ consequence is that **container names are not available**, only ids. Match a row
 - **Peaks.** The `peaks` tool lists per-container maxima over its window. They are kept in 10 s buckets (so the window
   edge is up to 10 s fuzzy), at most 32 containers per bucket: a new id displaces the one with the smallest memory peak
   only if it has more memory. Memory stays bounded (about 360 buckets of at most 32 small records).
-- `main_process` is `/proc/<pid>/comm` of the first pid in `cgroup.procs` (or of a child cgroup, if the container's own
-  list is empty). Command lines and environments are never read.
+- `main_process` is `/proc/<pid>/comm` of the first pid in `cgroup.procs` (or, if the container's own list is empty,
+  of the first pid found breadth-first in child cgroups, up to 3 levels and 16 directories deep: rootless Podman puts
+  its processes in `container/init`). Command lines and environments are never read.
 
 ## Health assessment
 
@@ -663,7 +664,7 @@ sees pressure only when it asks.
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 772 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
+| `dotnet test` | 775 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify |
 | `bash tests/integration.sh [binary]` | 59 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

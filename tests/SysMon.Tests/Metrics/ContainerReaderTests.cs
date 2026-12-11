@@ -117,9 +117,59 @@ public class ContainerReaderTests
 
         public string Dir(string relative) => Directory.CreateDirectory(Path.Combine(_root, "sys/fs/cgroup", relative)).FullName;
 
+        /// <summary>Puts pid 101 (comm "init") into the cgroup directory.</summary>
+        public void Pid101(string relative)
+        {
+            File.WriteAllText(Path.Combine(Dir(relative), "cgroup.procs"), "101\n");
+            Directory.CreateDirectory(Path.Combine(_root, "proc/101"));
+            File.WriteAllText(Path.Combine(_root, "proc/101/comm"), "init\n");
+        }
+
         public ContainerSnapshot Read() => new ContainerReader(new ProcFs(_root)).Read();
 
         public void Dispose() => Directory.Delete(_root, true);
+    }
+
+    private static string Podman => $"user.slice/user-1000.slice/user@1000.service/user.slice/libpod-{A}.scope";
+
+    [Fact]
+    public void Rootless_podman_main_process_is_found_in_container_init()
+    {
+        using var t = new TempCgroup();
+        t.Dir($"{Podman}/container"); // empty: no-internal-process rule
+        t.Pid101($"{Podman}/container/init");
+        Assert.Equal("init", t.Read().Containers.Single().MainProcess);
+    }
+
+    [Fact]
+    public void Main_process_search_is_breadth_first_and_stops_at_the_depth_bound()
+    {
+        using var t = new TempCgroup();
+        t.Pid101($"{Podman}/a/b/c"); // depth 3: found
+        Assert.Equal("init", t.Read().Containers.Single().MainProcess);
+
+        using var deep = new TempCgroup();
+        deep.Pid101($"{Podman}/a/b/c/d"); // depth 4: beyond the bound
+        Assert.Null(deep.Read().Containers.Single().MainProcess);
+    }
+
+    [Fact]
+    public void Main_process_search_examines_at_most_16_directories()
+    {
+        using var within = new TempCgroup();
+        for (var i = 0; i < 15; i++) within.Dir($"{Podman}/d{i:D2}");
+        within.Pid101($"{Podman}/d15"); // 16th directory: examined
+        Assert.Equal("init", within.Read().Containers.Single().MainProcess);
+
+        using var beyond = new TempCgroup();
+        for (var i = 0; i < 16; i++) beyond.Dir($"{Podman}/d{i:D2}");
+        beyond.Pid101($"{Podman}/d16"); // 17th: not examined
+        Assert.Null(beyond.Read().Containers.Single().MainProcess);
+
+        using var nested = new TempCgroup();
+        for (var i = 0; i < 16; i++) nested.Dir($"{Podman}/d{i:D2}");
+        nested.Pid101($"{Podman}/d00/x"); // depth 2 but the 17th directory in breadth-first order
+        Assert.Null(nested.Read().Containers.Single().MainProcess);
     }
 
     [Fact]
