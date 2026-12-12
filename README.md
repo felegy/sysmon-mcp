@@ -402,10 +402,16 @@ or nothing.
   is denied with the reasons; any other tool gets the context text.
 - After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
   and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal (about 0.4 s
-  before v0.3.3, from the follower's memory since), so the post hook calls it **only when it can matter**: when the health status is not `ok`, or when a hook saw a
-  non-ok status within the last 120 s (kills usually happen while the status is critical or shortly before it recovers).
-  Every hook, pre or post, of either client, records "non-ok seen at" in its state file. With ok health and no recent
-  non-ok, the post hook makes one fast call and prints nothing. Claude's post hook uses `health` only for this gating and
+  before v0.3.3, from the follower's memory since), so the post hook calls it **only when it can matter**. `health`
+  carries `last_kill_at`, the newest kill the server's journal follower knows: the post hook calls `earlyoom` whenever that
+  is newer than the last kill the hook reported and within the last 120 s, **whatever the status** (so a background
+  container killed during a long command is not missed). When `last_kill_at` is absent (an older server, or the follower is
+  not running) the earlier gate applies: the health status is not `ok`, or a hook saw a non-ok status within the last 120 s
+  (kills usually happen while the status is critical or shortly before it recovers). Every hook, pre or post, of either
+  client, records "non-ok seen at" in its state file. With no new kill (or ok health and no recent non-ok on the fallback),
+  the post hook makes one fast call and prints nothing. The explanation names the victim and, when known, who it was, for
+  example `earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b) at ...`;
+  unknown parts are left out (the unit stands in for a missing container id). Claude's post hook uses `health` only for this gating and
   injects no warn context (Claude gets it before the tool); Copilot's post hook injects it, throttled as above.
 - Fail open: a timeout, a refused connection or a bad reply gives empty stdout, one line on stderr and **exit code 0,
   always** (Copilot fails closed on a non-zero preToolUse exit). The `earlyoom` call has its own budget; if it times out or
@@ -953,7 +959,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1042 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1053 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

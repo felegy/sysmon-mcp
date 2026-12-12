@@ -6,7 +6,7 @@ using SysMon.Metrics;
 namespace SysMon.Hooks;
 
 /// <summary>The health fields a hook needs: <c>status</c> (ok, warn, critical) and the reasons with their advice lines.</summary>
-public sealed record HookHealth(string Status, IReadOnlyList<string> Reasons);
+public sealed record HookHealth(string Status, IReadOnlyList<string> Reasons, string? LastKillAt = null);
 
 /// <summary>What to tell the client: a denial (pre-tool-use only) or context text.</summary>
 public sealed record HookOutput(bool Deny, string Text);
@@ -41,13 +41,18 @@ public static class HookDecider
     }
 
     /// <summary>
-    /// Whether the post hook should ask the (slow, journal-reading) earlyoom tool: the status is not ok now, or a hook
-    /// saw a non-ok status within the last 120 s. Kills happen while the status is critical or shortly before it
-    /// recovers. Pre-tool-use never asks.
+    /// Whether the post hook should ask the earlyoom tool. When health carries <c>last_kill_at</c> (a parsable time) the
+    /// answer is exact whatever the status: a kill newer than the last one reported and still inside the 120 s window.
+    /// Without it (an older server, or no live journal follower) the old gate applies: the status is not ok now, or a
+    /// hook saw a non-ok status within the last 120 s. Pre-tool-use never asks.
     /// </summary>
-    public static bool NeedsEarlyOom(HookEvent evt, HookHealth? health, HookState state, DateTimeOffset now) =>
-        evt == HookEvent.PostToolUse
-        && (health is { Status: not "ok" } || (state.LastNonOkAt is { } seen && now - seen <= KillWindow));
+    public static bool NeedsEarlyOom(HookEvent evt, HookHealth? health, HookState state, DateTimeOffset now)
+    {
+        if (evt != HookEvent.PostToolUse) return false;
+        if (health?.LastKillAt is { } text && TryParseAt(text, out var kill))
+            return now - kill <= KillWindow && (state.LastKillAt is not { } reported || kill > reported);
+        return health is { Status: not "ok" } || (state.LastNonOkAt is { } seen && now - seen <= KillWindow);
+    }
 
     public static HookDecision Decide(
         HookClientKind client, HookEvent evt, HookInput input, HookHealth? health, IReadOnlyList<EarlyOomKill>? kills,
@@ -122,13 +127,29 @@ public static class HookDecider
             if (!TryParseAt(k.At, out var at)) continue;
             if (now - at > KillWindow || (lastReported is { } last && at <= last)) continue;
             if (sb.Length > 0) sb.Append(' ');
-            var rss = k.RssMib is { } r ? $", {r.ToString(CultureInfo.InvariantCulture)} MiB" : "";
             sb.Append(CultureInfo.InvariantCulture,
-                $"earlyoom killed {k.Name} (pid {k.Pid.ToString(CultureInfo.InvariantCulture)}{rss}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
+                $"earlyoom killed {k.Name} ({Identity(k)}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
             if (newest is null || at > newest) newest = at;
         }
 
         return sb.Length == 0 ? (null, null) : (sb.ToString(), newest);
+    }
+
+    /// <summary>
+    /// <c>pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b</c>: the pid always, the rest only
+    /// when known (the unit stands in for a missing container id).
+    /// </summary>
+    internal static string Identity(EarlyOomKill k)
+    {
+        var parts = new List<string> { FormattableString.Invariant($"pid {k.Pid}") };
+        if (k.RssMib is { } rss) parts.Add(FormattableString.Invariant($"{rss} MiB"));
+        var id = k.Identity;
+        if ((k.Uid ?? id?.Uid) is { } uid)
+            parts.Add(id?.User is { Length: > 0 } user ? FormattableString.Invariant($"uid {uid} {user}") : FormattableString.Invariant($"uid {uid}"));
+        if (id?.Parent is { Length: > 0 } parent) parts.Add("parent " + parent);
+        if (id?.ContainerId is { Length: > 0 } container) parts.Add("container " + container);
+        else if (id?.Unit is { Length: > 0 } unit) parts.Add("unit " + unit);
+        return string.Join(", ", parts);
     }
 
     /// <summary>The journal writes <c>2026-12-10T12:15:06+0000</c> (no colon in the offset); both forms are accepted.</summary>
