@@ -116,6 +116,62 @@ public class HookHeavyTests
     }
 }
 
+public class HookClientKillParsingTests
+{
+    private const string Unidentified = """{"at":"2026-12-12T21:08:48+00:00","signal":"SIGTERM","pid":11022,"name":"codex","rss_mib":8,"uid":1002,"user":"clu","ppid":null,"parent":null,"cgroup":null,"unit":null,"container_id":null,"identified_by":null}""";
+    private const string Identified = """{"at":"2026-12-12T21:09:00+00:00","signal":"SIGTERM","pid":4978,"name":"bash","rss_mib":1661,"uid":0,"user":"root","ppid":900,"parent":"containerd-shim","cgroup":null,"unit":null,"container_id":"eff86e7b774b","identified_by":"live"}""";
+
+    private static List<EarlyOomKill> Parse(string kills)
+    {
+        using var doc = JsonDocument.Parse("{\"kills\":[" + kills + "]}");
+        return HookClient.ParseKills(doc.RootElement);
+    }
+
+    [Fact]
+    public void An_unidentified_kill_with_null_fields_parses_and_is_explained_without_the_missing_parts()
+    {
+        var k = Assert.Single(Parse(Unidentified));
+        Assert.Equal(11022, k.Pid);
+        Assert.Equal(8, k.RssMib);
+        Assert.Equal(1002, k.Uid);
+        Assert.Null(k.Identity!.Ppid);
+        Assert.Null(k.Identity.Parent);
+        Assert.Equal("pid 11022, 8 MiB, uid 1002 clu", HookDecider.Identity(k));
+    }
+
+    [Fact]
+    public void Unidentified_and_identified_kills_are_both_explained()
+    {
+        var kills = Parse(Unidentified + "," + Identified);
+        Assert.Equal(2, kills.Count);
+        var now = new DateTimeOffset(2026, 12, 12, 21, 9, 30, TimeSpan.Zero);
+        var text = HookDecider.Decide(HookClientKind.Claude, HookEvent.PostToolUse, new HookInput("PostToolUse", "Bash", "ls"),
+            null, kills, HookState.Empty, now, HookSettings.Load(_ => null)).Output!.Text;
+        Assert.Contains("earlyoom killed codex (pid 11022, 8 MiB, uid 1002 clu)", text);
+        Assert.Contains("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b)", text);
+    }
+
+    [Theory]
+    [InlineData("""{"name":"x","pid":null,"rss_mib":5}""", 0, 5L)]
+    [InlineData("""{"name":"x","pid":"12","rss_mib":null}""", 0, null)]
+    [InlineData("""{"name":"x","pid":99999999999,"rss_mib":"8"}""", 0, null)]
+    [InlineData("""{"name":"x","rss_mib":true,"uid":[1],"ppid":{}}""", 0, null)]
+    public void Null_missing_string_or_out_of_range_numbers_do_not_throw(string kill, int pid, long? rss)
+    {
+        var k = Assert.Single(Parse(kill));
+        Assert.Equal(pid, k.Pid);
+        Assert.Equal(rss, k.RssMib);
+        Assert.Null(k.Uid);
+    }
+
+    [Fact]
+    public void Non_object_entries_are_skipped_and_the_rest_is_kept()
+    {
+        var kills = Parse("null,3," + Identified);
+        Assert.Equal(4978, Assert.Single(kills).Pid);
+    }
+}
+
 public class HookDeciderTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
@@ -560,6 +616,19 @@ public sealed class HookCommandTests : IDisposable
         Assert.Contains("earlyoom killed cc1plus (pid 77, 2048 MiB)", doc.RootElement.GetProperty("additionalContext").GetString());
         var second = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
         Assert.Equal("", second.Out);
+    }
+
+    [Fact]
+    public async Task An_unidentified_kill_with_null_fields_is_still_explained_and_logs_no_error()
+    {
+        var at = KillAt(10);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom"
+            ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGTERM","pid":11022,"name":"codex","rss_mib":8,"uid":1002,"user":"clu","ppid":null,"parent":null,"cgroup":null,"unit":null,"container_id":null,"identified_by":null}]}""")
+            : FakeHookServer.Ok(WarnHealth));
+        var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Contains("earlyoom killed codex (pid 11022, 8 MiB, uid 1002 clu)", r.Out);
+        Assert.DoesNotContain("unexpected", r.Err);
+        Assert.Equal("", r.Err);
     }
 
     private const string OkHealth = """{"status":"ok","reasons":[]}""";
