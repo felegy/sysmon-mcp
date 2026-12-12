@@ -588,16 +588,19 @@ public sealed class HookCommandTests : IDisposable
     [Fact]
     public async Task A_slow_earlyoom_keeps_the_copilot_warn_context_and_exits_0()
     {
-        using var server = new FakeHookServer((tool, _) =>
+        // The server would answer after 5 s; the earlyoom budget is 300 ms. The reply is awaited, not slept on a pool
+        // thread, so a busy runner cannot hold the client's timeout continuation hostage.
+        using var server = new FakeHookServer(async (tool, _) =>
         {
             if (tool != "earlyoom") return FakeHookServer.Ok(WarnHealth);
-            Thread.Sleep(1500);
+            await Task.Delay(TimeSpan.FromSeconds(5));
             return EarlyOomReply(5);
         });
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen, timeoutMs: 1000, earlyOomMs: 300));
         Assert.Equal(0, r.Code);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.4), watch.Elapsed.ToString());
+        // Well before the server answers (5 s), with ~2.7 s of slack over the 300 ms budget for a slow runner.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), watch.Elapsed.ToString());
         using var doc = JsonDocument.Parse(r.Out);
         var ctx = doc.RootElement.GetProperty("additionalContext").GetString()!;
         Assert.Contains("host health is warn", ctx);

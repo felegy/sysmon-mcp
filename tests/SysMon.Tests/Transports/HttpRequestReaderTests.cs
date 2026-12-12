@@ -52,11 +52,55 @@ internal sealed class DuplexStream : Stream
     public override void SetLength(long value) => throw new NotSupportedException();
 }
 
+/// <summary>Delivers each given chunk as exactly one read (reads never merge chunks), then EOF.</summary>
+internal sealed class ChunkedStream(params string[] chunks) : Stream
+{
+    private readonly LinkedList<byte[]> _chunks = new(chunks.Select(c => Encoding.Latin1.GetBytes(c)));
+
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+    {
+        if (_chunks.Count == 0) return ValueTask.FromResult(0);
+        var chunk = _chunks.First!.Value;
+        _chunks.RemoveFirst();
+        var n = Math.Min(chunk.Length, buffer.Length);
+        chunk.AsMemory(0, n).CopyTo(buffer);
+        if (n < chunk.Length) _chunks.AddFirst(chunk[n..]); // the rest is the next read
+        return ValueTask.FromResult(n);
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => true;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+}
+
 public class HttpRequestReaderTests
 {
     private static readonly HttpReaderOptions Fast = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300));
 
-    private static Task<HttpReadResult> Read(DuplexStream s, HttpReaderOptions? o = null) =>
+    // Generous deadlines for tests that are about framing, not timing: a loaded runner must not turn them into 408s.
+    private static readonly HttpReaderOptions Patient = new(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+
+    private static Task<HttpReadResult> Read(Stream s, HttpReaderOptions? o = null) =>
         new HttpRequestReader(s, o ?? Fast).ReadAsync(TestContext.Current.CancellationToken);
 
     [Fact]
@@ -76,15 +120,47 @@ public class HttpRequestReaderTests
     [Fact]
     public async Task Reads_split_header_and_body_including_a_split_terminator()
     {
-        var s = new DuplexStream();
-        var task = Read(s);
-        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r");
-        await Task.Delay(20, TestContext.Current.CancellationToken);
-        await s.FeedAsync("\nhe");
-        await Task.Delay(20, TestContext.Current.CancellationToken);
-        await s.FeedAsync("llo");
-        var r = (await task).Request!;
+        // One chunk per read, in order, no wall-clock gaps: the split points are exact regardless of runner load.
+        var s = new ChunkedStream("POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r", "\nhe", "llo");
+        var r = (await Read(s, Patient)).Request!;
         Assert.Equal("hello", Encoding.UTF8.GetString(r.Body.Span));
+    }
+
+    private const string SplitRequest = "POST /mcp HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello";
+
+    public static TheoryData<int> SplitPoints()
+    {
+        var data = new TheoryData<int>();
+        for (var i = 1; i < SplitRequest.Length; i++) data.Add(i);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(SplitPoints))]
+    public async Task Request_split_into_two_reads_at_any_point_is_read(int at)
+    {
+        var s = new ChunkedStream(SplitRequest[..at], SplitRequest[at..]);
+        Assert.Equal("hello", Encoding.UTF8.GetString((await Read(s, Patient)).Request!.Body.Span));
+    }
+
+    [Fact]
+    public async Task Request_split_into_three_reads_at_any_points_is_read()
+    {
+        for (var i = 1; i < SplitRequest.Length - 1; i++)
+        for (var j = i + 1; j < SplitRequest.Length; j++)
+        {
+            var s = new ChunkedStream(SplitRequest[..i], SplitRequest[i..j], SplitRequest[j..]);
+            var r = (await Read(s, Patient)).Request;
+            Assert.True(r is not null, $"split at {i},{j}");
+            Assert.Equal("hello", Encoding.UTF8.GetString(r.Body.Span));
+        }
+    }
+
+    [Fact]
+    public async Task Request_delivered_one_byte_per_read_is_read()
+    {
+        var s = new ChunkedStream(SplitRequest.Select(c => c.ToString()).ToArray());
+        Assert.Equal("hello", Encoding.UTF8.GetString((await Read(s, Patient)).Request!.Body.Span));
     }
 
     [Fact]
