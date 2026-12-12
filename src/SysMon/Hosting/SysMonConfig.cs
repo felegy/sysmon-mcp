@@ -20,13 +20,14 @@ public sealed record SysMonConfig(
     LogLevel LogLevel,
     Thresholds Thresholds,
     DiskExclusion DiskExclude,
-    IReadOnlyList<string> Warnings)
+    IReadOnlyList<string> Warnings,
+    string? StateDir = null)
 {
     public const string DefaultListen = "tcp://127.0.0.1:8765";
 
     /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
     internal static readonly string[] EnvNames =
-        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE"];
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
 
     public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
     {
@@ -108,11 +109,26 @@ public sealed record SysMonConfig(
         var (diskExclude, diskErrors) = DiskExclusion.Parse(getenv("SYSMON_DISK_EXCLUDE"));
         errors.AddRange(diskErrors);
 
+        // ---- state directory: systemd's STATE_DIRECTORY (first entry) wins over SYSMON_STATE_DIR; neither means memory only ----
+        string? stateDir = null;
+        if (Env("SYSMON_STATE_DIR") is { } stateText)
+        {
+            if (Path.IsPathRooted(stateText)) stateDir = stateText;
+            else errors.Add($"SYSMON_STATE_DIR '{stateText}' is not an absolute path");
+        }
+
+        if (Env("STATE_DIRECTORY") is { } systemdState)
+        {
+            var first = systemdState.Split(':')[0];
+            if (Path.IsPathRooted(first)) stateDir = first;
+            else warnings.Add($"STATE_DIRECTORY '{systemdState}' is not an absolute path and is ignored");
+        }
+
         // The token is never echoed in errors or warnings.
         var token = Env("SYSMON_TOKEN");
 
         if (errors.Count > 0) return (null, errors);
-        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings), errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir), errors);
     }
 
     private static bool TryParseOctalMode(string text, out int mode)

@@ -28,7 +28,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void All_schemas_parse_and_input_schemas_are_objects()
     {
-        Assert.Equal(10, _rig.Registry.Tools.Count);
+        Assert.Equal(11, _rig.Registry.Tools.Count);
         foreach (var t in _rig.Registry.Tools)
         {
             using var input = JsonDocument.Parse(t.InputSchema);
@@ -43,7 +43,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void Schemas_declare_every_property_the_payload_has()
     {
-        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers" })
+        foreach (var name in new[] { "health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events" })
         {
             var tool = _rig.Registry.Find(name)!;
             using var schema = JsonDocument.Parse(tool.OutputSchema);
@@ -363,7 +363,7 @@ public sealed class ToolTests : IDisposable
     public void Tools_have_stable_names_in_order()
     {
         Assert.Equal(
-            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers"],
+            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events"],
             _rig.Registry.Tools.Select(t => t.Name));
         Assert.Null(_rig.Registry.Find("nope"));
     }

@@ -1,0 +1,74 @@
+using SysMon.Metrics;
+using SysMon.Monitor;
+
+namespace SysMon.Events;
+
+/// <summary>
+/// Turns a health status change (<see cref="OnStatusChange"/>, monitor thread) or a new earlyoom kill (<see cref="OnKill"/>,
+/// journal follower thread) into a stored event with a snapshot of the host. The snapshot reuses what the monitor already
+/// has (the last sample, the container rates of its last two observations); only the top-process scan reads /proc, and only
+/// when an event is actually recorded. Never reads a command line or environment. Never throws.
+/// </summary>
+public sealed class EventRecorder(
+    EventStore store, MetricsReader reader, Func<Sample?> latestSample, ContainerRateTracker? containers,
+    KillIdentifier? identifier, TimeProvider time)
+{
+    public const int TopN = 5;
+
+    public void OnStatusChange(HealthChange change)
+    {
+        try
+        {
+            var reasons = HealthReasons.Combine(change.To, change.Snapshot.Raw, change.Snapshot.Effective, change.Snapshot.HeldAdvice);
+            store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.StatusKind, change.From.ToWire(), change.To.ToWire(),
+                reasons, null, Snapshot(change.Snapshot.Sample)));
+        }
+        catch (Exception)
+        {
+            // an event is best effort and must not disturb the monitor
+        }
+    }
+
+    /// <summary>Call after <see cref="KillIdentifier.Record"/> so the victim is already identified.</summary>
+    public void OnKill(EarlyOomKill kill)
+    {
+        try
+        {
+            if (store.HasKill(kill.Pid, kill.At)) return;
+            var id = identifier?.Resolve(kill);
+            store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.KillKind, null, null, null,
+                new EventKill(kill.At, kill.Signal, kill.Pid, kill.Name, kill.RssMib, id?.Uid ?? kill.Uid, id?.User, id?.Ppid,
+                    id?.Parent, id?.Cgroup, id?.Unit, id?.ContainerId, id?.IdentifiedBy),
+                Snapshot(latestSample())));
+        }
+        catch (Exception)
+        {
+            // an event is best effort and must not disturb the journal follower
+        }
+    }
+
+    private EventSnapshot Snapshot(Sample? s)
+    {
+        var processes = new List<EventProcess>();
+        try
+        {
+            foreach (var p in reader.TopMemoryProcesses(TopN))
+                processes.Add(new EventProcess(p.Pid, p.Name, p.Uid, p.RssBytes / (1024 * 1024), p.ContainerId, CgroupParser.Unit(p.Cgroup)));
+        }
+        catch (Exception)
+        {
+            // the scalar part of the snapshot is still useful
+        }
+
+        var rows = new List<EventContainer>();
+        if (containers is not null)
+        {
+            foreach (var (row, rate) in containers.Top(TopN, time.GetUtcNow(), TimeSpan.FromSeconds(30)))
+                rows.Add(new EventContainer(row.Id, row.Kind, row.MemoryCurrentBytes is { } m ? m / (1024.0 * 1024) : null,
+                    rate?.CpuPct, rate?.ReadMibPerSec, rate?.WriteMibPerSec));
+        }
+
+        return new EventSnapshot(s?.Memory?.AvailablePct, s?.Memory?.SwapFreePct, s?.MemoryPressure?.Some?.Avg10,
+            s?.MemoryPressure?.Full?.Avg10, s?.IoPressure?.Full?.Avg10, s?.CpuPressure?.Some?.Avg10, processes, rows);
+    }
+}

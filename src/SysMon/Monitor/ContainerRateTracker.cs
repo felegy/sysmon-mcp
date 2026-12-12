@@ -59,4 +59,20 @@ public sealed class ContainerRateTracker
             return _latest;
         }
     }
+
+    /// <summary>
+    /// The <paramref name="n"/> tracked containers with the most memory from the last observation, each with its rate
+    /// (null without a window); empty if nothing was observed within <paramref name="maxAge"/> of <paramref name="now"/>.
+    /// </summary>
+    public IReadOnlyList<(ContainerUsage Row, ContainerRate? Rate)> Top(int n, DateTimeOffset now, TimeSpan maxAge)
+    {
+        lock (_lock)
+        {
+            if (_latestAt is not { } at || now < at || now - at > maxAge) return [];
+            return [.. _previous.Values
+                .OrderByDescending(r => r.MemoryCurrentBytes ?? -1).ThenBy(r => r.Id, StringComparer.Ordinal)
+                .Take(n)
+                .Select(r => (r, _latest.ById.GetValueOrDefault(r.Id)))];
+        }
+    }
 }

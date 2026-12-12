@@ -31,12 +31,12 @@ public class SysMonConfigTests
     }
 
     [Fact]
-    public void Getenv_is_called_only_with_the_seven_names()
+    public void Getenv_is_called_only_with_the_nine_names()
     {
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(7, SysMonConfig.EnvNames.Length);
+        Assert.Equal(9, SysMonConfig.EnvNames.Length);
     }
 
     [Fact]
@@ -214,5 +214,46 @@ public class SysMonConfigTests
     {
         var (c, _, _) = Load([], new() { ["SYSMON_TOKEN"] = "abc" });
         Assert.Equal("abc", c!.Token);
+    }
+
+    [Fact]
+    public void State_dir_is_null_without_either_variable()
+    {
+        var (c, e, _) = Load([]);
+        Assert.Empty(e);
+        Assert.Null(c!.StateDir);
+    }
+
+    [Fact]
+    public void State_dir_comes_from_SYSMON_STATE_DIR()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_STATE_DIR"] = "/var/lib/x" });
+        Assert.Empty(e);
+        Assert.Equal("/var/lib/x", c!.StateDir);
+    }
+
+    [Fact]
+    public void STATE_DIRECTORY_from_systemd_wins_and_only_its_first_entry_counts()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_STATE_DIR"] = "/var/lib/x", ["STATE_DIRECTORY"] = "/var/lib/private/sysmon-mcp:/var/lib/other" });
+        Assert.Empty(e);
+        Assert.Equal("/var/lib/private/sysmon-mcp", c!.StateDir);
+    }
+
+    [Fact]
+    public void A_relative_SYSMON_STATE_DIR_is_a_configuration_error()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_STATE_DIR"] = "relative/dir" });
+        Assert.Null(c);
+        Assert.Equal("SYSMON_STATE_DIR 'relative/dir' is not an absolute path", Assert.Single(e));
+    }
+
+    [Fact]
+    public void A_relative_STATE_DIRECTORY_is_ignored_with_a_warning()
+    {
+        var (c, e, _) = Load([], new() { ["STATE_DIRECTORY"] = "sysmon-mcp", ["SYSMON_STATE_DIR"] = "/var/lib/x" });
+        Assert.Empty(e);
+        Assert.Equal("/var/lib/x", c!.StateDir);
+        Assert.Contains(c.Warnings, w => w.Contains("STATE_DIRECTORY", StringComparison.Ordinal));
     }
 }
