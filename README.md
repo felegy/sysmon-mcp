@@ -48,15 +48,15 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible disks only: `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id (the 12-char container id, or `build:<buildid>` for a BuildKit RUN step; both equal the `id` in the `containers` tool; `null` otherwise) |
   | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `journal` (where the log fields came from: `following` = the server's long-lived `journalctl -f` child, answered at once; `read` = a one-shot `journalctl` read, used while the follower is down; `unreadable` = neither could read the journal (including journalctl's "not seeing messages from other users and the system" or "insufficient permissions" notices, which it prints instead of failing), so empty `recent_log`/`kills` do not mean there were no kills), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`; older kills are not covered, use `kernel_oom_kill_total` for the total) |
-  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; `null` without data), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `last_seen`, `id`, `kind`, `runtime`) in the window |
-  | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible disks only) |
+  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; the minimum over all non-excluded disks, see [Disk exclusion](#disk-exclusion); `null` without data), the lowest `avail_pct` of the disk that holds the Docker data (`min_docker_data_avail_pct`, the mount with `docker_data: true`; `null` without such a mount), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `last_seen`, `id`, `kind`, `runtime`) in the window |
+  | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `excluded` (`true` if the mount point matches the [disk exclusion](#disk-exclusion) list: it is listed here, but `health` and `peaks` ignore it), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible, non-excluded disks only) |
   | `containers` | `limit` (default 20, clamped to 1..50), `sort` (`memory` default, `cpu` or `io`; another value is a tool error) | Per-container resource usage from **cgroup v2 files only** (no Docker socket): `cgroup_version`, `containers_total` (before `limit`), `rate_window_ms` and `rate_source` (see *Containers* below), `containers` (sorted by `sort`, largest first, unknown last, ties by id; the `docker.service` row takes part in the sort and the limit) and `note`. Per row: `id` (the 12-char container id, the unit name for a daemon row, or `build:<buildid>` for a build row), `kind` (`container`, `daemon` or `build`), `runtime` (`docker`, `containerd`, `podman`, `crio`, `kubernetes`), `cgroup`, `memory_current_mib`, `memory_peak_mib` (`null` on kernels without `memory.peak`), `memory_max_mib` (`null` = unlimited), `memory_pct_of_host`, `oom_events`, `oom_kills`, `pids`, `cpu_usage_sec` (cumulative CPU time), `io_read_mib` / `io_write_mib` (cumulative, summed over all devices), `cpu_pct` (100 = one full core), `io_read_mib_s` / `io_write_mib_s` (`null` for a container with no earlier observation or a counter that went backwards), `psi` (`cpu`/`memory`/`io`, each `some_avg10` and `full_avg10`, or `null`) and `main_process` (the `comm` of the first process; never the command line). Every value is `null` when its file is missing. See *Containers* below |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
@@ -282,6 +282,30 @@ SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
 (RAM below 98% available is critical, so the exit code is 1 on most machines).
 
+## Disk exclusion
+
+Small system partitions are irrelevant for the workload but always have the least free space: on a Kairos VM the 55 MiB
+`/oem` partition was the `min_disk_mount` in every `peaks` result and would dominate the disk rule of `health`. Mounts on
+the exclusion list are ignored by the disk rule of `health` (disk-low warn/critical, inode warning and their reasons), by
+`min_disk_avail_pct` / `min_disk_mount` and `min_docker_data_avail_pct` of `peaks`, and by the `disks` array of `health`.
+The `disk` tool is the full inventory: it still lists every mount, with `excluded: true` on the filtered ones.
+
+- Default: `/oem`, `/boot/efi` and everything below `/boot/efi`.
+- `SYSMON_DISK_EXCLUDE` is a comma-separated list of absolute mount points and **replaces** the default when set. An empty
+  value excludes nothing.
+- An entry matches the mount point exactly (a trailing `/` is ignored, so `/data/` is `/data`). An entry ending in `/*`
+  matches everything below that directory but not the directory itself (`/mnt/*`). There are no other wildcards.
+- Entries that are not absolute paths are a configuration error (exit 2). `--check` honours the variable too (a bad value
+  is reported on stderr and the default is used).
+- `min_docker_data_avail_pct` in `peaks` is the minimum over the window of the mount with `docker_data: true`, so the
+  disk that holds the container images is watched separately from the overall minimum. If that mount is itself excluded,
+  it is `null`.
+
+```
+SYSMON_DISK_EXCLUDE=/oem,/boot/efi,/boot/efi/*,/mnt/scratch   # the default plus one more mount
+SYSMON_DISK_EXCLUDE=                                          # exclude nothing
+```
+
 ## Usage and configuration
 
 ```
@@ -301,7 +325,7 @@ sysmon-mcp --version
 | 2 | Configuration error (bad argument or environment value); the error and the usage text go to stderr |
 
 Environment (the server reads only these, and `NOTIFY_SOCKET`; it never enumerates the environment). An empty
-value counts as unset.
+value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -311,6 +335,7 @@ value counts as unset.
 | `SYSMON_INTERVAL_MS` | `1000` | Sampling interval; numbers are clamped to 200..60000; a non-number is a configuration error |
 | `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (case-insensitive); anything else is a configuration error |
 | `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](#threshold-tuning) |
+| `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that `health` and `peaks` ignore; see [Disk exclusion](#disk-exclusion). **Unlike the other variables an empty value counts**: it excludes nothing. An entry that is not an absolute path is a configuration error (exit 2). |
 | `NOTIFY_SOCKET` | set by systemd | sd_notify: `READY=1` once the listener is bound (or, in stdio mode, once the transport starts) and `STOPPING=1` when shutdown begins. A path or `@abstract` name; unset means no notification. |
 
 The commands the `earlyoom` tool runs (`systemctl`, `journalctl`) get a copy of the environment without `NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`, so a child cannot send sd_notify datagrams (with `NotifyAccess=main` systemd logs "Got notification message from PID ..., but reception only permitted for main PID") or take over the service's sockets. Everything else is passed on unchanged.
@@ -901,7 +926,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 995 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1006 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

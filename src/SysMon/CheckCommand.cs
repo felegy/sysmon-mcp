@@ -7,12 +7,16 @@ namespace SysMon;
 /// <summary>The <c>--check</c> one-shot: print the health JSON once, exit 1 if critical.</summary>
 internal static class CheckCommand
 {
-    public static int Run(string procRoot, string? thresholdsSpec, TextWriter stdout, TextWriter stderr)
+    public static int Run(string procRoot, string? thresholdsSpec, TextWriter stdout, TextWriter stderr, string? diskExcludeSpec = null)
     {
         var (thresholds, errors) = Thresholds.Parse(thresholdsSpec);
         foreach (var error in errors) stderr.WriteLine(error);
 
-        var sampler = new Sampler(new MetricsReader(new ProcFs(procRoot)), TimeProvider.System);
+        var (exclusion, exclusionErrors) = DiskExclusion.Parse(diskExcludeSpec);
+        foreach (var error in exclusionErrors) stderr.WriteLine(error);
+        if (exclusionErrors.Count > 0) exclusion = DiskExclusion.Default;
+
+        var sampler = new Sampler(new MetricsReader(new ProcFs(procRoot), diskExclusion: exclusion), TimeProvider.System);
         var report = new HealthService(sampler, thresholds, monitor: null).Check();
 
         stdout.Write(System.Text.Encoding.UTF8.GetString(JsonOut.Write(w => Protocol.Payloads.HealthPayload.Write(w, report))));

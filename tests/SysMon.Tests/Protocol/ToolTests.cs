@@ -77,6 +77,15 @@ public sealed class ToolTests : IDisposable
     }
 
     [Fact]
+    public void Disk_payload_lists_every_mount_and_flags_the_excluded_ones()
+    {
+        var mounts = Payload("disk").GetProperty("mounts").EnumerateArray().ToArray();
+        Assert.All(mounts, m => Assert.True(m.TryGetProperty("excluded", out _)));
+        Assert.True(mounts.Single(m => m.GetProperty("mount").GetString() == "/oem").GetProperty("excluded").GetBoolean());
+        Assert.Equal(1, mounts.Count(m => m.GetProperty("excluded").GetBoolean()));
+    }
+
+    [Fact]
     public void Memory_payload_uses_integer_mib_and_one_decimal_percentages()
     {
         var p = Payload("memory");
@@ -228,6 +237,7 @@ public sealed class ToolTests : IDisposable
         Assert.Equal(JsonValueKind.Null, p.GetProperty("max_psi_io_full_avg10").ValueKind);
         Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_avail_pct").ValueKind);
         Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_mount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("min_docker_data_avail_pct").ValueKind);
         Assert.Equal("critical", p.GetProperty("worst_status").GetString());
         Assert.Equal(1, p.GetProperty("kernel_oom_kills").GetInt64());
         var t = Assert.Single(p.GetProperty("transitions").EnumerateArray());

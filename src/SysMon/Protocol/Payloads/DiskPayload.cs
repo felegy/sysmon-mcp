@@ -22,6 +22,7 @@ public static class DiskPayload
             PayloadUtil.Number(w, "inodes_free_pct", m.InodesFreePct);
             w.WriteNumber("bind_mounts", m.BindMounts);
             w.WriteBoolean("docker_data", m.DockerData);
+            w.WriteBoolean("excluded", m.Excluded);
             if (m.Error is null) w.WriteNull("error");
             else w.WriteString("error", m.Error);
             w.WriteEndObject();

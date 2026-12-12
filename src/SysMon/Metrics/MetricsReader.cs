@@ -1,8 +1,8 @@
 namespace SysMon.Metrics;
 
-public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
+public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclusion? diskExclusion = null)
 {
-    private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats());
+    private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats(), diskExclusion);
 
     private readonly ContainerReader _containers = new(fs);
 
@@ -62,7 +62,7 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null)
         return result;
     }
 
-    /// <summary>Space and inodes of the writable real filesystems, sorted by mount point.</summary>
+    /// <summary>Space and inodes of the writable real filesystems, sorted by mount point; excluded mounts are flagged, not dropped.</summary>
     public IReadOnlyList<DiskMount> Disks() => _disks.Read();
 
     /// <summary>Raw per-container cgroup counters (cgroup v2 only), unsorted; the tool sorts and limits.</summary>

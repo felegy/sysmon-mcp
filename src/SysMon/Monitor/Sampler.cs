@@ -89,7 +89,8 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
         {
             if (fresh || _disks is null || now - _disksAt >= _period || now < _disksAt)
             {
-                _disks = reader.Disks();
+                // The one place where excluded mounts leave the monitor: health, peaks and the health payload all use this list.
+                _disks = reader.Disks().Where(d => !d.Excluded).ToList();
                 _disksAt = now;
             }
             return _disks;

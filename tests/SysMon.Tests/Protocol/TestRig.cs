@@ -32,7 +32,8 @@ internal sealed class TestRig : IDisposable
 
     /// <param name="calmRoot">Use a root whose fresh status is ok (the fixture's memory PSI is critical).</param>
     /// <param name="monitorScript">Samples the monitor takes on each Tick; null for no monitor.</param>
-    public TestRig(bool calmRoot = false, Sample[]? monitorScript = null, int ticks = 0, ITool? extraTool = null)
+    public TestRig(bool calmRoot = false, Sample[]? monitorScript = null, int ticks = 0, ITool? extraTool = null,
+        DiskExclusion? exclusion = null)
     {
         var fixtureRoot = Path.Combine(Fixture.Dir, "root");
         var root = fixtureRoot;
@@ -44,7 +45,7 @@ internal sealed class TestRig : IDisposable
             root = _tmp;
         }
 
-        var reader = new MetricsReader(new ProcFs(root), new Metrics.FakeFsStats(_ => new FsStat(4096, 1000, 250, 5000, 4000)));
+        var reader = new MetricsReader(new ProcFs(root), new Metrics.FakeFsStats(_ => new FsStat(4096, 1000, 250, 5000, 4000)), exclusion);
         var sampler = new Sampler(reader, Time);
         if (monitorScript is not null)
         {

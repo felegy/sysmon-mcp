@@ -4,7 +4,7 @@ namespace SysMon.Monitor;
 
 /// <param name="IoPressure">/proc/pressure/io; null if unreadable.</param>
 /// <param name="DiskBusy">Block device utilisation and queue depth; null if /proc/diskstats gave no usable window.</param>
-/// <param name="Disks">Writable real filesystems (visible or not); possibly a few seconds old, see <see cref="Sampler"/>.</param>
+/// <param name="Disks">Writable real filesystems (visible or not) without the excluded mounts; possibly a few seconds old, see <see cref="Sampler"/>.</param>
 public sealed record Sample(
     DateTimeOffset At, MemInfo? Memory, PsiResource? MemoryPressure, long? OomKillTotal,
     PsiResource? IoPressure, IReadOnlyList<DiskMount> Disks, DiskBusy? DiskBusy = null);

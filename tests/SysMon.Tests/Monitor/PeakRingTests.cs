@@ -204,6 +204,28 @@ public sealed class PeakRingTests
     }
 
     [Fact]
+    public void Docker_data_minimum_is_separate_from_the_overall_minimum()
+    {
+        var ring = new PeakRing(10);
+        ring.Add(Make(disks: [Disk("/boot", 5), Disk("/var/lib/docker", 40, docker: true)], at: At(0)), HealthStatus.Ok);
+        ring.Add(Make(disks: [Disk("/boot", 6), Disk("/var/lib/docker", 25, docker: true)], at: At(1)), HealthStatus.Ok);
+        ring.Add(Make(disks: [Disk("/boot", 9), Disk("/var/lib/docker", 30, docker: true)], at: At(2)), HealthStatus.Ok);
+
+        var s = ring.Summarize(Hour, At(2));
+        Assert.Equal(25, s.MinDockerDataAvailablePct);
+        Assert.Equal(5, s.MinDiskAvailablePct);
+        Assert.Equal("/boot", s.MinDiskMount);
+    }
+
+    [Fact]
+    public void Docker_data_minimum_is_null_without_a_docker_mount()
+    {
+        var ring = new PeakRing(10);
+        ring.Add(Make(disks: [Disk("/a", 40)], at: At(0)), HealthStatus.Ok);
+        Assert.Null(ring.Summarize(Hour, At(0)).MinDockerDataAvailablePct);
+    }
+
+    [Fact]
     public void Io_and_disk_are_null_without_data()
     {
         var ring = new PeakRing(10);

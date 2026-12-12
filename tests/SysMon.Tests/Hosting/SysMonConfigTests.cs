@@ -1,4 +1,5 @@
 using SysMon.Hosting;
+using SysMon.Metrics;
 
 namespace SysMon.Tests.Hosting;
 
@@ -30,12 +31,63 @@ public class SysMonConfigTests
     }
 
     [Fact]
-    public void Getenv_is_called_only_with_the_six_names()
+    public void Getenv_is_called_only_with_the_seven_names()
     {
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(6, SysMonConfig.EnvNames.Length);
+        Assert.Equal(7, SysMonConfig.EnvNames.Length);
+    }
+
+    [Fact]
+    public void Disk_exclude_unset_is_the_default()
+    {
+        var (c, e, _) = Load([]);
+        Assert.Empty(e);
+        Assert.Same(DiskExclusion.Default, c!.DiskExclude);
+        Assert.True(c.DiskExclude.IsExcluded("/oem"));
+    }
+
+    [Fact]
+    public void Disk_exclude_empty_excludes_nothing_unlike_other_variables()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_DISK_EXCLUDE"] = "" });
+        Assert.Empty(e);
+        Assert.False(c!.DiskExclude.IsExcluded("/oem"));
+        Assert.Empty(c.DiskExclude.Patterns);
+    }
+
+    [Fact]
+    public void Disk_exclude_list_replaces_the_default_and_ignores_a_trailing_slash()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_DISK_EXCLUDE"] = "/data/, /mnt/x ,/srv/*" });
+        Assert.Empty(e);
+        Assert.Equal(["/data", "/mnt/x", "/srv/*"], c!.DiskExclude.Patterns);
+        Assert.True(c.DiskExclude.IsExcluded("/data"));
+        Assert.True(c.DiskExclude.IsExcluded("/data/"));
+        Assert.True(c.DiskExclude.IsExcluded("/srv/a"));
+        Assert.False(c.DiskExclude.IsExcluded("/srv"));
+        Assert.False(c.DiskExclude.IsExcluded("/oem"));
+    }
+
+    [Fact]
+    public void Disk_exclude_relative_entry_is_a_config_error()
+    {
+        var (c, e, _) = Load([], new() { ["SYSMON_DISK_EXCLUDE"] = "/oem,boot,/ok" });
+        Assert.Null(c);
+        Assert.Equal("SYSMON_DISK_EXCLUDE entry 'boot' is not an absolute path", Assert.Single(e));
+    }
+
+    [Fact]
+    public void Disk_exclude_default_matches_boot_efi_and_below_but_not_lookalikes()
+    {
+        var d = DiskExclusion.Default;
+        Assert.True(d.IsExcluded("/boot/efi"));
+        Assert.True(d.IsExcluded("/boot/efi/sub"));
+        Assert.False(d.IsExcluded("/boot"));
+        Assert.False(d.IsExcluded("/boot/efi2"));
+        Assert.False(d.IsExcluded("/oem/x"));
+        Assert.False(d.IsExcluded("/oemx"));
     }
 
     [Fact]
