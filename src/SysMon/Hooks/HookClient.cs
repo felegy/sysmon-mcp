@@ -37,20 +37,36 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
     public async Task<IReadOnlyList<EarlyOomKill>> GetKillsAsync(CancellationToken ct)
     {
         using var doc = await CallToolAsync("earlyoom", ct).ConfigureAwait(false);
+        return ParseKills(doc.RootElement);
+    }
+
+    /// <summary>
+    /// Reads <c>kills</c>. A kill that cannot be identified carries JSON nulls (or lacks fields); those become null or
+    /// the default. One entry that still fails to parse is skipped and the others are kept.
+    /// </summary>
+    internal static List<EarlyOomKill> ParseKills(JsonElement root)
+    {
         var kills = new List<EarlyOomKill>();
-        if (!doc.RootElement.TryGetProperty("kills", out var arr) || arr.ValueKind != JsonValueKind.Array) return kills;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("kills", out var arr) || arr.ValueKind != JsonValueKind.Array) return kills;
         foreach (var k in arr.EnumerateArray())
         {
             if (k.ValueKind != JsonValueKind.Object) continue;
-            var at = k.TryGetProperty("at", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
-            var signal = k.TryGetProperty("signal", out var sg) && sg.ValueKind == JsonValueKind.String ? sg.GetString() ?? "" : "";
-            var pid = k.TryGetProperty("pid", out var p) && p.TryGetInt32(out var pi) ? pi : 0;
-            var name = k.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
-            long? rss = k.TryGetProperty("rss_mib", out var r) && r.TryGetInt64(out var ri) ? ri : null;
-            int? uid = Int(k, "uid");
-            var identity = new KillIdentity(uid, Str(k, "user"), Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"),
-                Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"));
-            kills.Add(new EarlyOomKill(at, signal, pid, name, rss, uid, identity));
+            try
+            {
+                var at = Str(k, "at");
+                var signal = Str(k, "signal") ?? "";
+                var pid = Int(k, "pid") ?? 0;
+                var name = Str(k, "name") ?? "";
+                var rss = Long(k, "rss_mib");
+                int? uid = Int(k, "uid");
+                var identity = new KillIdentity(uid, Str(k, "user"), Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"),
+                    Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"));
+                kills.Add(new EarlyOomKill(at, signal, pid, name, rss, uid, identity));
+            }
+            catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException)
+            {
+                // Skip this entry only.
+            }
         }
 
         return kills;
@@ -60,7 +76,10 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
         o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } t ? t : null;
 
     private static int? Int(JsonElement o, string name) =>
-        o.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : null;
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;
+
+    private static long? Long(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var i) ? i : null;
 
     /// <summary>A modern tools/call; returns <c>result.structuredContent</c> (the caller disposes the document).</summary>
     private async Task<JsonDocument> CallToolAsync(string tool, CancellationToken ct)
