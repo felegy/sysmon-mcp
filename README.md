@@ -185,6 +185,15 @@ disk or a slow SD card at 100% with a queue of 0.9 is saturated).
   says `IO PSI full avg10=91.1 but no disk congestion in the last 10 s (queue 0.4 < 1, busy 30.0% < 80%): not counted (io_uring waits or a finished load decaying)`.
   An avg60 note reports the peak 10 s figures of the last 60 s, while `disk_busy_pct` and `disk_queue_depth` are the
   current 10 s averages, so they can differ.
+- **What the flag looks at.** `io_psi_without_disk_activity` is about IO PSI **full**, not `some`: the rules use
+  `psi_io.full.avg10` (and `psi_io.full.avg60` for the hold), and `some` plays no part. The flag is `true` only when
+  `full avg10` (or `full avg60`, if `avg10` is not over) is above `io_full_warn` **and** no disk is congested, i.e.
+  `disk_queue_depth` is below `io_queue_min` (default 1) **and** `disk_busy_pct` is below `io_busy_min` (default 80).
+  A disk is congested if either figure reaches its limit (both are 10 s averages). In that case `status` stays as the
+  other rules left it and only a line is added to `notes`. The flag is `false` when IO PSI full is not over the
+  threshold, when a disk is congested (then `status` is `warn`), and when there is no disk data (`disk_busy_pct` is
+  `null`). So `psi_io.some.avg10` of 10 to 37% together with `disk_busy_pct` of 2 to 4% and the flag `false` is
+  normal: `some` is not looked at, and `full` was below `io_full_warn`, so the flag has nothing to say.
 - If `/proc/diskstats` cannot be read, there is no eligible device, or no window has been measured yet, the PSI alone
   decides, as before (nothing is suppressed silently; `disk_busy_pct` and `disk_queue_depth` are `null`).
 - `io_queue_min=0` disables the queue criterion and `io_busy_min=0` the utilisation criterion (a limit of 0 means "not
@@ -222,6 +231,12 @@ fresh sample. The reported `status` is the worse of that sample and the monitor'
 monitor holds a worse status, a reason `recovering: status held at <status> until 5 calmer samples` is added.
 `fresh_status` and `monitor_status` show both inputs (`monitor_status` is `null` outside server mode). Push
 notifications carry the monitor's (held) status.
+
+**A held status can end between a hook message and the next `health` call.** The hysteresis keeps a non-ok status until
+5 consecutive calmer samples (one per second by default, `SYSMON_INTERVAL_MS`). A client hook can therefore print
+`recovering: status held at warn until 5 calmer samples`, and a `health` call a few seconds later can return `ok`: the
+hold ran out in between. This is expected and not two clocks. The hooks call the `health` tool of the running service,
+so both read the same monitor state (`fresh_status` and `monitor_status`, see above).
 
 Data sources: `/proc/meminfo`, `/proc/pressure/*`, `/sys/block/zram*/{mm_stat,disksize}`, `/proc/loadavg`,
 `/proc/<pid>/{status,cgroup}`, `/proc/vmstat` (`oom_kill`), `/sys/fs/cgroup/**` (containers), `/proc/{1,self}/mountinfo` and `statvfs(3)` (disk), `systemctl is-active earlyoom`,
@@ -621,6 +636,38 @@ Notes from the VM:
 - **The agent user cannot read the system journal** (`journalctl` hides it without error unless the user is in `adm`
   or `systemd-journal`). The agent sees earlyoom kills only through the `earlyoom` tool, which reads the journal as the
   service.
+
+### Operator note: protect agent processes from earlyoom
+
+In live tests earlyoom killed AI agent processes (`claude`, `codex`, `copilot`) as well as the real memory hogs.
+sysmon-mcp cannot prevent this. It only reports kills (`earlyoom` tool) and the hook explains them afterwards. What
+earlyoom kills is set in earlyoom's own options:
+
+- `--avoid REGEX`: processes whose name matches are the last choice. `--prefer REGEX`: they are the first choice.
+- The regex is matched against the process name, `/proc/<pid>/comm` (at most 15 characters), not the command line.
+
+On Debian and Ubuntu set the options in `/etc/default/earlyoom` (the unit reads it as `EARLYOOM_ARGS`), then run
+`systemctl restart earlyoom`. Some distributions ship a default `--avoid` list in that file. Keep it and add to it
+instead of replacing it, since earlyoom uses one avoid regex, and keep the other options already in the file (`-r`,
+`-m` and `-s` here). The default list from a test VM, extended with the agents:
+
+```
+EARLYOOM_ARGS="-r 3600 -m 5 -s 10 --avoid '^(systemd.*|[(]sd-pam[)]|sshd|dbus-.*|dockerd|containerd.*|cloudflared|warp-svc|tmux: server|claude|codex|copilot)$'"
+```
+
+Check the file first: your defaults may differ.
+
+On an immutable system such as [Kairos](#kairos-immutable-os), `/etc/default/earlyoom` is regenerated at every boot
+(the file on the test VM had the boot time as its modification time), so a manual edit is lost at the next reboot. Set
+the earlyoom arguments in the node's cloud-config, the place that writes that file, instead.
+
+An avoid list on `claude` alone is not enough: Claude Code processes also show up under thread-like names. The kills
+observed were named `claude`, `MainThread` and `2.1.341` (a version string). Avoiding `MainThread` or a version pattern
+would protect other programs too, and a regex wide enough to cover the agent can also shield a real hog.
+
+A `--prefer` list for the usual hogs (for example `^(java|node|python3?|bash)$`) steers earlyoom to them, but it is
+broad: `node` and `bash` also name the agent's tools and shells. Prefer the specific hogs of your workload, or run them
+in containers and let those be the victims. Whatever you choose, check the result with the `earlyoom` tool after a kill.
 
 ### Kairos (immutable OS)
 
