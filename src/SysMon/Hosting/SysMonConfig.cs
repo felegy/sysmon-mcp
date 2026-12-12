@@ -1,4 +1,5 @@
 using System.Globalization;
+using SysMon.Metrics;
 using SysMon.Monitor;
 
 namespace SysMon.Hosting;
@@ -18,13 +19,14 @@ public sealed record SysMonConfig(
     int IntervalMs,
     LogLevel LogLevel,
     Thresholds Thresholds,
+    DiskExclusion DiskExclude,
     IReadOnlyList<string> Warnings)
 {
     public const string DefaultListen = "tcp://127.0.0.1:8765";
 
     /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
     internal static readonly string[] EnvNames =
-        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS"];
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE"];
 
     public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
     {
@@ -102,11 +104,15 @@ public sealed record SysMonConfig(
         var (thresholds, thresholdErrors) = Thresholds.Parse(Env("SYSMON_THRESHOLDS"));
         warnings.AddRange(thresholdErrors);
 
+        // ---- disk exclusion: unlike the other variables an empty value counts (it excludes nothing) ----
+        var (diskExclude, diskErrors) = DiskExclusion.Parse(getenv("SYSMON_DISK_EXCLUDE"));
+        errors.AddRange(diskErrors);
+
         // The token is never echoed in errors or warnings.
         var token = Env("SYSMON_TOKEN");
 
         if (errors.Count > 0) return (null, errors);
-        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, warnings), errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings), errors);
     }
 
     private static bool TryParseOctalMode(string text, out int mode)

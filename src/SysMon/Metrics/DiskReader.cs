@@ -6,7 +6,7 @@ namespace SysMon.Metrics;
 /// path is covered by another device in the service's own namespace (ProtectHome, PrivateTmp) is not measured; a device
 /// with several mounts (bind mounts) is shown once, at its first visible root=/ mount, else its shortest visible one.
 /// </summary>
-public sealed class DiskReader(ProcFs fs, IFsStats stats)
+public sealed class DiskReader(ProcFs fs, IFsStats stats, DiskExclusion? exclusion = null)
 {
     public IReadOnlyList<DiskMount> Read()
     {
@@ -15,12 +15,14 @@ public sealed class DiskReader(ProcFs fs, IFsStats stats)
         if (hostText is null) return [];
 
         var own = selfText is null ? null : MountInfoParser.Parse(selfText);
+        var exclude = exclusion ?? DiskExclusion.Default;
         var result = new List<DiskMount>();
         foreach (var c in MountSelector.Choose(MountInfoParser.Parse(hostText), own))
         {
-            result.Add(c.Visible
+            var mount = c.Visible
                 ? Measure(c)
-                : new DiskMount(c.Entry.MountPoint, c.Entry.FsType, false, null, null, null, null, null, c.BindMounts, c.DockerData));
+                : new DiskMount(c.Entry.MountPoint, c.Entry.FsType, false, null, null, null, null, null, c.BindMounts, c.DockerData);
+            result.Add(exclude.IsExcluded(mount.MountPoint) ? mount with { Excluded = true } : mount);
         }
         return result.OrderBy(m => m.MountPoint, StringComparer.Ordinal).ToList();
     }

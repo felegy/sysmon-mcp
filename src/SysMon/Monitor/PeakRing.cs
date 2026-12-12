@@ -12,7 +12,8 @@ public readonly record struct PeakSample(
     long? OomKillTotal,
     double? IoFullAvg10 = null,
     double? DiskMinAvailPct = null,
-    string? DiskMinMount = null);
+    string? DiskMinMount = null,
+    double? DockerDataMinAvailPct = null);
 
 /// <summary>Fixed-size circular buffers of samples and transitions. Thread-safe (one writer, many readers).</summary>
 public sealed class PeakRing
@@ -48,6 +49,7 @@ public sealed class PeakRing
         var mem = sample.Memory;
         double? diskMin = null;
         string? diskMount = null;
+        double? dockerMin = null;
         foreach (var d in sample.Disks)
         {
             if (d.Visible && d.Error is null && d.AvailPct is { } p && (diskMin is null || p < diskMin))
@@ -55,6 +57,8 @@ public sealed class PeakRing
                 diskMin = p;
                 diskMount = d.MountPoint;
             }
+            if (d.DockerData && d.Visible && d.Error is null && d.AvailPct is { } dp && (dockerMin is null || dp < dockerMin))
+                dockerMin = dp;
         }
 
         var entry = new PeakSample(
@@ -68,7 +72,8 @@ public sealed class PeakRing
             sample.OomKillTotal,
             sample.IoPressure?.Full?.Avg10,
             diskMin,
-            diskMount);
+            diskMount,
+            dockerMin);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -93,7 +98,7 @@ public sealed class PeakRing
         var from = now - window;
 
         int count = 0;
-        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null;
+        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null;
         string? minDiskMount = null;
         var worst = HealthStatus.Ok;
         long? firstOom = null, lastOom = null;
@@ -119,6 +124,7 @@ public sealed class PeakRing
                     minDisk = dk;
                     minDiskMount = s.DiskMinMount;
                 }
+                if (s.DockerDataMinAvailPct is { } dd && (minDocker is null || dd < minDocker)) minDocker = dd;
                 if (s.Status > worst) worst = s.Status;
                 if (s.OomKillTotal is { } o)
                 {
@@ -150,6 +156,7 @@ public sealed class PeakRing
             maxIo,
             minDisk,
             minDiskMount,
-            Containers.Summarize(window, now, 10));
+            Containers.Summarize(window, now, 10),
+            minDocker);
     }
 }

@@ -1,3 +1,4 @@
+using SysMon.Metrics;
 using System.Text.Json;
 using SysMon.Monitor;
 using SysMon.Protocol;
@@ -126,14 +127,22 @@ public sealed class HealthServiceTests
         using var rig = new TestRig();
         using var d = HealthJson(rig);
         var disks = d.RootElement.GetProperty("disks").EnumerateArray().ToArray();
-        Assert.Equal(["/mnt/My Disk", "/oem", "/srv/b", "/usr/local"], disks.Select(x => x.GetProperty("mount").GetString()));
-        var local = disks[3];
+        Assert.Equal(["/mnt/My Disk", "/srv/b", "/usr/local"], disks.Select(x => x.GetProperty("mount").GetString()));
+        var local = disks[2];
         Assert.Equal(25.0, local.GetProperty("avail_pct").GetDouble());
         Assert.Equal(80.0, local.GetProperty("inodes_free_pct").GetDouble());
         Assert.True(local.GetProperty("docker_data").GetBoolean());
         Assert.Equal(["mount", "avail_pct", "avail_mib", "inodes_free_pct", "docker_data"],
             local.EnumerateObject().Select(p => p.Name));
         Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("psi_io").ValueKind);
+    }
+
+    [Fact]
+    public void Health_payload_drops_excluded_mounts_and_keeps_them_without_an_exclusion()
+    {
+        using var rig = new TestRig(exclusion: DiskExclusion.None);
+        using var d = HealthJson(rig);
+        Assert.Contains("/oem", d.RootElement.GetProperty("disks").EnumerateArray().Select(x => x.GetProperty("mount").GetString()));
     }
 
     [Fact]
