@@ -85,4 +85,25 @@ internal static class Schemas
         + ",'cpu_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum
         + ",'psi':{'type':'object','properties':{'cpu':" + Pressure + ",'memory':" + Pressure + ",'io':" + Pressure + "},'required':['cpu','memory','io']},'main_process':{'type':['string','null']}},"
         + "'required':['id','kind','runtime','cgroup','memory_current_mib','memory_peak_mib','memory_max_mib','memory_pct_of_host','oom_events','oom_kills','pids','cpu_usage_sec','io_read_mib','io_write_mib','cpu_pct','io_read_mib_s','io_write_mib_s','psi','main_process']}},'note':{'type':['string','null']}},'required':['cgroup_version','containers_total','rate_window_ms','rate_source','containers','note']}");
+
+    public static readonly string EventsInput = Q(
+        "{'type':'object','properties':{'window_s':{'type':'integer','description':'Look-back window in seconds (clamped to 1..retention_s, 172800).','default':86400,'minimum':1,'maximum':172800},'kind':{'type':'string','description':'Which events: status (health status changes), kill (earlyoom kills) or all.','enum':['status','kill','all'],'default':'all'},'limit':{'type':'integer','description':'How many events to return, newest first (clamped to 1..500).','default':50,'minimum':1,'maximum':500}},'additionalProperties':false}");
+
+    private const string NullableString = "{'type':['string','null']}";
+
+    private const string EventKillSchema =
+        "{'type':['object','null'],'properties':{'at':" + NullableString + ",'signal':{'type':'string','enum':['SIGTERM','SIGKILL']},'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':['integer','null']},'uid':{'type':['integer','null']},'user':" + NullableString
+        + ",'ppid':{'type':['integer','null']},'parent':" + NullableString + ",'cgroup':" + NullableString + ",'unit':" + NullableString + ",'container_id':" + NullableString + ",'identified_by':{'type':['string','null'],'enum':['live','snapshot',null]}},'required':['at','signal','pid','name','rss_mib','uid','user','ppid','parent','cgroup','unit','container_id','identified_by']}";
+
+    private const string EventSnapshotSchema =
+        "{'type':'object','properties':{'ram_available_pct':" + ContainerNum + ",'swap_free_pct':" + ContainerNum + ",'psi_memory_some_avg10':" + ContainerNum + ",'psi_memory_full_avg10':" + ContainerNum
+        + ",'psi_io_full_avg10':" + ContainerNum + ",'psi_cpu_some_avg10':" + ContainerNum
+        + ",'top_processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'uid':{'type':['integer','null']},'rss_mib':{'type':'integer'},'container_id':" + NullableString + ",'unit':" + NullableString + "},'required':['pid','name','uid','rss_mib','container_id','unit']}}"
+        + ",'top_containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string'},'memory_current_mib':" + ContainerNum + ",'cpu_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum
+        + "},'required':['id','kind','memory_current_mib','cpu_pct','io_read_mib_s','io_write_mib_s']}}},'required':['ram_available_pct','swap_free_pct','psi_memory_some_avg10','psi_memory_full_avg10','psi_io_full_avg10','psi_cpu_some_avg10','top_processes','top_containers']}";
+
+    public static readonly string EventsOutput = Q(
+        "{'type':'object','properties':{'persistent':{'type':'boolean','description':'Events are written to the state directory and survive a restart; false means memory only'},'retention_s':{'type':'integer'},'events':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'kind':{'type':'string','enum':['status','kill']},'from':{'anyOf':[" + Status + ",{'type':'null'}]},'to':{'anyOf':[" + Status
+        + ",{'type':'null'}]},'reasons':{'type':['array','null'],'items':{'type':'string'}},'kill':" + EventKillSchema + ",'snapshot':" + EventSnapshotSchema
+        + ",'dropped':{'type':'integer','description':'Events the rate limit (60 per minute) discarded just before this one'}},'required':['at','kind','from','to','reasons','kill','snapshot','dropped']}},'dropped_total':{'type':'integer'}},'required':['persistent','retention_s','events','dropped_total']}");
 }

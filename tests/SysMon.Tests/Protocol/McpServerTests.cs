@@ -15,7 +15,7 @@ public sealed class McpServerTests : IDisposable
     public void Dispose() => _rig.Dispose();
 
     private static readonly string[] ToolOrder =
-        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers"];
+        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events"];
 
     // ---- modern ----
 
@@ -358,7 +358,7 @@ public sealed class McpServerTests : IDisposable
         Assert.False(lr.TryGetProperty("ttlMs", out _));
         Assert.False(lr.TryGetProperty("cacheScope", out _));
         Assert.False(lr.TryGetProperty("resultType", out _));
-        Assert.Equal(10, lr.GetProperty("tools").GetArrayLength());
+        Assert.Equal(11, lr.GetProperty("tools").GetArrayLength());
         Assert.True(lr.GetProperty("tools")[0].TryGetProperty("outputSchema", out _));
 
         const string call = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory"}}""";

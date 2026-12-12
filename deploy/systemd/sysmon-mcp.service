@@ -31,6 +31,10 @@ SupplementaryGroups=systemd-journal
 Restart=on-failure
 RestartSec=2s
 
+# ---- State: the event history (events.jsonl). With DynamicUser=yes this is /var/lib/private/sysmon-mcp ----
+StateDirectory=sysmon-mcp
+StateDirectoryMode=0700
+
 # ---- Resource limits: the monitor must survive the pressure it reports ----
 OOMScoreAdjust=-500
 # 128M, not 64M: the journalctl child of the earlyoom tool runs in this cgroup and its journal page cache counts

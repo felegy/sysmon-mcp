@@ -1,6 +1,7 @@
 #cloud-config
 # sysmon-mcp Kairos bundle: writes the systemd unit on every boot (/etc is rebuilt at boot on an immutable
-# OS; /usr/local persists, so this file and the binary survive) and enables and starts the service.
+# OS; /usr/local persists, so this file and the binary survive), makes the event history directory persistent
+# (a bind mount from /usr/local) and enables and starts the service.
 # Keep the unit in sync with deploy/systemd/sysmon-mcp.service: deploy/kairos-bundle/check.sh guards the drift.
 name: "sysmon-mcp"
 stages:
@@ -52,6 +53,10 @@ stages:
             Restart=on-failure
             RestartSec=2s
 
+            # ---- State: the event history (events.jsonl). With DynamicUser=yes this is /var/lib/private/sysmon-mcp ----
+            StateDirectory=sysmon-mcp
+            StateDirectoryMode=0700
+
             # ---- Resource limits: the monitor must survive the pressure it reports ----
             OOMScoreAdjust=-500
             # 128M, not 64M: the journalctl child of the earlyoom tool runs in this cgroup and its journal page cache counts
@@ -93,6 +98,14 @@ stages:
       # --no-block, not yip's systemctl.start: a blocking start from the boot stage can deadlock against
       # After=network.target.
       commands:
+        # The event history must survive a reboot, but /var/lib is not persistent on Kairos (only listed bind paths such as
+        # /var/lib/docker, /var/log and /usr/local are). So the state lives in /usr/local/var/lib/sysmon-mcp and is
+        # bind-mounted onto the place where systemd's StateDirectory= (DynamicUser=yes) looks for it, before the service
+        # starts. systemd then chowns the directory to the dynamic user. mkdir -p -m leaves an existing directory alone,
+        # and mountpoint -q makes the mount idempotent.
+        - mkdir -p -m 0700 /usr/local/var/lib/sysmon-mcp
+        - mkdir -p -m 0700 /var/lib/private /var/lib/private/sysmon-mcp
+        - mountpoint -q /var/lib/private/sysmon-mcp || mount --bind /usr/local/var/lib/sysmon-mcp /var/lib/private/sysmon-mcp
         - systemctl daemon-reload
         - systemctl enable sysmon-mcp.service
         - systemctl start --no-block sysmon-mcp.service

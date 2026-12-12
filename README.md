@@ -58,6 +58,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), max host CPU PSI some (`max_psi_cpu_some_avg10`, `null` without data), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; the minimum over all non-excluded disks, see [Disk exclusion](#disk-exclusion); `null` without data), the lowest `avail_pct` of the disk that holds the Docker data (`min_docker_data_avail_pct`, the mount with `docker_data: true`; `null` without such a mount), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `io_mib_s_max` (the largest read+write MiB/s the monitor saw for that container in the window; `null` if no rate was ever known), `last_seen`, `id`, `kind`, `runtime`) in the window |
   | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `excluded` (`true` if the mount point matches the [disk exclusion](#disk-exclusion) list: it is listed here, but `health` and `peaks` ignore it), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible, non-excluded disks only) |
   | `containers` | `limit` (default 20, clamped to 1..50), `sort` (`memory` default, `cpu` or `io`; another value is a tool error) | Per-container resource usage from **cgroup v2 files only** (no Docker socket): `cgroup_version`, `containers_total` (before `limit`), `rate_window_ms` and `rate_source` (see *Containers* below), `containers` (sorted by `sort`, largest first, unknown last, ties by id; the `docker.service` row takes part in the sort and the limit) and `note`. Per row: `id` (the 12-char container id, the unit name for a daemon row, or `build:<buildid>` for a build row), `kind` (`container`, `daemon` or `build`), `runtime` (`docker`, `containerd`, `podman`, `crio`, `kubernetes`), `cgroup`, `memory_current_mib`, `memory_peak_mib` (`null` on kernels without `memory.peak`), `memory_max_mib` (`null` = unlimited), `memory_pct_of_host`, `oom_events`, `oom_kills`, `pids`, `cpu_usage_sec` (cumulative CPU time), `io_read_mib` / `io_write_mib` (cumulative, summed over all devices), `cpu_pct` (100 = one full core), `io_read_mib_s` / `io_write_mib_s` (`null` for a container with no earlier observation or a counter that went backwards), `psi` (`cpu`/`memory`/`io`, each `some_avg10` and `full_avg10`, or `null`) and `main_process` (the `comm` of the first process; never the command line). Every value is `null` when its file is missing. See *Containers* below |
+  | `events` | `window_s` (default 86400, at most the retention of 172800), `kind` (`status`, `kill` or `all` (default); another value is a tool error), `limit` (default 50, clamped to 1..500) | The [event history](#event-history): `persistent` (written to the state directory, so it survives restarts; `false` = memory only), `retention_s`, `events` (newest first: `at`, `kind`, for a status change `from`/`to`/`reasons`, for a kill the `kill` object as in the `earlyoom` tool, a `snapshot` of the host and `dropped`) and `dropped_total` |
 
   A non-integer argument is a tool error. `peaks` needs the monitor loop (server mode only).
 - **Resource:** `sysmon://health` (`application/json`): the same payload as the `health` tool.
@@ -109,6 +110,52 @@ if unreadable or the uid is not listed).
 **Privacy:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`, for kills or anywhere else, because
 command lines and environments often hold tokens and passwords. For processes it reads only `comm`, `status` (`Name`,
 `PPid`, `Uid`, `VmRSS`) and `cgroup`.
+
+### Event history
+
+The `events` tool answers "what happened while I was not looking?" without a full time series. The server records one
+event on
+
+- **every effective health status change** (the same moments as the push notifications: `from`, `to` and the `reasons`
+  of the `health` tool), and
+- **every new earlyoom kill** the journal follower sees as it happens (not the replayed backlog; a kill that is already
+  stored is not stored again after a restart). The `kill` object is the one the `earlyoom` tool renders (`signal`, `pid`,
+  `name`, `rss_mib`, `uid`, `user`, `ppid`, `parent`, `cgroup`, `unit`, `container_id`, `identified_by`, plus the journal
+  `at`).
+
+Each event carries a `snapshot`: `ram_available_pct`, `swap_free_pct`, memory PSI `some`/`full` avg10, IO PSI `full`
+avg10, CPU PSI `some` avg10, the **top 5 processes by RSS** (`pid`, `name`, `uid`, `rss_mib`, `container_id`, `unit`) and
+the **top 5 containers by memory** (`id`, `kind`, `memory_current_mib`, `cpu_pct`, `io_read_mib_s`, `io_write_mib_s`,
+from the monitor's last two container observations; empty without cgroup v2 data). The scalar values are those of the
+monitor's last sample, the top-process scan runs only when an event is recorded.
+
+```json
+{"at":"2026-12-12T20:26:11.637Z","kind":"status","from":"ok","to":"critical",
+ "reasons":["RAM available 4.1% (< 5%)","reduce parallel containers/jobs; ..."],"kill":null,
+ "snapshot":{"ram_available_pct":4.1,"swap_free_pct":39.1,"psi_memory_some_avg10":31.2,"psi_memory_full_avg10":12.5,
+  "psi_io_full_avg10":0.4,"psi_cpu_some_avg10":2.1,
+  "top_processes":[{"pid":4978,"name":"java","uid":1000,"rss_mib":1661,"container_id":"eff86e7b774b","unit":"docker-eff86e7b774b0123....scope"}],
+  "top_containers":[{"id":"eff86e7b774b","kind":"container","memory_current_mib":1700.3,"cpu_pct":180.2,"io_read_mib_s":0,"io_write_mib_s":12.5}]},
+ "dropped":0}
+```
+
+**Storage.** One JSON object per line (JSON Lines) in `events.jsonl` in the state directory: `$STATE_DIRECTORY` (set by
+systemd's `StateDirectory=`) if present, else `SYSMON_STATE_DIR`, else nothing: the events are then kept in memory only
+(`persistent: false`) and lost on restart. A directory that does not exist or is not writable gives one `warn` log line
+and the same memory-only fallback. The unit ships `StateDirectory=sysmon-mcp` (`/var/lib/private/sysmon-mcp` with
+`DynamicUser=yes`, mode 0700). Lines are appended and flushed to the OS; there is no fsync per line (a power loss can
+lose the last seconds, never earlier events; a torn last line is skipped on load). On start the file is read back
+(malformed and expired lines are skipped), so the history survives service restarts and reboots.
+
+**Bounds.** Events older than **48 h** are dropped (so at least 24 h is always available; `window_s` is at most the
+retention), and the kept lines never exceed **1 MiB** (several hundred events): when the file passes the cap the oldest events
+are dropped down to 75 % of it and the file is rewritten to a temporary file and renamed over the old one (atomic);
+expired events are removed the same way at most once per hour. At most **60 events per minute** are recorded: the excess
+is counted and the next event reports it as `dropped` (and `dropped_total` sums them), so a flapping status cannot fill
+the disk. The retention, cap and rate are constants, not variables: they are sized so that the state stays tiny, and a
+setting that could shrink the history below 24 h would defeat the purpose.
+
+**Privacy.** Snapshots hold names, ids and numbers only: never a command line or an environment (see Security).
 
 ### Containers
 
@@ -381,6 +428,8 @@ value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 | `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (case-insensitive); anything else is a configuration error |
 | `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](#threshold-tuning) |
 | `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that `health` and `peaks` ignore; see [Disk exclusion](#disk-exclusion). **Unlike the other variables an empty value counts**: it excludes nothing. An entry that is not an absolute path is a configuration error (exit 2). |
+| `STATE_DIRECTORY` | set by systemd | Directory of `events.jsonl` (with `StateDirectory=`; the first entry if several). Wins over `SYSMON_STATE_DIR`. See [Event history](#event-history). |
+| `SYSMON_STATE_DIR` | unset: events in memory only | Absolute path of the state directory for `events.jsonl` when systemd does not set `STATE_DIRECTORY`; a relative path is a configuration error (exit 2). A directory that is missing or not writable is not an error: one `warn`, then memory only. |
 | `NOTIFY_SOCKET` | set by systemd | sd_notify: `READY=1` once the listener is bound (or, in stdio mode, once the transport starts) and `STOPPING=1` when shutdown begins. A path or `@abstract` name; unset means no notification. |
 
 The commands the `earlyoom` tool runs (`systemctl`, `journalctl`) get a copy of the environment without `NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`, so a child cannot send sd_notify datagrams (with `NotifyAccess=main` systemd logs "Got notification message from PID ..., but reception only permitted for main PID") or take over the service's sockets. Everything else is passed on unchanged.
@@ -594,6 +643,10 @@ curl -s -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28
 /opt/sysmon/sysmon-mcp --check
 ```
 
+**State.** `StateDirectory=sysmon-mcp` (mode 0700) gives the service a writable directory for the [event history](#event-history),
+`/var/lib/private/sysmon-mcp` with `DynamicUser=yes`; systemd creates it, hands it to the dynamic user and keeps it across
+restarts and reboots. It is the only writable path (`ProtectSystem=strict`).
+
 **TCP or Unix socket.** The unit ships with the TCP variant active: `SYSMON_LISTEN=tcp://127.0.0.1:8765`,
 `DynamicUser=yes`, `SupplementaryGroups=systemd-journal`. The Unix socket variant is a commented block in the unit.
 It needs a static `sysmon` user, `Group=<agent group>` (so the agent can connect but not stop the service),
@@ -755,6 +808,10 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 ```bash
 sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.3.3
 ```
+
+The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp`, which the boot step bind-mounts onto
+`/var/lib/private/sysmon-mcp` before the service starts, because `/var/lib` is not persistent on Kairos (see the bundle
+README, which also lists what to verify on a VM).
 
 A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
 directories (details in the bundle README).
@@ -965,6 +1022,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 - **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
 - The server reads only the variables listed above and never enumerates the environment.
+- **Event history:** `events.jsonl` (0600 under `UMask=0077`, in the 0700 state directory) holds status changes, kill identities and host snapshots (names, uids, ids and numbers), never command lines or environments. It is the only file the service writes.
 - **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](#identifying-killed-processes)).
 - **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and
   nothing more; it only talks to the service and writes a small state file under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
@@ -979,7 +1037,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1081 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1113 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
@@ -991,6 +1049,7 @@ src/SysMon/
   Hosting/                      configuration, logfmt logger, listen addresses, sd_notify, service graph
   Hooks/                        --hook: client hook input, decision, output, state file, tiny HTTP client
   Metrics/                      /proc and /sys readers and parsers, earlyoom via systemctl/journalctl
+  Events/                       event history: records, JSON Lines store, recorder
   Monitor/                      thresholds, assessment, hysteresis, monitor loop, peaks ring buffer
   Protocol/                     JSON-RPC, era selection, MCP dispatcher, tools, payloads
   Push/                         subscriber hub (bounded queues)

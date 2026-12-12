@@ -1,3 +1,4 @@
+using SysMon.Events;
 using SysMon.Metrics;
 using SysMon.Monitor;
 using SysMon.Protocol;
@@ -17,6 +18,8 @@ public sealed class ServerHost : IDisposable
     private readonly Log _log;
     private readonly SystemdNotifier _notifier;
     private readonly EarlyOomJournalFollower _follower;
+    private readonly EventStore _events;
+    private readonly EventRecorder _recorder;
     private int _stopping;
 
     public HealthMonitor Monitor { get; }
@@ -41,19 +44,27 @@ public sealed class ServerHost : IDisposable
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 
         var identifier = new KillIdentifier(reader, TimeProvider.System);
+        _events = new EventStore(config.StateDir, TimeProvider.System, (msg, detail) => log.Warn(msg, ("detail", detail)));
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
             containers: new ContainerWatcher(reader, interval, peaks.Containers),
             killIdentifier: identifier);
+        EventRecorder? recorder = null; // assigned below; the follower only calls back after Start()
         _follower = new EarlyOomJournalFollower(journalStarter ?? JournalctlProcess.Start, TimeProvider.System,
             onRestart: (reason, wait) => log.Warn("earlyoom journal follower restarting",
                 ("reason", reason), ("retry_in_s", (long)wait.TotalSeconds)),
-            onKill: identifier.Record);
+            onKill: kill =>
+            {
+                identifier.Record(kill);
+                recorder?.OnKill(kill);
+            });
+        _recorder = recorder = new EventRecorder(_events, reader, () => Monitor.Current?.Sample, Monitor.Containers?.Tracker, identifier, TimeProvider.System);
         Health = new HealthService(sampler, config.Thresholds, Monitor, () => _follower.LastKillAt);
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier), Health, Monitor, TimeProvider.System);
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier), Health, Monitor, TimeProvider.System, events: _events);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;
+        Monitor.Changed += _recorder.OnStatusChange;
     }
 
     /// <summary>
@@ -68,7 +79,9 @@ public sealed class ServerHost : IDisposable
             ("listen", _config.Listen?.ToString()),
             ("interval_ms", _config.IntervalMs),
             ("log_level", _config.LogLevel.ToString().ToLowerInvariant()),
-            ("token", _config.Token is null ? "unset" : "set"));
+            ("token", _config.Token is null ? "unset" : "set"),
+            ("events", _events.Persistent ? "persistent" : "memory"),
+            ("state_dir", _config.StateDir));
         foreach (var warning in _config.Warnings) _log.Warn("configuration", ("detail", warning));
 
         _follower.Start();

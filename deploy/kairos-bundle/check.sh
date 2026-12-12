@@ -39,7 +39,8 @@ trap cleanup EXIT
 first=$(head -n 1 "$yaml")
 [[ $first == "#cloud-config" ]] || fail "the first line must be #cloud-config"
 
-# Shape: two boot steps. The first has one file and the three commands, in this order; the second (the opt-in hook
+# Shape: two boot steps. The first has one file and the six commands (state directory and bind mount first, then the
+# service), in this order; the second (the opt-in hook
 # configs) has one command and no files.
 yq -e '
   .name == "sysmon-mcp" and
@@ -53,10 +54,13 @@ yq -e '
   .stages.boot[0].files[0].permissions == 0644 and
   .stages.boot[0].files[0].owner == 0 and
   .stages.boot[0].files[0].group == 0 and
-  (.stages.boot[0].commands | length == 3) and
-  .stages.boot[0].commands[0] == "systemctl daemon-reload" and
-  .stages.boot[0].commands[1] == "systemctl enable sysmon-mcp.service" and
-  .stages.boot[0].commands[2] == "systemctl start --no-block sysmon-mcp.service"
+  (.stages.boot[0].commands | length == 6) and
+  .stages.boot[0].commands[0] == "mkdir -p -m 0700 /usr/local/var/lib/sysmon-mcp" and
+  .stages.boot[0].commands[1] == "mkdir -p -m 0700 /var/lib/private /var/lib/private/sysmon-mcp" and
+  .stages.boot[0].commands[2] == "mountpoint -q /var/lib/private/sysmon-mcp || mount --bind /usr/local/var/lib/sysmon-mcp /var/lib/private/sysmon-mcp" and
+  .stages.boot[0].commands[3] == "systemctl daemon-reload" and
+  .stages.boot[0].commands[4] == "systemctl enable sysmon-mcp.service" and
+  .stages.boot[0].commands[5] == "systemctl start --no-block sysmon-mcp.service"
 ' "$yaml" >/dev/null || fail "the yip file does not have the expected shape (stage, step, file path, commands)"
 yq -e '
   (.stages.boot[1] | keys | sort | join(",")) == "commands,if,name,only_service_manager" and
@@ -77,6 +81,8 @@ fi
 # The command substitution drops the trailing newlines (yq adds one after the block scalar's own).
 printf '%s\n' "$(yq -r '.stages.boot[0].files[0].content' "$yaml")" > "$work/embedded.raw"
 
+grep -qx 'StateDirectory=sysmon-mcp' "$work/embedded.raw" || fail "the embedded unit lacks StateDirectory=sysmon-mcp"
+grep -qx 'StateDirectoryMode=0700' "$work/embedded.raw" || fail "the embedded unit lacks StateDirectoryMode=0700"
 grep -qx 'ExecStart=/usr/local/bin/sysmon-mcp --http' "$work/embedded.raw" || fail "ExecStart line differs from the expected one"
 [[ $(grep -c '^EnvironmentFile=' "$work/embedded.raw") -eq 1 ]] || fail "expected exactly one EnvironmentFile line"
 grep -qx 'EnvironmentFile=-/usr/local/etc/sysmon-mcp.env' "$work/embedded.raw" || fail "EnvironmentFile line differs from the expected one"
@@ -94,6 +100,39 @@ if ! diff -u "$ref_unit" "$work/embedded.norm"; then
   fail "the embedded unit drifted from deploy/systemd/sysmon-mcp.service (diff above: reference vs embedded)"
 fi
 echo "ok: yip file shape and embedded unit"
+
+# The persistent state directory commands, run against a temp root with stub mountpoint/mount (no root needed): the
+# directories are created 0700, an existing one keeps its mode, the bind mount is requested once and skipped when the
+# target is already a mountpoint. The real mount is to be verified on a Kairos VM.
+run_state_step() { # <root> <stubdir> ; prints nothing
+  local r=$1 stubs=$2
+  yq -r '.stages.boot[0].commands[0:3] | .[]' "$yaml" \
+    | sed -e "s|/usr/local/var|$r&|g" -e "s|/var/lib/private|$r&|g" > "$work/state-step.sh"
+  PATH="$stubs:$PATH" sh "$work/state-step.sh"
+}
+stubs="$work/stubs"; mkdir "$stubs"
+cat > "$stubs/mountpoint" <<'STUB'
+#!/bin/sh
+# mountpoint -q DIR: succeeds when "mount --bind _ DIR" was logged for it.
+grep -qsxF "$2" "$STUB_MOUNTS"
+STUB
+cat > "$stubs/mount" <<'STUB'
+#!/bin/sh
+echo "$3" >> "$STUB_MOUNTS"
+STUB
+chmod +x "$stubs/mountpoint" "$stubs/mount"
+export STUB_MOUNTS="$work/mounts.log"; : > "$STUB_MOUNTS"
+sroot="$work/state-root"; mkdir "$sroot"
+run_state_step "$sroot" "$stubs"
+[[ $(stat -c %a "$sroot/usr/local/var/lib/sysmon-mcp") == 700 ]] || fail "state step: the persistent directory is not 0700"
+[[ $(stat -c %a "$sroot/var/lib/private") == 700 && $(stat -c %a "$sroot/var/lib/private/sysmon-mcp") == 700 ]] || fail "state step: the mount target directories are not 0700"
+[[ $(wc -l < "$STUB_MOUNTS") -eq 1 && $(cat "$STUB_MOUNTS") == "$sroot/var/lib/private/sysmon-mcp" ]] || fail "state step: expected exactly one bind mount onto the target"
+chmod 0750 "$sroot/usr/local/var/lib/sysmon-mcp"
+run_state_step "$sroot" "$stubs"
+[[ $(wc -l < "$STUB_MOUNTS") -eq 1 ]] || fail "state step: a second run mounted again"
+[[ $(stat -c %a "$sroot/usr/local/var/lib/sysmon-mcp") == 750 ]] || fail "state step: an existing directory changed its mode"
+unset STUB_MOUNTS
+echo "ok: persistent state directory commands (stubbed mount)"
 
 # Hook configs: valid JSON, every command points at the installed binary and carries no token.
 hooks_dir="$root/deploy/hooks"
