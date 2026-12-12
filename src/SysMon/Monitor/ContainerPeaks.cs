@@ -1,8 +1,9 @@
 namespace SysMon.Monitor;
 
+/// <param name="IoMibPerSecMax">The largest read+write MiB/s the monitor observed; null if no rate was ever known.</param>
 /// <param name="MemoryPeakBytes">The largest observed memory.current (not the kernel memory.peak).</param>
 public sealed record ContainerPeak(
-    string Id, string Kind, string Runtime, double? CpuPctMax, long MemoryPeakBytes, DateTimeOffset LastSeen);
+    string Id, string Kind, string Runtime, double? CpuPctMax, long MemoryPeakBytes, DateTimeOffset LastSeen, double? IoMibPerSecMax = null);
 
 /// <summary>
 /// Per-container maxima over the peaks window, kept in time buckets (10 s each, one hour) instead of per-sample lists,
@@ -23,6 +24,7 @@ public sealed class ContainerPeaks
         public string Runtime { get; } = runtime;
         public long Memory;
         public double? Cpu;
+        public double? Io;
         public DateTimeOffset LastSeen;
     }
 
@@ -44,7 +46,7 @@ public sealed class ContainerPeaks
         _buckets = new Bucket[count];
     }
 
-    public void Record(DateTimeOffset at, string id, string kind, string runtime, long? memoryBytes, double? cpuPct)
+    public void Record(DateTimeOffset at, string id, string kind, string runtime, long? memoryBytes, double? cpuPct, double? ioMibPerSec = null)
     {
         var stamp = Math.DivRem(at.ToUnixTimeMilliseconds(), _spanMs, out _);
         var mem = memoryBytes ?? 0;
@@ -74,6 +76,7 @@ public sealed class ContainerPeaks
 
             if (mem > e.Memory) e.Memory = mem;
             if (cpuPct is { } c && (e.Cpu is null || c > e.Cpu)) e.Cpu = c;
+            if (ioMibPerSec is { } io && double.IsFinite(io) && (e.Io is null || io > e.Io)) e.Io = io;
             if (at > e.LastSeen) e.LastSeen = at;
         }
     }
@@ -93,11 +96,12 @@ public sealed class ContainerPeaks
                 {
                     if (!merged.TryGetValue(e.Id, out var m))
                     {
-                        merged[e.Id] = new Entry(e.Id, e.Kind, e.Runtime) { Memory = e.Memory, Cpu = e.Cpu, LastSeen = e.LastSeen };
+                        merged[e.Id] = new Entry(e.Id, e.Kind, e.Runtime) { Memory = e.Memory, Cpu = e.Cpu, Io = e.Io, LastSeen = e.LastSeen };
                         continue;
                     }
                     if (e.Memory > m.Memory) m.Memory = e.Memory;
                     if (e.Cpu is { } c && (m.Cpu is null || c > m.Cpu)) m.Cpu = c;
+                    if (e.Io is { } io && (m.Io is null || io > m.Io)) m.Io = io;
                     if (e.LastSeen > m.LastSeen) m.LastSeen = e.LastSeen;
                 }
             }
@@ -106,7 +110,7 @@ public sealed class ContainerPeaks
         return merged.Values
             .OrderByDescending(e => e.Memory).ThenBy(e => e.Id, StringComparer.Ordinal)
             .Take(top)
-            .Select(e => new ContainerPeak(e.Id, e.Kind, e.Runtime, e.Cpu, e.Memory, e.LastSeen))
+            .Select(e => new ContainerPeak(e.Id, e.Kind, e.Runtime, e.Cpu, e.Memory, e.LastSeen, e.Io))
             .ToList();
     }
 }

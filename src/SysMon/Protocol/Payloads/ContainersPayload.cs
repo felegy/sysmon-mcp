@@ -17,9 +17,7 @@ public static class ContainersPayload
         double? Key(ContainerUsage c) => sort switch
         {
             "cpu" => RateOf(c)?.CpuPct,
-            "io" => RateOf(c) is { } r && (r.ReadMibPerSec is not null || r.WriteMibPerSec is not null)
-                ? (r.ReadMibPerSec ?? 0) + (r.WriteMibPerSec ?? 0)
-                : null,
+            "io" => RateOf(c)?.TotalIoMibPerSec,
             _ => c.MemoryCurrentBytes,
         };
         var rows = snapshot.Containers

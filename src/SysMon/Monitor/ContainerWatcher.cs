@@ -27,7 +27,7 @@ public sealed class ContainerWatcher(MetricsReader reader, TimeSpan tickInterval
             var rows = reader.Containers().Containers;
             var rates = Tracker.Observe(at, rows);
             foreach (var r in rows.OrderByDescending(r => r.MemoryCurrentBytes ?? -1).Take(ContainerRateTracker.MaxTracked))
-                peaks.Record(at, r.Id, r.Kind, r.Runtime, r.MemoryCurrentBytes, rates.TryGetValue(r.Id, out var rate) ? rate.CpuPct : null);
+                peaks.Record(at, r.Id, r.Kind, r.Runtime, r.MemoryCurrentBytes, rates.TryGetValue(r.Id, out var rate) ? rate.CpuPct : null, rates.GetValueOrDefault(r.Id)?.TotalIoMibPerSec);
         }
         catch (Exception)
         {
