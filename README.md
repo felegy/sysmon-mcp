@@ -643,6 +643,10 @@ curl -s -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28
 /opt/sysmon/sysmon-mcp --check
 ```
 
+**State.** `StateDirectory=sysmon-mcp` (mode 0700) gives the service a writable directory for the [event history](#event-history),
+`/var/lib/private/sysmon-mcp` with `DynamicUser=yes`; systemd creates it, hands it to the dynamic user and keeps it across
+restarts and reboots. It is the only writable path (`ProtectSystem=strict`).
+
 **TCP or Unix socket.** The unit ships with the TCP variant active: `SYSMON_LISTEN=tcp://127.0.0.1:8765`,
 `DynamicUser=yes`, `SupplementaryGroups=systemd-journal`. The Unix socket variant is a commented block in the unit.
 It needs a static `sysmon` user, `Group=<agent group>` (so the agent can connect but not stop the service),
@@ -804,6 +808,10 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 ```bash
 sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.3.3
 ```
+
+The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp`, which the boot step bind-mounts onto
+`/var/lib/private/sysmon-mcp` before the service starts, because `/var/lib` is not persistent on Kairos (see the bundle
+README, which also lists what to verify on a VM).
 
 A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
 directories (details in the bundle README).

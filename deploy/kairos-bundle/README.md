@@ -101,6 +101,29 @@ bundle does not. If the file exists at boot, the step adds `SYSMON_TOKEN_FILE=<p
 context). A custom `SYSMON_LISTEN=` line in the env file is passed on the same way (plain address characters only,
 anything else is ignored). Create or change the token file before the reboot that installs the hooks.
 
+## Event history (persistent state)
+
+The `events` tool keeps its history in `events.jsonl` in the service's state directory (`StateDirectory=sysmon-mcp`, which
+with `DynamicUser=yes` is `/var/lib/private/sysmon-mcp`; see the [main README](../../README.md#event-history)). On a normal
+distribution that survives restarts and reboots. **On Kairos `/var/lib` is not persistent** (only listed bind paths such as
+`/var/lib/docker`, `/var/log` and `/usr/local` are), so the boot step of the yip file, before it starts the service:
+
+1. creates `/usr/local/var/lib/sysmon-mcp` (0700, root) and `/var/lib/private` (0700, root) if they are missing
+   (`mkdir -p -m 0700`, which leaves an existing directory and its mode alone), and the mount target
+   `/var/lib/private/sysmon-mcp`;
+2. bind-mounts `/usr/local/var/lib/sysmon-mcp` onto `/var/lib/private/sysmon-mcp`, unless that is already a mountpoint
+   (`mountpoint -q DIR || mount --bind SRC DIR`, so a second run is a no-op).
+
+When the service starts, systemd's `StateDirectory=` handling chowns the directory (on the persistent side of the bind
+mount) to the dynamic user. The history then lives in `/usr/local/var/lib/sysmon-mcp/events.jsonl` (about 1 MiB at most,
+events older than 48 h are dropped). If the mount fails the service still starts and the history is kept in a plain
+directory that does not survive a reboot.
+
+**To be verified on a Kairos VM** (`check.sh` tests the commands only with a stubbed `mount`): after a boot, `findmnt
+/var/lib/private/sysmon-mcp` shows the bind mount, the `events` tool says `persistent: true` once the status changed (for
+example with `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98` in the env file), and after `sudo reboot` the same event is still
+returned and `ls -ln /usr/local/var/lib/sysmon-mcp` shows the file owned by the dynamic user.
+
 ## Update
 
 Re-run `install-bundle` with the new tag, then `sudo systemctl restart sysmon-mcp`.
@@ -133,7 +156,7 @@ Add `-H "Authorization: Bearer <token>"` to the curl if `SYSMON_TOKEN` is set.
 ## Check the bundle (development)
 
 ```bash
-bash deploy/kairos-bundle/check.sh                                   # yip file shape, unit drift, hook configs, hooks step (needs yq v4)
+bash deploy/kairos-bundle/check.sh                                   # yip file shape, unit drift, state directory commands, hook configs, hooks step (needs yq v4)
 docker build -f deploy/kairos-bundle/Dockerfile -t sysmon-mcp-bundle .   # from the repo root
 bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # exactly the five files; run.sh against temp roots
 ```
