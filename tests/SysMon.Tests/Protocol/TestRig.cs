@@ -33,7 +33,7 @@ internal sealed class TestRig : IDisposable
     /// <param name="calmRoot">Use a root whose fresh status is ok (the fixture's memory PSI is critical).</param>
     /// <param name="monitorScript">Samples the monitor takes on each Tick; null for no monitor.</param>
     public TestRig(bool calmRoot = false, Sample[]? monitorScript = null, int ticks = 0, ITool? extraTool = null,
-        DiskExclusion? exclusion = null)
+        DiskExclusion? exclusion = null, Thresholds? thresholds = null)
     {
         var fixtureRoot = Path.Combine(Fixture.Dir, "root");
         var root = fixtureRoot;
@@ -51,7 +51,7 @@ internal sealed class TestRig : IDisposable
         {
             var i = 0;
             Monitor = new HealthMonitor(() => monitorScript[Math.Min(i++, monitorScript.Length - 1)],
-                Thresholds.Default, new PeakRing(100), Time);
+                thresholds ?? Thresholds.Default, new PeakRing(100), Time);
             for (var t = 0; t < ticks; t++)
             {
                 Time.Advance(TimeSpan.FromSeconds(1));
@@ -59,7 +59,7 @@ internal sealed class TestRig : IDisposable
             }
         }
 
-        Health = new HealthService(sampler, Thresholds.Default, Monitor);
+        Health = new HealthService(sampler, thresholds ?? Thresholds.Default, Monitor);
         var runner = new FakeRunner(file => file == "systemctl"
             ? new CommandResult(true, "active")
             : new CommandResult(true, "earlyoom: mem avail 5000 MiB\nearlyoom: ok"));

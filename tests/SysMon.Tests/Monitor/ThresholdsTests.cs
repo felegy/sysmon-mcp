@@ -234,7 +234,7 @@ public sealed class ThresholdsTests
     [Fact]
     public void Cpu_thresholds_default_to_50_and_parse_within_0_to_100()
     {
-        Assert.Equal([50, 50], [Thresholds.Default.CpuNote, Thresholds.Default.CpuWarn]);
+        Assert.Equal([50, 0], [Thresholds.Default.CpuNote, Thresholds.Default.CpuWarn]);
         var (v, errors) = Thresholds.Parse("cpu_note=40.5,cpu_warn=70");
         Assert.Empty(errors);
         Assert.Equal([40.5, 70], [v.CpuNote, v.CpuWarn]);
@@ -255,7 +255,7 @@ public sealed class ThresholdsTests
     {
         var (v, errors) = Thresholds.Parse(spec);
         Assert.Equal(50, v.CpuNote);
-        Assert.Equal(50, v.CpuWarn);
+        Assert.Equal(0, v.CpuWarn);
         Assert.Single(errors);
     }
 }

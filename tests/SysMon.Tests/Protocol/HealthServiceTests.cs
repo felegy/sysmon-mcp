@@ -215,7 +215,8 @@ public sealed class HealthServiceTests
     [Fact]
     public void Held_cpu_warn_with_calm_fresh_sample_carries_cpu_advice_only()
     {
-        using var rig = new TestRig(calmRoot: true, monitorScript: [CpuWarn(), SampleBuilder.Make()], ticks: 2);
+        using var rig = new TestRig(calmRoot: true, monitorScript: [CpuWarn(), SampleBuilder.Make()], ticks: 2,
+            thresholds: SampleBuilder.CpuWarnOn);
         var report = rig.Health.Check();
         Assert.Equal(HealthStatus.Warn, report.Status);
         Assert.Equal([HeldWarn, HealthAssessor.CpuAdvice], report.Reasons);
@@ -224,7 +225,7 @@ public sealed class HealthServiceTests
     [Fact]
     public void Combine_puts_cpu_advice_last_in_canonical_order()
     {
-        var fresh = HealthAssessor.Assess(SampleBuilder.Make(cpuSome10: 0, cpuSome60: 60, disks: [SampleBuilder.Disk("/d", 8)]), Thresholds.Default);
+        var fresh = HealthAssessor.Assess(SampleBuilder.Make(cpuSome10: 0, cpuSome60: 60, disks: [SampleBuilder.Disk("/d", 8)]), SampleBuilder.CpuWarnOn);
         var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical,
             [HealthAssessor.CpuAdvice, HealthAssessor.Advice]);
         Assert.Equal(

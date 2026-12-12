@@ -15,7 +15,7 @@ public sealed record Thresholds(
     double IoBusyMin = 80,
     double IoQueueMin = 1,
     double CpuNote = 50,
-    double CpuWarn = 50)
+    double CpuWarn = 0)
 {
     public static Thresholds Default { get; } = new();
 
@@ -33,7 +33,7 @@ public sealed record Thresholds(
         || (IoQueueMin > 0 && queueDepth is { } q && q >= IoQueueMin);
 
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=50". A cpu_note or cpu_warn of 0 disables that rule. Never throws: every bad item
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0". A cpu_note or cpu_warn of 0 disables that rule. Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)

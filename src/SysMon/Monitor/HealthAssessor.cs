@@ -138,7 +138,7 @@ public static class HealthAssessor
         // Host CPU shortage: the host-wide /proc/pressure/cpu "some" line (a "full" line, if the kernel has one, is not
         // meaningful for the host and is ignored). avg10 >= cpu_note only adds a note; avg60 >= cpu_warn (sustained, so a
         // short build burst does not flip the status) raises a warning. CPU can never be critical, so the client hooks
-        // never deny because of it. A limit of 0 disables the rule. Per-container throttling is not part of this rule.
+        // never deny because of it. A limit of 0 disables the rule; cpu_warn is 0 (off) by default, so CPU is a note only unless opted in. Per-container throttling is not part of this rule.
         if (sample.CpuPressure?.Some is { } cpuSome)
         {
             if (t.CpuNote > 0 && cpuSome.Avg10 >= t.CpuNote)

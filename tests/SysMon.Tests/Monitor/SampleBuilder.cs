@@ -5,6 +5,9 @@ namespace SysMon.Tests.Monitor;
 
 internal static class SampleBuilder
 {
+    /// <summary>The CPU warning is off by default; tests of the warn rule opt in with this.</summary>
+    public static readonly Thresholds CpuWarnOn = Thresholds.Default with { CpuWarn = 50 };
+
     public static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>Total 1000 B so that availablePct maps directly onto bytes. swapFreePct null means no swap.</summary>

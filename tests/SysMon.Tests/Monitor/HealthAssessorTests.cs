@@ -422,7 +422,7 @@ public sealed class HealthAssessorTests
     [InlineData(72.3, HealthStatus.Warn)]
     public void Cpu_warn_at_avg60(double avg60, HealthStatus expected)
     {
-        var a = A(Make(cpuSome10: 0, cpuSome60: avg60));
+        var a = A(Make(cpuSome10: 0, cpuSome60: avg60), CpuWarnOn);
         Assert.Equal(expected, a.Status);
         Assert.Equal(expected == HealthStatus.Warn, a.CpuWarning);
         if (expected == HealthStatus.Warn)
@@ -434,7 +434,7 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Cpu_avg10_burst_with_calm_avg60_is_only_a_note()
     {
-        var a = A(Make(cpuSome10: 95, cpuSome60: 20));
+        var a = A(Make(cpuSome10: 95, cpuSome60: 20), CpuWarnOn);
         Assert.Equal(HealthStatus.Ok, a.Status);
         Assert.Single(a.Notes);
         Assert.False(a.CpuWarning);
@@ -443,16 +443,26 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Cpu_is_never_critical_even_at_100_percent()
     {
-        var a = A(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100));
+        var a = A(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100), CpuWarnOn);
         Assert.Equal(HealthStatus.Warn, a.Status);
         Assert.Equal(["CPU PSI some avg60=100.0 (>= 50)", HealthAssessor.CpuAdvice], a.Reasons);
         Assert.Equal("reduce parallel CPU-heavy work (make -j, test workers, parallel builds)", HealthAssessor.CpuAdvice);
     }
 
     [Fact]
+    public void Cpu_warning_is_off_by_default_so_full_load_only_adds_the_note()
+    {
+        var a = A(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.False(a.CpuWarning);
+        Assert.Equal(["CPU PSI some avg10=100.0 (>= 50): runnable tasks are waiting for CPU"], a.Notes);
+    }
+
+    [Fact]
     public void Cpu_rule_ignores_the_full_line()
     {
-        var withFull = A(Make(cpuSome10: 0, cpuSome60: 0, cpuFull10: 100));
+        var withFull = A(Make(cpuSome10: 0, cpuSome60: 0, cpuFull10: 100), CpuWarnOn);
         Assert.Equal(HealthStatus.Ok, withFull.Status);
         Assert.Empty(withFull.Notes);
     }
@@ -479,7 +489,7 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Cpu_warn_with_memory_warn_orders_reasons_and_advice_canonically()
     {
-        var a = A(Make(availablePct: 15, cpuSome10: 0, cpuSome60: 60, disks: [Disk("/d", 8)]));
+        var a = A(Make(availablePct: 15, cpuSome10: 0, cpuSome60: 60, disks: [Disk("/d", 8)]), CpuWarnOn);
         Assert.Equal(HealthStatus.Warn, a.Status);
         Assert.Equal(
         [
@@ -495,7 +505,7 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Cpu_does_not_soften_a_critical_status()
     {
-        var a = A(Make(availablePct: 5, cpuSome10: 90, cpuSome60: 90));
+        var a = A(Make(availablePct: 5, cpuSome10: 90, cpuSome60: 90), CpuWarnOn);
         Assert.Equal(HealthStatus.Critical, a.Status);
         Assert.Contains(HealthAssessor.CpuAdvice, a.Reasons);
     }

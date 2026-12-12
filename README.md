@@ -163,18 +163,26 @@ consequence is that **container names are not available**, only ids. Match a row
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
 | IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`), **and** a disk is congested (`io_queue_min` or `io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg10` alone starts an IO warning. `avg60` only holds a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, so it does not flap; it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. A standalone `--check` has no monitor and sees only the `avg10` rule. The hold clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
-| Host CPU PSI `some avg60` >= 50 (`cpu_warn`) | `warn`, **never `critical`**. Sustained shortage only: `avg60` keeps a short build burst from flipping the status. The usual 5 calmer samples apply before it clears. Only the `some` line of the host `/proc/pressure/cpu` counts (a host `full` line, if the kernel shows one, is ignored); per-container throttling never raises a warning. A load average of 2.46 on 2 cores with `some avg10=84` used to report `ok` with no hint; it now gets the note below |
+| Host CPU PSI `some avg60` >= `cpu_warn` (**off by default**, 0; opt in, e.g. `cpu_warn=90`) | `warn`, **never `critical`**. Sustained shortage only: `avg60` keeps a short build burst from flipping the status. The usual 5 calmer samples apply before it clears. Only the `some` line of the host `/proc/pressure/cpu` counts (a host `full` line, if the kernel shows one, is ignored); per-container throttling never raises a warning. A load average of 2.46 on 2 cores with `some avg10=84` used to report `ok` with no hint; it now gets the note below |
 | A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
 
 **CPU pressure.** Host CPU PSI `some avg10` >= 50 (`cpu_note`) adds a note to `notes` and never changes the status, for
-example `CPU PSI some avg10=84.0 (>= 50): runnable tasks are waiting for CPU`. A sustained shortage, `some avg60` >= 50
-(`cpu_warn`), gives `warn` with the reason `CPU PSI some avg60=72.3 (>= 50)` and the advice `reduce parallel CPU-heavy
+example `CPU PSI some avg10=84.0 (>= 50): runnable tasks are waiting for CPU`. By default CPU is **a note only**. If you opt in
+with `cpu_warn` (for example `SYSMON_THRESHOLDS=cpu_warn=90`), a sustained shortage, `some avg60` >= `cpu_warn`, gives `warn` with the reason `CPU PSI some avg60=72.3 (>= 90)` (with `cpu_warn=90`) and the advice `reduce parallel CPU-heavy
 work (make -j, test workers, parallel builds)`. CPU can only ever reach `warn`, even at 100%, so the client hooks (which
 deny only at `critical`) never deny because of CPU; at most a CPU warn adds context text. The CPU advice joins the
 other advice lines in the order memory, IO, disk, CPU, and a status held by a CPU warning carries the CPU advice. Setting
-a key to 0 disables that rule.
+a key to 0 disables that rule (`cpu_warn` is 0 by default).
+
+Why `cpu_warn` is off by default. Measured on a 2-vCPU VM running `dotnet build` and `dotnet test` in a container: host
+CPU PSI `some avg10` stays at 88-94% during a normal build (both cores saturated, container CPU 197-198%), and `avg60`
+follows it (about 63% after 1 minute and 86% after 2 minutes of sustained load). A single build and test (64 s) peaked at
+`avg10` 80.7% / `avg60` 38.4%; three back-to-back builds and tests (about 100 s of load) peaked at `avg10` 94.5% /
+`avg60` 67.0%, still rising when the load ended (time spent in warn with `cpu_warn=50`: 62 s; with 65: 16 s; with 80:
+0 s). On a small host CPU PSI cannot tell a healthy, saturated build from an overload, and any fixed `avg60` limit only
+delays a routine warning during long builds. So CPU is a note unless you opt in.
 
 **IO pressure only counts while a disk is congested.** PSI counts every task that waits for I/O as stalled, and a task
 parked in `io_uring` (terminals such as Ghostty, editors, runtimes) counts too, even when no disk does any work. That
@@ -294,7 +302,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `io_busy_min` | 80 | IO PSI counts while a block device is at least this percent busy (utilisation, `io_ticks`); 0 disables this criterion |
 | `io_queue_min` | 1 | IO PSI counts while a block device's average queue depth is at least this (decimals allowed, 0..1000); 0 disables this criterion. Both at 0 turn the IO gate off |
 | `cpu_note` | 50 | Add a note when host CPU PSI `some avg10` is at or above this; 0 disables the note. Never changes the status |
-| `cpu_warn` | 50 | `warn` when host CPU PSI `some avg60` is at or above this; 0 disables the rule. Never `critical` |
+| `cpu_warn` | 0 (off) | Opt-in: `warn` when host CPU PSI `some avg60` is at or above this; 0 disables the rule (the default, see [CPU pressure](#health-assessment)). Never `critical` |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
 | `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
@@ -313,7 +321,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=50
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -424,7 +432,7 @@ or nothing.
   example `earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b) at ...`;
   unknown parts are left out (the unit stands in for a missing container id). Claude's post hook uses `health` only for this gating and
   injects no warn context (Claude gets it before the tool); Copilot's post hook injects it, throttled as above.
-- A CPU warning (`cpu_warn`) is a plain `warn`: it only adds context text and can never make a hook deny, because CPU is never `critical`.
+- A CPU warning (`cpu_warn`, off by default) is a plain `warn`: it only adds context text and can never make a hook deny, because CPU is never `critical`.
 - Fail open: a timeout, a refused connection or a bad reply gives empty stdout, one line on stderr and **exit code 0,
   always** (Copilot fails closed on a non-zero preToolUse exit). The `earlyoom` call has its own budget; if it times out or
   fails, the rest of the post hook (for example Copilot's warn context) is still printed and one line goes to stderr.
@@ -971,7 +979,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1080 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1081 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
