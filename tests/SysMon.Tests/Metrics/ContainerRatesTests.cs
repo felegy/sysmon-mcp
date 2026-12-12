@@ -333,6 +333,98 @@ internal static class PathExtensions
 
 public class ContainerPeaksTests
 {
+    [Fact]
+    public void Containers_with_different_loads_keep_separate_maxima_including_io()
+    {
+        var p = new ContainerPeaks();
+        p.Record(T0, "a", "container", "docker", 4 * 1024 * 1024, 168.6, 3.0);
+        p.Record(T0.AddSeconds(20), "a", "container", "docker", 3 * 1024 * 1024, 20, 12.5);
+        p.Record(T0, "b", "container", "docker", 9 * 1024 * 1024, 5.0, null);
+        p.Record(T0.AddSeconds(20), "b", "container", "docker", 8 * 1024 * 1024, 7.5, null);
+        var rows = p.Summarize(TimeSpan.FromMinutes(5), T0.AddSeconds(30), 10).ToDictionary(r => r.Id);
+        Assert.Equal(168.6, rows["a"].CpuPctMax);
+        Assert.Equal(4 * 1024 * 1024, rows["a"].MemoryPeakBytes);
+        Assert.Equal(12.5, rows["a"].IoMibPerSecMax);
+        Assert.Equal(7.5, rows["b"].CpuPctMax);
+        Assert.Equal(9 * 1024 * 1024, rows["b"].MemoryPeakBytes);
+        Assert.Null(rows["b"].IoMibPerSecMax); // no rate was ever known: null, not 0
+    }
+
+    [Fact]
+    public void Peaks_payload_writes_io_mib_s_max_as_a_number_or_null()
+    {
+        var ring = new PeakRing(10);
+        ring.Containers.Record(T0, "a", "container", "docker", 1024, 1, 36.0);
+        ring.Containers.Record(T0, "b", "container", "docker", 512, 1, null);
+        ring.Add(SampleBuilder.Make(at: T0), HealthStatus.Ok);
+        var s = ring.Summarize(TimeSpan.FromMinutes(5), T0);
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.PeaksPayload.Write(w, s)));
+        var rows = d.RootElement.GetProperty("containers").EnumerateArray().ToDictionary(r => r.GetProperty("id").GetString()!);
+        Assert.Equal(36.0, rows["a"].GetProperty("io_mib_s_max").GetDouble());
+        Assert.Equal(JsonValueKind.Null, rows["b"].GetProperty("io_mib_s_max").ValueKind);
+    }
+
+    [Fact]
+    public void Watcher_records_read_plus_write_as_the_io_peak()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "sysmon-io-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var dir = Path.Combine(root, "sys/fs/cgroup/system.slice", "docker-" + new string('a', 64) + ".scope");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(root, "sys/fs/cgroup/cgroup.controllers"), "cpu memory io\n");
+            File.WriteAllText(Path.Combine(dir, "memory.current"), "1048576\n");
+            void Io(long rd, long wr) => File.WriteAllText(Path.Combine(dir, "io.stat"), $"259:0 rbytes={rd} wbytes={wr}\n");
+            var peaks = new ContainerPeaks();
+            var watcher = new ContainerWatcher(new MetricsReader(new ProcFs(root)), TimeSpan.FromSeconds(1), peaks);
+            Io(0, 0);
+            watcher.Observe(T0);
+            Io(1024 * 1024, 3 * 1024 * 1024);
+            watcher.Observe(T0.AddSeconds(1));
+            var row = Assert.Single(peaks.Summarize(TimeSpan.FromMinutes(1), T0.AddSeconds(2), 10));
+            Assert.Equal(4.0, row.IoMibPerSecMax);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void A_missing_rate_is_null_in_the_containers_payload_never_zero()
+    {
+        var usage = ContainerRateTrackerTests.U("a", rd: 5, wr: 5);
+        var snapshot = new ContainerSnapshot(2, [usage], null);
+        var rates = new ContainerRates("sampled", 500, new Dictionary<string, ContainerRate>
+        {
+            ["a"] = new(null, null, 2.5),
+        });
+        foreach (var r in new[] { ContainerRates.None, rates })
+        {
+            using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.ContainersPayload.Write(w, snapshot, 10, "io", r)));
+            var row = d.RootElement.GetProperty("containers")[0];
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("cpu_pct").ValueKind);
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("io_read_mib_s").ValueKind);
+            if (ReferenceEquals(r, rates)) Assert.Equal(2.5, row.GetProperty("io_write_mib_s").GetDouble());
+            else Assert.Equal(JsonValueKind.Null, row.GetProperty("io_write_mib_s").ValueKind);
+        }
+    }
+
+    [Fact]
+    public void Small_io_rates_are_not_rounded_to_zero_and_io_stat_sums_all_devices()
+    {
+        var content = "8:0 rbytes=4096 wbytes=113246208 rios=1 wios=216 dbytes=0 dios=0\n"
+            + "259:0 rbytes=1048576 wbytes=2097152 rios=1 wios=1 dbytes=0 dios=0\n"
+            + "253:0 rbytes=0 wbytes=1048576 rios=0 wios=1 dbytes=0 dios=0\n";
+        var (rd, wr) = CgroupFileParser.IoBytes(content);
+        Assert.Equal(4096 + 1048576, rd);
+        Assert.Equal(113246208 + 2097152 + 1048576, wr);
+
+        var rate = ContainerRate.Between(
+            ContainerRateTrackerTests.U("a", rd: 0, wr: 0), ContainerRateTrackerTests.U("a", rd: 0, wr: 100 * 1024), TimeSpan.FromSeconds(1))!;
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.ContainersPayload.Write(
+            w, new ContainerSnapshot(2, [ContainerRateTrackerTests.U("a")], null), 10, "memory",
+            new ContainerRates("monitor", 1000, new Dictionary<string, ContainerRate> { ["a"] = rate }))));
+        Assert.Equal(0.1, d.RootElement.GetProperty("containers")[0].GetProperty("io_write_mib_s").GetDouble());
+    }
+
     private static readonly DateTimeOffset T0 = SampleBuilder.T0;
 
     [Fact]

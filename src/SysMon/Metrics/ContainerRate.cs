@@ -4,6 +4,10 @@ namespace SysMon.Metrics;
 /// <param name="CpuPct">100 = one full core.</param>
 public sealed record ContainerRate(double? CpuPct, double? ReadMibPerSec, double? WriteMibPerSec)
 {
+    /// <summary>Read plus write MiB/s; null only if both are unknown (one known side counts the other as 0).</summary>
+    public double? TotalIoMibPerSec =>
+        ReadMibPerSec is null && WriteMibPerSec is null ? null : (ReadMibPerSec ?? 0) + (WriteMibPerSec ?? 0);
+
     private const double Mib = 1024.0 * 1024;
 
     /// <summary>Null if the window is not positive. A counter that decreased (cgroup recreated under the same path) gives null for that rate.</summary>
