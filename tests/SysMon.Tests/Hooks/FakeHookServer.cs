@@ -9,13 +9,19 @@ internal sealed class FakeHookServer : IDisposable
 {
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _stop = new();
-    private readonly Func<string, string?, string> _respond;
+    private readonly Func<string, string?, Task<string>> _respond;
     public List<string?> Authorizations { get; } = [];
 
     /// <summary>The <c>Mcp-Name</c> of every request, in arrival order.</summary>
     public List<string> Tools { get; } = [];
 
     public FakeHookServer(Func<string, string?, string> respond)
+        : this((tool, auth) => Task.FromResult(respond(tool, auth)))
+    {
+    }
+
+    /// <summary>Async variant: a slow reply awaits instead of blocking a thread-pool thread (which can starve the client under load).</summary>
+    public FakeHookServer(Func<string, string?, Task<string>> respond)
     {
         _respond = respond;
         _listener.Start();
@@ -69,7 +75,7 @@ internal sealed class FakeHookServer : IDisposable
                     .Select(l => l[(name.Length + 1)..].Trim()).FirstOrDefault();
                 lock (Authorizations) Authorizations.Add(Header("Authorization"));
                 lock (Tools) Tools.Add(Header("Mcp-Name") ?? "");
-                var reply = _respond(Header("Mcp-Name") ?? "", Header("Authorization"));
+                var reply = await _respond(Header("Mcp-Name") ?? "", Header("Authorization"));
                 await s.SendAsync(Encoding.UTF8.GetBytes(reply), _stop.Token);
             }
             catch

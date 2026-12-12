@@ -147,6 +147,10 @@ public sealed class EarlyOomJournalFollower : IDisposable
                     finally
                     {
                         lock (_gate) _running = false;
+                        // Cancel runs its callbacks in reverse registration order: the read's callback (registered
+                        // later) can end this scope and dispose the registration above before Cancel reaches it, so
+                        // the Register is only the fast path. Kill is idempotent; do not rely on Dispose for it.
+                        if (ct.IsCancellationRequested) proc.Kill();
                     }
 
                     bool denied;
