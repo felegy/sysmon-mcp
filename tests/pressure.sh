@@ -95,7 +95,7 @@ mcp_post() { # METHOD PARAMS_WITHOUT_BRACES [NAME]: one modern POST, response bo
   local method=$1 params=$2 name=${3:-}
   local -a h=(-H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" -H "Mcp-Method: $method")
   [[ -n $name ]] && h+=(-H "Mcp-Name: $name")
-  curl -s --max-time 5 "${AUTH[@]}" "${h[@]}" \
+  curl -s --max-time "${MCP_MAX_TIME:-5}" "${AUTH[@]}" "${h[@]}" \
     --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{${params:+$params,}$META}}" "$URL"
 }
 
@@ -205,20 +205,24 @@ if ((EARLYOOM_LOG)); then
   [[ -f $LOGDIR/earlyoom.log ]] && grep -qiE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" || echo "  none"
 else
   # The service reads the journal for us. The earlyoom tool returns a structured `kills` array (at, signal, pid, name,
-  # rss_mib); `recent_log` is only a short tail of the journal (last 10 lines, no timestamps), used if `kills` is absent.
-  reply=$(mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom | jq -c '.result.structuredContent // empty' 2>/dev/null || true)
-  if [[ -n $reply ]] && jq -e 'has("kills")' >/dev/null 2>&1 <<<"$reply"; then
+  # rss_mib); an empty `recent_log` means the journal could not be read, so an empty `kills` is then not "no kills".
+  reply=$(MCP_MAX_TIME=15 mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom | jq -c '.result.structuredContent // empty' 2>/dev/null || true)
+  # "none" only when the tool answered AND the journal was readable. An empty reply, an error, or an empty
+  # recent_log (the service could not read the journal, or the read timed out) is "unavailable", not "no kills".
+  unavailable=""
+  if [[ -z $reply ]]; then
+    unavailable="no structured reply: timeout, connection error or tool error"
+  elif ! jq -e 'has("kills")' >/dev/null 2>&1 <<<"$reply"; then
+    unavailable="reply has no kills array"
+  elif [[ -z $(jq -r '.recent_log // empty' <<<"$reply" 2>/dev/null) ]]; then
+    unavailable="the journal read returned no lines"
+  fi
+  if [[ -n $unavailable ]]; then
+    echo "  unavailable (the sysmon earlyoom tool gave no usable answer: $unavailable)"
+  else
     kills=$(jq -r '.kills[] | "\(.at // "?")  \(.signal // "?")  pid \(.pid // "?")  \(.name // "?")  \(.rss_mib // "?") MiB"' <<<"$reply" 2>/dev/null || true)
     if [[ -n $kills ]]; then
       echo "  (from the sysmon earlyoom tool: at, signal, pid, name, rss_mib)"
-      printf '  %s\n' "${kills//$'\n'/$'\n'  }"
-    else
-      echo "  none (checked via the sysmon earlyoom tool)"
-    fi
-  else
-    kills=$(jq -r '.recent_log // empty' <<<"$reply" 2>/dev/null | grep -iE 'sending sig|killed' || true)
-    if [[ -n $kills ]]; then
-      echo "  (from the sysmon earlyoom tool, no kills array: last 10 journal lines, no timestamps)"
       printf '  %s\n' "${kills//$'\n'/$'\n'  }"
     else
       echo "  none (checked via the sysmon earlyoom tool)"

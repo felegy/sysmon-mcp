@@ -1,9 +1,24 @@
 namespace SysMon.Metrics;
 
-public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null)
+public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null, TimeProvider? time = null)
 {
     private static readonly TimeSpan SystemctlTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan JournalTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a successful journal read is reused. Kills are rare; the hooks poll every few seconds.</summary>
+    public static readonly TimeSpan JournalCacheTtl = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How long a failed read (timeout, journal unreadable) is reused: just long enough that callers queued behind the
+    /// failing read share its outcome instead of each starting another 5 s child, short enough that a transient
+    /// failure does not hide kills.
+    /// </summary>
+    public static readonly TimeSpan JournalFailureTtl = TimeSpan.FromSeconds(2);
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly Lock _journalGate = new();
+    private string _journal = "";
+    private DateTimeOffset _journalTtlEnd = DateTimeOffset.MinValue; // until when _journal is reused
 
     /// <summary>The states <c>systemctl is-active</c> prints (systemctl(1)); anything else is a diagnostic.</summary>
     private static readonly HashSet<string> UnitStates =
@@ -35,10 +50,23 @@ public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null)
         return false;
     }
 
-    /// <summary>Last 50 earlyoom journal lines (short-iso); empty if the journal is not readable.</summary>
+    /// <summary>
+    /// Last 50 earlyoom journal lines (short-iso); empty if the journal is not readable. Single-flight: at most one
+    /// journalctl child runs at a time (it shares the service's memory cgroup, and its page cache counts against the
+    /// limit); concurrent callers wait on the gate and then reuse the result the first one stored. A successful read
+    /// is reused for <see cref="JournalCacheTtl"/>, a failed one for <see cref="JournalFailureTtl"/>. Only callers of
+    /// this method wait; other tools are unaffected.
+    /// </summary>
     public string Journal()
     {
-        var r = runner.Run("journalctl", ["-u", "earlyoom", "-n", "50", "--no-pager", "-o", "short-iso"], JournalTimeout);
-        return r.Ok ? r.Output : "";
+        lock (_journalGate)
+        {
+            if (_time.GetUtcNow() < _journalTtlEnd) return _journal;
+            var r = runner.Run("journalctl", ["-u", "earlyoom", "-n", "50", "--no-pager", "-o", "short-iso"], JournalTimeout);
+            _journal = r.Ok ? r.Output : "";
+            // Stamped after the read, so callers that queued behind a slow read still share its result.
+            _journalTtlEnd = _time.GetUtcNow() + (r.Ok ? JournalCacheTtl : JournalFailureTtl);
+            return _journal;
+        }
     }
 }

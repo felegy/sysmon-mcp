@@ -42,7 +42,7 @@ public sealed class ServerHost
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
             containers: new ContainerWatcher(reader, interval, peaks.Containers));
         Health = new HealthService(sampler, config.Thresholds, Monitor);
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs), Health, Monitor, TimeProvider.System);
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System), Health, Monitor, TimeProvider.System);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;
