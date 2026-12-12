@@ -20,26 +20,38 @@ public sealed class EarlyOomJournalFollower : IDisposable
     /// </summary>
     public static readonly TimeSpan StartupGrace = TimeSpan.FromSeconds(1);
 
+    /// <summary>A kill line whose timestamp is younger than this counts as new (not replayed backlog).</summary>
+    public static readonly TimeSpan FreshKill = TimeSpan.FromSeconds(30);
+
     private readonly Func<IJournalProcess?> _start;
     private readonly TimeProvider _time;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Action<string, TimeSpan>? _onRestart;
+    private readonly Action<EarlyOomKill>? _onKill;
     private readonly CancellationTokenSource _cts = new();
     private readonly Lock _gate = new();
     private readonly Queue<string> _lines = new(Capacity + 1);
     private bool _running;
     private bool _gotLine;
     private bool _noAccess;
+    private string? _lastKillAt;
     private DateTimeOffset _startedAt;
     private Task? _loop;
 
     /// <param name="start">Starts one child; may return null or throw when it cannot.</param>
     /// <param name="delay">The restart wait; defaults to <c>Task.Delay</c> on <paramref name="time"/>.</param>
     /// <param name="onRestart">Called with the reason and the wait before the next start (for the warn log).</param>
+    /// <param name="onKill">
+    /// Called synchronously on the read loop for each kill line that is new (its timestamp is at most
+    /// <see cref="FreshKill"/> old, so the replayed backlog of a new child is not included); must be quick and not throw
+    /// (a throw is swallowed).
+    /// </param>
     public EarlyOomJournalFollower(
         Func<IJournalProcess?> start, TimeProvider? time = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string, TimeSpan>? onRestart = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string, TimeSpan>? onRestart = null,
+        Action<EarlyOomKill>? onKill = null)
     {
+        _onKill = onKill;
         _start = start;
         _time = time ?? TimeProvider.System;
         _delay = delay ?? ((d, ct) => Task.Delay(d, _time, ct));
@@ -73,6 +85,18 @@ public sealed class EarlyOomJournalFollower : IDisposable
 
         text = "";
         return false;
+    }
+
+    /// <summary>
+    /// The journal timestamp (as written) of the newest earlyoom kill in the buffer; null when no child is following or
+    /// the buffer has no kill.
+    /// </summary>
+    public string? LastKillAt
+    {
+        get
+        {
+            lock (_gate) return _running && !_noAccess ? _lastKillAt : null;
+        }
     }
 
     /// <summary>Stops the loop and kills the child; waits at most <paramref name="wait"/> for the loop to end.</summary>
@@ -123,6 +147,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
                     lock (_gate)
                     {
                         _lines.Clear(); // a new child replays the last 50 lines itself
+                        _lastKillAt = null;
                         _gotLine = false;
                         _noAccess = false;
                         _startedAt = began;
@@ -199,11 +224,34 @@ public sealed class EarlyOomJournalFollower : IDisposable
     {
         // "-- No entries --" is journalctl's marker, not a log line.
         if (line.Length == 0 || line.StartsWith("-- No entries", StringComparison.Ordinal)) return;
+        var kill = line.Contains("sending ", StringComparison.Ordinal) ? ParseKill(line) : null;
         lock (_gate)
         {
             _lines.Enqueue(line);
             while (_lines.Count > Capacity) _lines.Dequeue();
             _gotLine = true;
+            if (kill?.At is { } at) _lastKillAt = at;
+        }
+
+        if (kill is not null && _onKill is not null && IsFresh(kill))
+        {
+            try
+            {
+                _onKill(kill);
+            }
+            catch (Exception)
+            {
+                // identifying the victim is best effort and must not stop the follower
+            }
         }
     }
+
+    private static EarlyOomKill? ParseKill(string line)
+    {
+        var kills = EarlyOomLogParser.Parse(line);
+        return kills.Count > 0 ? kills[0] : null;
+    }
+
+    private bool IsFresh(EarlyOomKill kill) =>
+        Hooks.HookDecider.TryParseAt(kill.At, out var at) && _time.GetUtcNow() - at <= FreshKill;
 }

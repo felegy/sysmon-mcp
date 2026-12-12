@@ -17,7 +17,7 @@ public class EarlyOomLogParserTests
     public void Parses_uid_form_with_badness()
     {
         var k = Fixtured()[0];
-        Assert.Equal(new EarlyOomKill("2026-12-10T12:15:06+0000", "SIGTERM", 1234, "stress-ng", 3200), k);
+        Assert.Equal(new EarlyOomKill("2026-12-10T12:15:06+0000", "SIGTERM", 1234, "stress-ng", 3200, 1000), k);
     }
 
     [Fact]

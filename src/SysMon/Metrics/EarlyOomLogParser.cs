@@ -3,7 +3,8 @@ using System.Globalization;
 namespace SysMon.Metrics;
 
 /// <summary>One earlyoom kill. <c>At</c> is the journal's ISO timestamp as written (null when the line has none).</summary>
-public sealed record EarlyOomKill(string? At, string Signal, int Pid, string Name, long? RssMib);
+public sealed record EarlyOomKill(string? At, string Signal, int Pid, string Name, long? RssMib, int? Uid = null,
+    KillIdentity? Identity = null);
 
 /// <summary>Parses <c>journalctl -u earlyoom -o short-iso</c> output. Static and never throws.</summary>
 public static class EarlyOomLogParser
@@ -64,18 +65,30 @@ public static class EarlyOomLogParser
             while (p < line.Length && char.IsAsciiDigit(line[p])) p++;
             if (p == s || !int.TryParse(line.AsSpan(s, p - s), NumberStyles.None, CultureInfo.InvariantCulture, out var pid)) return null;
 
+            var uid = Uid(line, p);
             var q1 = line.IndexOf('"', p);
             if (q1 < 0) return null;
             var q2 = line.IndexOf('"', q1 + 1);
             if (q2 < 0) return null;
             var name = line[(q1 + 1)..q2];
 
-            return new EarlyOomKill(Timestamp(line), signal, pid, name, Rss(line, q2));
+            return new EarlyOomKill(Timestamp(line), signal, pid, name, Rss(line, q2), uid);
         }
         catch (Exception)
         {
             return null;
         }
+    }
+
+    // " uid 1000" right after the pid (optional; older earlyoom versions do not print it).
+    private static int? Uid(string line, int p)
+    {
+        const string key = " uid ";
+        if (string.CompareOrdinal(line, p, key, 0, key.Length) != 0) return null;
+        p += key.Length;
+        var s = p;
+        while (p < line.Length && char.IsAsciiDigit(line[p])) p++;
+        return p > s && int.TryParse(line.AsSpan(s, p - s), NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
     }
 
     private static long? Rss(string line, int from)

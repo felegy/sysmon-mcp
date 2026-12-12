@@ -48,13 +48,13 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `last_kill_at` (the journal timestamp of the newest earlyoom kill the journal follower knows, `null` when the follower is not running or saw no kill; the hooks use it to notice a kill without asking the journal), `sampled_at`. Status counts memory, IO pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id (the 12-char container id, or `build:<buildid>` for a BuildKit RUN step; both equal the `id` in the `containers` tool; `null` otherwise) |
-  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `journal` (where the log fields came from: `following` = the server's long-lived `journalctl -f` child, answered at once; `read` = a one-shot `journalctl` read, used while the follower is down; `unreadable` = neither could read the journal (including journalctl's "not seeing messages from other users and the system" or "insufficient permissions" notices, which it prints instead of failing), so empty `recent_log`/`kills` do not mean there were no kills), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`; older kills are not covered, use `kernel_oom_kill_total` for the total) |
+  | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `journal` (where the log fields came from: `following` = the server's long-lived `journalctl -f` child, answered at once; `read` = a one-shot `journalctl` read, used while the follower is down; `unreadable` = neither could read the journal (including journalctl's "not seeing messages from other users and the system" or "insufficient permissions" notices, which it prints instead of failing), so empty `recent_log`/`kills` do not mean there were no kills), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`, and who it was: `uid`, `user`, `ppid`, `parent` (the parent's process name), `cgroup`, `unit` (the systemd unit, e.g. `docker-<id>.scope`, `session-3.scope`, `claude-rc.service`), `container_id` (matches the `containers` tool) and `identified_by`, all `null` when unknown; see [Identifying killed processes](#identifying-killed-processes); older kills are not covered, use `kernel_oom_kill_total` for the total) |
   | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; the minimum over all non-excluded disks, see [Disk exclusion](#disk-exclusion); `null` without data), the lowest `avail_pct` of the disk that holds the Docker data (`min_docker_data_avail_pct`, the mount with `docker_data: true`; `null` without such a mount), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `io_mib_s_max` (the largest read+write MiB/s the monitor saw for that container in the window; `null` if no rate was ever known), `last_seen`, `id`, `kind`, `runtime`) in the window |
   | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `excluded` (`true` if the mount point matches the [disk exclusion](#disk-exclusion) list: it is listed here, but `health` and `peaks` ignore it), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible, non-excluded disks only) |
   | `containers` | `limit` (default 20, clamped to 1..50), `sort` (`memory` default, `cpu` or `io`; another value is a tool error) | Per-container resource usage from **cgroup v2 files only** (no Docker socket): `cgroup_version`, `containers_total` (before `limit`), `rate_window_ms` and `rate_source` (see *Containers* below), `containers` (sorted by `sort`, largest first, unknown last, ties by id; the `docker.service` row takes part in the sort and the limit) and `note`. Per row: `id` (the 12-char container id, the unit name for a daemon row, or `build:<buildid>` for a build row), `kind` (`container`, `daemon` or `build`), `runtime` (`docker`, `containerd`, `podman`, `crio`, `kubernetes`), `cgroup`, `memory_current_mib`, `memory_peak_mib` (`null` on kernels without `memory.peak`), `memory_max_mib` (`null` = unlimited), `memory_pct_of_host`, `oom_events`, `oom_kills`, `pids`, `cpu_usage_sec` (cumulative CPU time), `io_read_mib` / `io_write_mib` (cumulative, summed over all devices), `cpu_pct` (100 = one full core), `io_read_mib_s` / `io_write_mib_s` (`null` for a container with no earlier observation or a counter that went backwards), `psi` (`cpu`/`memory`/`io`, each `some_avg10` and `full_avg10`, or `null`) and `main_process` (the `comm` of the first process; never the command line). Every value is `null` when its file is missing. See *Containers* below |
@@ -83,6 +83,32 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   follow the earlyoom journal (one long-lived `journalctl -f` child, restarted with a 2 s to 60 s backoff, killed on
   shutdown) to keep the last 50 lines for the `earlyoom` tool; if the follower is down, the tool falls back to a
   cached one-shot read.
+
+### Identifying killed processes
+
+earlyoom's log line names only the victim's pid, name and uid. Three `bash` processes killed with 1.6 GB each are hard
+to tell apart afterwards, so each `kills` item says who the process was:
+
+- **`identified_by: "live"`:** the journal follower sees a new kill line as it is written and reads `/proc/<pid>/status`
+  (`PPid`, `Uid`), `/proc/<pid>/cgroup` and the parent's `/proc/<ppid>/comm` at once. At SIGTERM the process usually still
+  exists. A pid whose uid differs from the uid in the log line (or, when the line has none, whose name differs) was
+  reused by another process and is skipped. The result is kept in a map of the last 100 kills (keyed by pid and the
+  journal timestamp), so later `earlyoom` calls can join it. The replayed backlog after a follower restart is not read
+  live (only lines younger than 30 s are).
+- **`identified_by: "snapshot"`:** at SIGKILL the process is often gone. While the effective health status is not `ok`
+  (kills only happen under pressure), the monitor keeps a snapshot of the 20 largest processes by RSS from its last tick
+  (pid, name, uid, ppid, parent, cgroup), reusing the `top_memory_processes` reader, so an idle host does no `/proc`
+  scan. A gone victim is looked up there by pid and name (and uid when both sides have one); a snapshot older than
+  10 minutes is ignored.
+- **`identified_by: null`:** neither worked. Only `uid` (from the log line) and `user` are set.
+
+`unit` is the last cgroup path segment ending in `.service` or `.scope`; `container_id` is the same 12-character id as
+in `top_memory_processes` and `containers`. `user` comes from `/etc/passwd` (read at most every 5 minutes; `null`
+if unreadable or the uid is not listed).
+
+**Privacy:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`, for kills or anywhere else, because
+command lines and environments often hold tokens and passwords. For processes it reads only `comm`, `status` (`Name`,
+`PPid`, `Uid`, `VmRSS`) and `cgroup`.
 
 ### Containers
 
@@ -239,7 +265,7 @@ hold ran out in between. This is expected and not two clocks. The hooks call the
 so both read the same monitor state (`fresh_status` and `monitor_status`, see above).
 
 Data sources: `/proc/meminfo`, `/proc/pressure/*`, `/sys/block/zram*/{mm_stat,disksize}`, `/proc/loadavg`,
-`/proc/<pid>/{status,cgroup}`, `/proc/vmstat` (`oom_kill`), `/sys/fs/cgroup/**` (containers), `/proc/{1,self}/mountinfo` and `statvfs(3)` (disk), `systemctl is-active earlyoom`,
+`/proc/<pid>/{status,cgroup,comm}`, `/etc/passwd` (user names of kill victims), `/proc/vmstat` (`oom_kill`), `/sys/fs/cgroup/**` (containers), `/proc/{1,self}/mountinfo` and `statvfs(3)` (disk), `systemctl is-active earlyoom`,
 `journalctl -u earlyoom`. A missing or unreadable source is not an error: the value is `null` or empty. If
 `/proc/meminfo` is unreadable the reasons say `meminfo unavailable`. No root is needed.
 
@@ -913,6 +939,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 - **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
 - The server reads only the variables listed above and never enumerates the environment.
+- **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](#identifying-killed-processes)).
 - **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and
   nothing more; it only talks to the service and writes a small state file under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
   It can only add context text or deny a tool call (a heavy shell command at `critical`); it cannot run or change
@@ -926,7 +953,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1011 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1042 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

@@ -38,8 +38,11 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
     public (LoadAvg? Load, int Cpus) Load() =>
         (Parse("proc/loadavg", LoadAvgParser.Parse), Environment.ProcessorCount);
 
-    /// <summary>The n processes with the largest RSS (n clamped to 1..50). Unreadable PIDs and RSS 0 are skipped.</summary>
-    public IReadOnlyList<ProcessMem> TopMemoryProcesses(int n)
+    /// <summary>
+    /// The n processes with the largest RSS (n clamped to 1..50). Unreadable PIDs and RSS 0 are skipped. With
+    /// <paramref name="withParent"/> the parent's name (its comm) is read too. Reads only status, cgroup and comm.
+    /// </summary>
+    public IReadOnlyList<ProcessMem> TopMemoryProcesses(int n, bool withParent = false)
     {
         n = Math.Clamp(n, MinTop, MaxTop);
 
@@ -55,11 +58,41 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
                      .OrderByDescending(c => c.Status.RssBytes)
                      .ThenBy(c => c.Pid)
                      .Take(n))
-        {
-            var cgroup = Parse($"proc/{pid}/cgroup", CgroupParser.Parse);
-            result.Add(new ProcessMem(pid, status.Name, status.RssBytes, cgroup?.Path, cgroup?.ContainerId));
-        }
+            result.Add(Describe(pid, status, withParent));
         return result;
+    }
+
+    /// <summary>One process by pid (status, cgroup and the parent's comm; never cmdline or environ), or null if its status is unreadable.</summary>
+    public ProcessMem? ReadProcess(int pid) =>
+        Parse($"proc/{pid}/status", ProcStatusParser.Parse) is { } status ? Describe(pid, status, withParent: true) : null;
+
+    private ProcessMem Describe(int pid, ProcStatus status, bool withParent)
+    {
+        var cgroup = Parse($"proc/{pid}/cgroup", CgroupParser.Parse);
+        string? parent = null;
+        if (withParent && status.PPid is > 0 and var ppid && fs.ReadText($"proc/{ppid}/comm")?.Trim() is { Length: > 0 } comm)
+            parent = comm;
+        return new ProcessMem(pid, status.Name, status.RssBytes, cgroup?.Path, cgroup?.ContainerId, status.Uid, status.PPid, parent);
+    }
+
+    private static readonly TimeSpan PasswdTtl = TimeSpan.FromMinutes(5);
+    private readonly Lock _passwdGate = new();
+    private IReadOnlyDictionary<int, string>? _passwd;
+    private long _passwdAt;
+
+    /// <summary>The user name of a uid from /etc/passwd (read at most every 5 minutes), or null if unknown or unreadable.</summary>
+    public string? UserName(int uid)
+    {
+        lock (_passwdGate)
+        {
+            var now = Environment.TickCount64;
+            if (_passwd is null || now - _passwdAt >= PasswdTtl.TotalMilliseconds || now < _passwdAt)
+            {
+                _passwd = PasswdParser.Parse(fs.ReadText("etc/passwd"));
+                _passwdAt = now;
+            }
+            return _passwd.TryGetValue(uid, out var name) ? name : null;
+        }
     }
 
     /// <summary>Space and inodes of the writable real filesystems, sorted by mount point; excluded mounts are flagged, not dropped.</summary>
