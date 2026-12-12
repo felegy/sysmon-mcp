@@ -54,8 +54,8 @@ stages:
 
             # ---- Resource limits: the monitor must survive the pressure it reports ----
             OOMScoreAdjust=-500
-            # 128M, not 64M: the journalctl child of the earlyoom tool runs in this cgroup and its journal page cache
-            # counts against the limit; the service itself stays small (a few MB of anonymous memory).
+            # 128M, not 64M: the journalctl child of the earlyoom tool runs in this cgroup and its journal page cache counts
+            # against the limit; the service itself stays small (a few MB of anonymous memory).
             MemoryMax=128M
 
             # ---- Hardening (spec section 8) ----
