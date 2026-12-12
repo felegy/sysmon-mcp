@@ -39,9 +39,9 @@ trap cleanup EXIT
 first=$(head -n 1 "$yaml")
 [[ $first == "#cloud-config" ]] || fail "the first line must be #cloud-config"
 
-# Shape: two boot steps. The first has one file and the six commands (state directory and bind mount first, then the
-# service), in this order; the second (the opt-in hook
-# configs) has one command and no files.
+# Shape: two boot steps. The first has three files (the unit, the bind mount unit, the Kairos drop-in) and three
+# commands (two mkdir, then the script that restarts or starts the service); the second (the opt-in hook configs) has one
+# command and no files.
 yq -e '
   .name == "sysmon-mcp" and
   (.stages | keys | length == 1) and
@@ -49,18 +49,14 @@ yq -e '
   (.stages.boot[0] | keys | sort | join(",")) == "commands,files,if,name,only_service_manager" and
   .stages.boot[0].only_service_manager == "systemd" and
   .stages.boot[0].if == "[ ! -f \"/run/cos/recovery_mode\" ]" and
-  (.stages.boot[0].files | length == 1) and
+  (.stages.boot[0].files | length == 3) and
   .stages.boot[0].files[0].path == "/etc/systemd/system/sysmon-mcp.service" and
-  .stages.boot[0].files[0].permissions == 0644 and
-  .stages.boot[0].files[0].owner == 0 and
-  .stages.boot[0].files[0].group == 0 and
-  (.stages.boot[0].commands | length == 6) and
+  .stages.boot[0].files[1].path == "/etc/systemd/system/var-lib-private-sysmon\\x2dmcp.mount" and
+  .stages.boot[0].files[2].path == "/etc/systemd/system/sysmon-mcp.service.d/50-kairos-state.conf" and
+  (.stages.boot[0].files | all_c(.permissions == 0644 and .owner == 0 and .group == 0)) and
+  (.stages.boot[0].commands | length == 3) and
   .stages.boot[0].commands[0] == "mkdir -p -m 0700 /usr/local/var/lib/sysmon-mcp" and
-  .stages.boot[0].commands[1] == "mkdir -p -m 0700 /var/lib/private /var/lib/private/sysmon-mcp" and
-  .stages.boot[0].commands[2] == "mountpoint -q /var/lib/private/sysmon-mcp || mount --bind /usr/local/var/lib/sysmon-mcp /var/lib/private/sysmon-mcp" and
-  .stages.boot[0].commands[3] == "systemctl daemon-reload" and
-  .stages.boot[0].commands[4] == "systemctl enable sysmon-mcp.service" and
-  .stages.boot[0].commands[5] == "systemctl start --no-block sysmon-mcp.service"
+  .stages.boot[0].commands[1] == "mkdir -p -m 0700 /var/lib/private"
 ' "$yaml" >/dev/null || fail "the yip file does not have the expected shape (stage, step, file path, commands)"
 yq -e '
   (.stages.boot[1] | keys | sort | join(",")) == "commands,if,name,only_service_manager" and
@@ -101,38 +97,74 @@ if ! diff -u "$ref_unit" "$work/embedded.norm"; then
 fi
 echo "ok: yip file shape and embedded unit"
 
-# The persistent state directory commands, run against a temp root with stub mountpoint/mount (no root needed): the
-# directories are created 0700, an existing one keeps its mode, the bind mount is requested once and skipped when the
-# target is already a mountpoint. The real mount is to be verified on a Kairos VM.
-run_state_step() { # <root> <stubdir> ; prints nothing
-  local r=$1 stubs=$2
-  yq -r '.stages.boot[0].commands[0:3] | .[]' "$yaml" \
-    | sed -e "s|/usr/local/var|$r&|g" -e "s|/var/lib/private|$r&|g" > "$work/state-step.sh"
-  PATH="$stubs:$PATH" sh "$work/state-step.sh"
-}
-stubs="$work/stubs"; mkdir "$stubs"
-cat > "$stubs/mountpoint" <<'STUB'
-#!/bin/sh
-# mountpoint -q DIR: succeeds when "mount --bind _ DIR" was logged for it.
-grep -qsxF "$2" "$STUB_MOUNTS"
-STUB
-cat > "$stubs/mount" <<'STUB'
-#!/bin/sh
-echo "$3" >> "$STUB_MOUNTS"
-STUB
-chmod +x "$stubs/mountpoint" "$stubs/mount"
-export STUB_MOUNTS="$work/mounts.log"; : > "$STUB_MOUNTS"
+# The bind mount unit and the Kairos drop-in. The file name must be what systemd-escape gives for the mount point
+# (a literal backslash x2d), or systemd ignores the unit.
+mount_name='var-lib-private-sysmon\x2dmcp.mount'
+if command -v systemd-escape >/dev/null; then
+  [[ $(systemd-escape -p --suffix=mount /var/lib/private/sysmon-mcp) == "$mount_name" ]] || fail "the mount unit name is not the systemd-escape of the mount point"
+fi
+yq -r '.stages.boot[0].files[1].content' "$yaml" > "$work/state.mount"
+yq -r '.stages.boot[0].files[2].content' "$yaml" > "$work/50-kairos-state.conf"
+for l in '[Unit]' 'RequiresMountsFor=/usr/local/var/lib/sysmon-mcp' '[Mount]' 'What=/usr/local/var/lib/sysmon-mcp' \
+  'Where=/var/lib/private/sysmon-mcp' 'Type=none' 'Options=bind' 'DirectoryMode=0700'; do
+  grep -qxF -- "$l" "$work/state.mount" || fail "the mount unit lacks the line: $l"
+done
+! grep -q '^\[Install\]' "$work/state.mount" || fail "the mount unit must have no [Install] section (the service pulls it in)"
+grep -qxF 'RequiresMountsFor=/var/lib/private/sysmon-mcp' "$work/50-kairos-state.conf" || fail "the drop-in lacks RequiresMountsFor=/var/lib/private/sysmon-mcp"
+[[ $(grep -vcE "^(#|$)" "$work/50-kairos-state.conf") -eq 2 ]] || fail "the drop-in has more than [Unit] and RequiresMountsFor"
+# The generic unit must stay free of the Kairos-only ordering.
+! grep -q 'RequiresMountsFor' "$ref_unit" "$work/embedded.raw" || fail "the unit itself must not carry RequiresMountsFor (it lives in the drop-in)"
+echo "ok: mount unit and drop-in"
+
+# The mkdir commands against a temp root: created 0700, an existing directory keeps its mode.
 sroot="$work/state-root"; mkdir "$sroot"
-run_state_step "$sroot" "$stubs"
+run_mkdirs() { yq -r '.stages.boot[0].commands[0:2] | .[]' "$yaml" | sed -e "s|/usr/local/var|$sroot&|g" -e "s|/var/lib/private|$sroot&|g" | sh; }
+run_mkdirs
 [[ $(stat -c %a "$sroot/usr/local/var/lib/sysmon-mcp") == 700 ]] || fail "state step: the persistent directory is not 0700"
-[[ $(stat -c %a "$sroot/var/lib/private") == 700 && $(stat -c %a "$sroot/var/lib/private/sysmon-mcp") == 700 ]] || fail "state step: the mount target directories are not 0700"
-[[ $(wc -l < "$STUB_MOUNTS") -eq 1 && $(cat "$STUB_MOUNTS") == "$sroot/var/lib/private/sysmon-mcp" ]] || fail "state step: expected exactly one bind mount onto the target"
+[[ $(stat -c %a "$sroot/var/lib/private") == 700 ]] || fail "state step: /var/lib/private is not 0700"
 chmod 0750 "$sroot/usr/local/var/lib/sysmon-mcp"
-run_state_step "$sroot" "$stubs"
-[[ $(wc -l < "$STUB_MOUNTS") -eq 1 ]] || fail "state step: a second run mounted again"
+run_mkdirs
 [[ $(stat -c %a "$sroot/usr/local/var/lib/sysmon-mcp") == 750 ]] || fail "state step: an existing directory changed its mode"
-unset STUB_MOUNTS
-echo "ok: persistent state directory commands (stubbed mount)"
+
+# The start/restart script with a stub systemctl. It must restart only an active service that is started without the
+# mount (mount unit inactive, or the loaded unit does not require the mount) and otherwise just start it; always with
+# --no-block, always daemon-reload first.
+yq -r '.stages.boot[0].commands[2]' "$yaml" > "$work/start-step.sh"
+! grep -qE 'systemctl (start|restart)' "$work/start-step.sh" || ! grep -E 'systemctl (start|restart)' "$work/start-step.sh" | grep -qv -- '--no-block' \
+  || fail "start step: a start or restart without --no-block"
+stubs="$work/stubs"; mkdir "$stubs"
+cat > "$stubs/systemctl" <<'STUB'
+#!/bin/sh
+# Answers from SC_SVC_ACTIVE, SC_MNT_ACTIVE (0/1) and SC_RMF (the RequiresMountsFor value); logs the other calls.
+case "$1" in
+  is-active) case "$3" in
+    sysmon-mcp.service) [ "$SC_SVC_ACTIVE" = 1 ] ;;
+    'var-lib-private-sysmon\x2dmcp.mount') [ "$SC_MNT_ACTIVE" = 1 ] ;;
+    *) exit 3 ;;
+  esac ;;
+  show) printf '%s\n' "$SC_RMF" ;;
+  *) echo "$*" >> "$SC_LOG" ;;
+esac
+STUB
+chmod +x "$stubs/systemctl"
+export SC_LOG="$work/sc.log"
+expect_start() { # <name> <svc active> <mount active> <RequiresMountsFor> <start|restart>
+  : > "$SC_LOG"
+  SC_SVC_ACTIVE=$2 SC_MNT_ACTIVE=$3 SC_RMF=$4 PATH="$stubs:$PATH" sh "$work/start-step.sh"
+  local want="daemon-reload
+enable sysmon-mcp.service
+start --no-block $mount_name
+$5 --no-block sysmon-mcp.service"
+  [[ $(cat "$SC_LOG") == "$want" ]] || { cat "$SC_LOG" >&2; fail "start step ($1): unexpected systemctl calls"; }
+}
+rmf='/usr/local/etc /var/lib/private/sysmon-mcp'
+expect_start "service not running" 0 0 '' start
+expect_start "normal boot, ordered by the drop-in" 1 1 "$rmf" start
+expect_start "upgrade boot: started from the old unit" 1 1 '/usr/local/etc' restart
+expect_start "service active, mount not active" 1 0 "$rmf" restart
+expect_start "first boot: neither" 1 0 '' restart
+unset SC_LOG
+echo "ok: start/restart step (stubbed systemctl)"
 
 # Hook configs: valid JSON, every command points at the installed binary and carries no token.
 hooks_dir="$root/deploy/hooks"

@@ -11,14 +11,14 @@ Exactly five files in the image (`FROM scratch`, no OS):
 |---|---|
 | `/run.sh` | the installer (POSIX sh), run by `kairos-agent` on the host |
 | `/payload/sysmon-mcp` | the Native AOT binary, installed to `/usr/local/bin/sysmon-mcp` (0755) |
-| `/payload/90_sysmon-mcp.yaml` | a yip file, installed to `/usr/local/cloud-config/` (0644); it writes the unit, enables and starts the service on every boot, and (opt-in) installs the client hook configs |
+| `/payload/90_sysmon-mcp.yaml` | a yip file, installed to `/usr/local/cloud-config/` (0644); it writes the unit, the state mount unit and a drop-in, enables and starts the service on every boot, and (opt-in) installs the client hook configs |
 | `/payload/hooks/claude-managed-settings.json`, `/payload/hooks/copilot-policy.json` | the client hook configs from `deploy/hooks`, installed to `/usr/local/share/sysmon-mcp/hooks/` (0644); stored only, see [Client hooks](#client-hooks-opt-in) |
 
 `kairos-agent` extracts a `run://` bundle into a temp dir and runs `./run.sh` there. `run.sh` creates `/usr/local/bin`
 (0755), `/usr/local/cloud-config` (0700) and `/usr/local/share/sysmon-mcp/hooks` (0755) only if they are missing, never changes an existing directory, and writes each
 file atomically (a temp name, then `mv`), so it also works while the binary runs. On an immutable Kairos only `/usr/local`
 is persistent and writable (`/usr` is read-only, most of `/etc` is rebuilt at boot). The yip file recreates
-`/etc/systemd/system/sysmon-mcp.service` at each boot. Kairos reads `/usr/local/cloud-config/*.yaml` at boot.
+`/etc/systemd/system/sysmon-mcp.service` (and the files below) at each boot. Kairos reads `/usr/local/cloud-config/*.yaml` at boot.
 
 ### Why run:// and not container://
 
@@ -67,8 +67,8 @@ Put settings into `/usr/local/etc/sysmon-mcp.env` (root:root, 0600), see
 [`sysmon-mcp.env.example`](sysmon-mcp.env.example), then `sudo systemctl restart sysmon-mcp`. It can override the listen
 address, the token (`SYSMON_TOKEN`), the thresholds and the log level. This is the portable way.
 
-A drop-in in `/etc/systemd/system/sysmon-mcp.service.d/` also works, but whether `/etc/systemd` persists depends on the
-Kairos image.
+A drop-in in `/etc/systemd/system/sysmon-mcp.service.d/` also works (`/etc/systemd` is persistent on Kairos; the bundle's own
+drop-in is `50-kairos-state.conf`, do not edit it: it is rewritten at every boot).
 
 The Unix-socket variant needs a static `sysmon` user and a drop-in; see the
 [main README](../../README.md#deployment-systemd). It is not wired in this bundle.
@@ -108,21 +108,51 @@ with `DynamicUser=yes` is `/var/lib/private/sysmon-mcp`; see the [main README](.
 distribution that survives restarts and reboots. **On Kairos `/var/lib` is not persistent** (only listed bind paths such as
 `/var/lib/docker`, `/var/log` and `/usr/local` are), so the boot step of the yip file, before it starts the service:
 
-1. creates `/usr/local/var/lib/sysmon-mcp` (0700, root) and `/var/lib/private` (0700, root) if they are missing
-   (`mkdir -p -m 0700`, which leaves an existing directory and its mode alone), and the mount target
-   `/var/lib/private/sysmon-mcp`;
-2. bind-mounts `/usr/local/var/lib/sysmon-mcp` onto `/var/lib/private/sysmon-mcp`, unless that is already a mountpoint
-   (`mountpoint -q DIR || mount --bind SRC DIR`, so a second run is a no-op).
+The mount is a systemd unit, not a command of the boot step, because systemd starts the service by itself early in the
+boot, from the unit and the `multi-user.target.wants` symlink in `/etc/systemd`, which **is persistent on Kairos**
+(`findmnt -T /etc/systemd` shows `COS_PERSISTENT[/.state/etc-systemd.bind]`). That happens about five seconds before the
+yip boot stage runs. A mount made by the boot stage therefore comes too late: the service would already have loaded an
+empty history from the non-persistent `/var/lib` (or, on the first boot after an install or upgrade, started from the
+previous unit without `StateDirectory=` and run memory-only), and the later mount would cover that directory while the
+running process still wrote to it.
 
-When the service starts, systemd's `StateDirectory=` handling chowns the directory (on the persistent side of the bind
-mount) to the dynamic user. The history then lives in `/usr/local/var/lib/sysmon-mcp/events.jsonl` (about 1 MiB at most,
-events older than 48 h are dropped). If the mount fails the service still starts and the history is kept in a plain
-directory that does not survive a reboot.
+The boot step, which does not run in recovery mode, writes into `/etc/systemd/system` (all root:root 0644):
 
-**To be verified on a Kairos VM** (`check.sh` tests the commands only with a stubbed `mount`): after a boot, `findmnt
-/var/lib/private/sysmon-mcp` shows the bind mount, the `events` tool says `persistent: true` once the status changed (for
-example with `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98` in the env file), and after `sudo reboot` the same event is still
-returned and `ls -ln /usr/local/var/lib/sysmon-mcp` shows the file owned by the dynamic user.
+- `var-lib-private-sysmon\x2dmcp.mount` (the name is `systemd-escape -p --suffix=mount /var/lib/private/sysmon-mcp`): a
+  bind mount (`What=/usr/local/var/lib/sysmon-mcp`, `Where=/var/lib/private/sysmon-mcp`, `Type=none`, `Options=bind`) with
+  `RequiresMountsFor=/usr/local/var/lib/sysmon-mcp` and `DirectoryMode=0700`, so a mount point that systemd has to create
+  (and `/var/lib/private`) is 0700 root, which `DynamicUser=` requires. Default dependencies stay on (clean unmount at shutdown).
+  No `[Install]` section: the service pulls it in.
+- `sysmon-mcp.service.d/50-kairos-state.conf`: `[Unit]` `RequiresMountsFor=/var/lib/private/sysmon-mcp`. The Kairos-only
+  ordering lives in a drop-in, so the unit stays the generic `deploy/systemd/sysmon-mcp.service`.
+
+and runs `mkdir -p -m 0700` for `/usr/local/var/lib/sysmon-mcp` and `/var/lib/private` (an existing directory keeps its mode),
+`daemon-reload`, `systemctl enable sysmon-mcp.service`, `systemctl start --no-block` of the mount unit and then of the service.
+From the second boot on, systemd starts the service by itself only after the mount, so the process starts with
+`STATE_DIRECTORY` set to the persistent directory. If the service is already running at that point and was started without
+the mount (the mount unit is not active, or the loaded unit does not list `/var/lib/private/sysmon-mcp` in
+`RequiresMountsFor`: the first boot after installing or upgrading from 0.4.0), the step runs `systemctl restart --no-block`
+instead of `start`. The check is made on the loaded state before `daemon-reload`; it does not depend on file times or
+contents (yip rewrites the files at every boot), so a normal boot restarts nothing. The starts are `--no-block` because
+a blocking start from the boot stage can deadlock.
+
+When the service starts, systemd chowns the directory (on the persistent side of the bind mount) to the dynamic user.
+The history lives in `/usr/local/var/lib/sysmon-mcp/events.jsonl` (about 1 MiB at most, events older than 48 h are
+dropped). One reboot after upgrading from 0.4.0 applies all of this.
+
+**Verify on the VM** (`check.sh` tests the unit contents, the escaping and the start/restart decision with a stubbed
+`systemctl`; the real boot is not testable offline). After the reboot that follows the install or upgrade:
+
+```bash
+findmnt /var/lib/private/sysmon-mcp                  # the bind mount from the persistent partition
+systemctl show sysmon-mcp -p RequiresMountsFor       # lists /var/lib/private/sysmon-mcp
+journalctl -u sysmon-mcp -b -o cat | grep events=    # events=persistent
+```
+
+and the `events` tool says `persistent: true` (change the status once, for example with
+`SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98` in the env file). After a second `sudo reboot` the same event is still returned,
+`journalctl -b -u sysmon-mcp` shows the service starting after `var-lib-private-sysmon\x2dmcp.mount`, and
+`ls -ln /usr/local/var/lib/sysmon-mcp` shows the file owned by the dynamic user.
 
 ## Update
 
@@ -134,7 +164,9 @@ Re-run `install-bundle` with the new tag, then `sudo systemctl restart sysmon-mc
 sudo rm /usr/local/bin/sysmon-mcp /usr/local/cloud-config/90_sysmon-mcp.yaml
 sudo rm -r /usr/local/share/sysmon-mcp   # the stored hook configs; the ones in /etc disappear at the next boot
 sudo systemctl disable --now sysmon-mcp
-sudo rm /etc/systemd/system/sysmon-mcp.service
+sudo systemctl stop 'var-lib-private-sysmon\x2dmcp.mount'
+sudo rm /etc/systemd/system/sysmon-mcp.service '/etc/systemd/system/var-lib-private-sysmon\x2dmcp.mount'
+sudo rm -r /etc/systemd/system/sysmon-mcp.service.d
 sudo systemctl daemon-reload
 ```
 
@@ -156,7 +188,7 @@ Add `-H "Authorization: Bearer <token>"` to the curl if `SYSMON_TOKEN` is set.
 ## Check the bundle (development)
 
 ```bash
-bash deploy/kairos-bundle/check.sh                                   # yip file shape, unit drift, state directory commands, hook configs, hooks step (needs yq v4)
+bash deploy/kairos-bundle/check.sh                                   # yip file shape, unit drift, mount unit and drop-in, start/restart step, hook configs, hooks step (needs yq v4)
 docker build -f deploy/kairos-bundle/Dockerfile -t sysmon-mcp-bundle .   # from the repo root
 bash deploy/kairos-bundle/check.sh --image sysmon-mcp-bundle         # exactly the five files; run.sh against temp roots
 ```

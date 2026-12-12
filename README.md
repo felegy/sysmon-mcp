@@ -147,6 +147,11 @@ and the same memory-only fallback. The unit ships `StateDirectory=sysmon-mcp` (`
 lose the last seconds, never earlier events; a torn last line is skipped on load). On start the file is read back
 (malformed and expired lines are skipped), so the history survives service restarts and reboots.
 
+On an immutable OS where `/var/lib` is not persistent (Kairos), the state directory must be the persistent bind mount at the
+moment the process starts: a process that starts first would load an empty history and later write over the persistent file.
+The Kairos bundle therefore ships a mount unit and a drop-in that make the service wait for the mount; see
+[Kairos](#kairos-immutable-os).
+
 **Bounds.** Events older than **48 h** are dropped (so at least 24 h is always available; `window_s` is at most the
 retention), and the kept lines never exceed **1 MiB** (several hundred events): when the file passes the cap the oldest events
 are dropped down to 75 % of it and the file is rewritten to a temporary file and renamed over the old one (atomic);
@@ -809,9 +814,16 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.4.0
 ```
 
-The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp`, which the boot step bind-mounts onto
-`/var/lib/private/sysmon-mcp` before the service starts, because `/var/lib` is not persistent on Kairos (see the bundle
-README, which also lists what to verify on a VM).
+The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp` (persistent), because `/var/lib` is not
+persistent on Kairos. The boot step writes a systemd mount unit (`var-lib-private-sysmon\x2dmcp.mount`, a bind mount onto
+`/var/lib/private/sysmon-mcp`) and a drop-in `sysmon-mcp.service.d/50-kairos-state.conf` with
+`RequiresMountsFor=/var/lib/private/sysmon-mcp` into `/etc/systemd/system`. `/etc/systemd` IS persistent on Kairos, so from the
+next boot on, systemd itself starts the service (which it does early, before any yip stage) only after the mount is in
+place. On the first boot after installing or upgrading the bundle the service may already run from the previous unit; the
+boot step then restarts it once. After upgrading from 0.4.0, one reboot applies this. Verify with
+`findmnt /var/lib/private/sysmon-mcp`, `systemctl show sysmon-mcp -p RequiresMountsFor`, the startup log line
+`events=persistent` and `persistent: true` in the `events` tool; the history must survive a second reboot. Details are in
+the bundle README.
 
 A `run://` bundle, not `container://`: the latter fails on the read-only `/usr` and rewrites the modes of existing
 directories (details in the bundle README).
