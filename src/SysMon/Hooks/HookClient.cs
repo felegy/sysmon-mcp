@@ -30,7 +30,8 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
         if (s.TryGetProperty("reasons", out var arr) && arr.ValueKind == JsonValueKind.Array)
             foreach (var r in arr.EnumerateArray())
                 if (r.ValueKind == JsonValueKind.String && r.GetString() is { } text) reasons.Add(text);
-        return new HookHealth(st.GetString()!, reasons);
+        var lastKill = s.TryGetProperty("last_kill_at", out var lk) && lk.ValueKind == JsonValueKind.String ? lk.GetString() : null;
+        return new HookHealth(st.GetString()!, reasons, string.IsNullOrEmpty(lastKill) ? null : lastKill);
     }
 
     public async Task<IReadOnlyList<EarlyOomKill>> GetKillsAsync(CancellationToken ct)
@@ -46,11 +47,20 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
             var pid = k.TryGetProperty("pid", out var p) && p.TryGetInt32(out var pi) ? pi : 0;
             var name = k.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "";
             long? rss = k.TryGetProperty("rss_mib", out var r) && r.TryGetInt64(out var ri) ? ri : null;
-            kills.Add(new EarlyOomKill(at, signal, pid, name, rss));
+            int? uid = Int(k, "uid");
+            var identity = new KillIdentity(uid, Str(k, "user"), Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"),
+                Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"));
+            kills.Add(new EarlyOomKill(at, signal, pid, name, rss, uid, identity));
         }
 
         return kills;
     }
+
+    private static string? Str(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } t ? t : null;
+
+    private static int? Int(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.TryGetInt32(out var i) ? i : null;
 
     /// <summary>A modern tools/call; returns <c>result.structuredContent</c> (the caller disposes the document).</summary>
     private async Task<JsonDocument> CallToolAsync(string tool, CancellationToken ct)

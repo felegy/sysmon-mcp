@@ -54,6 +54,9 @@ public static class HealthPayload
         PayloadUtil.Number(w, "disk_window_s", report.Sample.DiskBusy?.WindowSeconds);
         w.WriteBoolean("io_psi_without_disk_activity", report.IoPsiWithoutDiskActivity);
 
+        if (report.LastKillAt is { } lastKill) w.WriteString("last_kill_at", lastKill);
+        else w.WriteNull("last_kill_at");
+
         w.WriteStartArray("disks");
         foreach (var d in report.Sample.Disks)
         {

@@ -4,7 +4,8 @@ namespace SysMon.Metrics;
 public readonly record struct JournalRead(string Text, string Source);
 
 public sealed class EarlyOomReader(
-    CommandRunner runner, ProcFs? fs = null, TimeProvider? time = null, EarlyOomJournalFollower? follower = null)
+    CommandRunner runner, ProcFs? fs = null, TimeProvider? time = null, EarlyOomJournalFollower? follower = null,
+    KillIdentifier? identifier = null)
 {
     /// <summary>Served from the live <c>journalctl -f</c> follower.</summary>
     public const string Following = "following";
@@ -62,6 +63,9 @@ public sealed class EarlyOomReader(
         }
         return false;
     }
+
+    /// <summary>Who a kill was (uid, user, parent, cgroup, unit, container); null when no identifier is configured.</summary>
+    public KillIdentity? Identity(EarlyOomKill kill) => identifier?.Resolve(kill);
 
     /// <summary>The text of <see cref="ReadJournal"/>; empty if the journal is not readable.</summary>
     public string Journal() => ReadJournal().Text;

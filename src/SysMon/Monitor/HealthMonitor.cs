@@ -1,3 +1,5 @@
+using SysMon.Metrics;
+
 namespace SysMon.Monitor;
 
 /// <summary>
@@ -11,7 +13,8 @@ public sealed class HealthMonitor(
     TimeProvider time,
     int calmSamplesRequired = 5,
     Action<Exception>? onError = null,
-    ContainerWatcher? containers = null)
+    ContainerWatcher? containers = null,
+    KillIdentifier? killIdentifier = null)
 {
     private readonly Hysteresis _hysteresis = new(calmSamplesRequired);
     private volatile HealthSnapshot? _current;
@@ -55,6 +58,10 @@ public sealed class HealthMonitor(
                 Raise(new HealthChange(before, snapshot.Effective, snapshot));
             }
 
+            // Kills only happen under pressure: keep the top-process snapshot only while not ok, so an idle host does not
+            // scan /proc every tick.
+            if (effective != HealthStatus.Ok) TakeProcessSnapshot(snapshot.At);
+
             _current = snapshot;
         }
         catch (Exception ex)
@@ -87,6 +94,8 @@ public sealed class HealthMonitor(
         {
         }
     }
+
+    private void TakeProcessSnapshot(DateTimeOffset at) => killIdentifier?.Snapshot(at);
 
     private void Raise(HealthChange change)
     {

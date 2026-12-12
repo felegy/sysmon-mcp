@@ -40,14 +40,17 @@ public sealed class ServerHost : IDisposable
         var interval = TimeSpan.FromMilliseconds(config.IntervalMs);
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 
+        var identifier = new KillIdentifier(reader, TimeProvider.System);
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
-            containers: new ContainerWatcher(reader, interval, peaks.Containers));
-        Health = new HealthService(sampler, config.Thresholds, Monitor);
+            containers: new ContainerWatcher(reader, interval, peaks.Containers),
+            killIdentifier: identifier);
         _follower = new EarlyOomJournalFollower(journalStarter ?? JournalctlProcess.Start, TimeProvider.System,
             onRestart: (reason, wait) => log.Warn("earlyoom journal follower restarting",
-                ("reason", reason), ("retry_in_s", (long)wait.TotalSeconds)));
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower), Health, Monitor, TimeProvider.System);
+                ("reason", reason), ("retry_in_s", (long)wait.TotalSeconds)),
+            onKill: identifier.Record);
+        Health = new HealthService(sampler, config.Thresholds, Monitor, () => _follower.LastKillAt);
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier), Health, Monitor, TimeProvider.System);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;

@@ -192,6 +192,61 @@ public class HookDeciderTests
         Assert.False(HookDecider.NeedsEarlyOom(HookEvent.PreToolUse, new HookHealth(status, []), state, T0));
     }
 
+    private static HookHealth WithKill(string status, int secondsAgo) =>
+        new(status, [], T0.AddSeconds(-secondsAgo).ToString("yyyy-MM-dd'T'HH:mm:ss'+0000'", System.Globalization.CultureInfo.InvariantCulture));
+
+    [Theory]
+    [InlineData("ok", 30, false, true)]       // a new kill: ask even with ok health and no recent non-ok
+    [InlineData("warn", 30, false, true)]
+    [InlineData("ok", 300, false, false)]     // older than the 120 s window: nothing to report
+    [InlineData("critical", 300, false, false)]
+    [InlineData("ok", 30, true, false)]       // already reported (state.LastKillAt is newer or equal)
+    [InlineData("critical", 30, true, false)] // known last kill wins over the status gate
+    public void Earlyoom_is_called_when_last_kill_at_is_newer_than_the_reported_kill(string status, int secondsAgo, bool reported, bool expected)
+    {
+        var state = reported ? HookState.Empty with { LastKillAt = T0.AddSeconds(-secondsAgo) } : HookState.Empty;
+        Assert.Equal(expected, HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, WithKill(status, secondsAgo), state, T0));
+        Assert.False(HookDecider.NeedsEarlyOom(HookEvent.PreToolUse, WithKill(status, secondsAgo), state, T0));
+    }
+
+    [Fact]
+    public void A_kill_newer_than_the_reported_one_is_called_for_and_an_unparsable_last_kill_falls_back_to_the_old_gate()
+    {
+        var reported = HookState.Empty with { LastKillAt = T0.AddSeconds(-60) };
+        Assert.True(HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, WithKill("ok", 10), reported, T0));
+        Assert.True(HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, new HookHealth("warn", [], "garbage"), HookState.Empty, T0));
+        Assert.False(HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, new HookHealth("ok", [], "garbage"), HookState.Empty, T0));
+        Assert.True(HookDecider.NeedsEarlyOom(HookEvent.PostToolUse, new HookHealth("ok", [], null), HookState.Empty with { LastNonOkAt = T0.AddSeconds(-60) }, T0));
+    }
+
+    [Fact]
+    public void Kill_text_includes_the_identity_and_omits_unknown_parts()
+    {
+        var full = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 4978, "bash", 1661, 0,
+            new KillIdentity(0, "root", 900, "containerd-shim", "/system.slice/docker-x.scope", "docker-x.scope", "eff86e7b774b", "live"));
+        var text = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [full]).Output!.Text;
+        Assert.StartsWith("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b) at 2026-12-10T11:59:30+0000 because", text);
+        Assert.Contains("this is not a bug in the code. Reduce parallelism and retry.", text);
+
+        var unit = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 5, "node", null, 1000,
+            new KillIdentity(1000, null, null, null, null, "claude-rc.service", null, "snapshot"));
+        Assert.StartsWith("earlyoom killed node (pid 5, uid 1000, unit claude-rc.service) at",
+            D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [unit]).Output!.Text);
+
+        var bare = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 6, "sh", 12, null, KillIdentity.Unknown);
+        Assert.StartsWith("earlyoom killed sh (pid 6, 12 MiB) at", D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [bare]).Output!.Text);
+    }
+
+    [Fact]
+    public void Many_identified_kills_are_still_clipped_to_the_limit()
+    {
+        var id = new KillIdentity(0, "root", 900, new string('p', 100), null, null, "eff86e7b774b", "live");
+        var kills = Enumerable.Range(0, 20).Select(i => new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", i, "bash", 1, 0, id)).ToList();
+        var text = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: kills).Output!.Text;
+        Assert.Equal(HookDecider.MaxTextChars, text.Length);
+        Assert.EndsWith("...", text);
+    }
+
     [Fact]
     public void Copilot_warn_is_context_after_the_tool_only()
     {
@@ -572,6 +627,35 @@ public sealed class HookCommandTests : IDisposable
         Assert.Equal(0, r.Code);
         Assert.Equal(called, ToolsOf(server).Contains("earlyoom"));
         Assert.Equal(called, r.Out.Contains("earlyoom killed cc1plus", StringComparison.Ordinal));
+    }
+
+    private static string HealthWithKill(int secondsAgo) =>
+        $$"""{"status":"ok","reasons":[],"last_kill_at":"{{KillAt(secondsAgo)}}"}""";
+
+    [Fact]
+    public async Task Post_calls_earlyoom_for_a_newer_last_kill_at_even_with_ok_health_and_explains_the_identity_once()
+    {
+        var at = KillAt(10);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom"
+            ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGTERM","pid":4978,"name":"bash","rss_mib":1661,"uid":0,"user":"root","ppid":900,"parent":"containerd-shim","cgroup":null,"unit":null,"container_id":"eff86e7b774b","identified_by":"live"}]}""")
+            : FakeHookServer.Ok(HealthWithKill(10)));
+        var first = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Equal(["health", "earlyoom"], ToolsOf(server));
+        Assert.Contains("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b)", first.Out);
+
+        var second = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Equal("", second.Out);
+        Assert.Equal(["health", "earlyoom", "health"], ToolsOf(server)); // not newer any more: no earlyoom call
+    }
+
+    [Fact]
+    public async Task Post_with_an_old_last_kill_at_does_not_call_earlyoom_even_after_a_recent_non_ok()
+    {
+        SeedNonOk(HookClientKind.Claude, 30);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(HealthWithKill(600)));
+        var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
+        Assert.Equal(["health"], ToolsOf(server));
+        Assert.Equal("", r.Out);
     }
 
     [Fact]

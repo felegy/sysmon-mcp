@@ -54,9 +54,9 @@ public class EarlyOomJournalFollowerTests
         public ManualTimeProvider Time { get; } = new(T0);
         public EarlyOomJournalFollower Follower { get; }
 
-        public Rig()
+        public Rig(Action<EarlyOomKill>? onKill = null)
         {
-            Follower = new EarlyOomJournalFollower(Start, Time, Delay);
+            Follower = new EarlyOomJournalFollower(Start, Time, Delay, onKill: onKill);
         }
 
         public FakeProcess Enqueue()
@@ -117,6 +117,76 @@ public class EarlyOomJournalFollowerTests
             Assert.True(DateTime.UtcNow < until, "condition not reached in time");
             await Task.Delay(5, TestContext.Current.CancellationToken);
         }
+    }
+
+    private const string FreshKillLine =
+        "2026-07-28T11:59:50+0000 vm earlyoom[512]: sending SIGTERM to process 4978 uid 0 \"bash\": badness 905, VmRSS 1661 MiB";
+
+    private const string OldKillLine =
+        "2026-07-28T10:00:00+0000 vm earlyoom[512]: sending SIGTERM to process 11 uid 0 \"bash\": badness 905, VmRSS 1661 MiB";
+
+    [Fact]
+    public async Task OnKill_is_called_for_a_new_kill_line_but_not_for_the_replayed_backlog()
+    {
+        var seen = new List<EarlyOomKill>();
+        var rig = new Rig(k => { lock (seen) seen.Add(k); });
+        var proc = rig.Enqueue();
+        rig.Follower.Start();
+        proc.Emit(OldKillLine);
+        proc.Emit("2026-07-28T11:59:49+0000 vm earlyoom[512]: low memory!");
+        proc.Emit(FreshKillLine);
+        await UntilAsync(() => rig.Follower.TryGetLines(out var t) && t.EndsWith("1661 MiB", StringComparison.Ordinal) && t.Contains("4978", StringComparison.Ordinal));
+        await UntilAsync(() => { lock (seen) return seen.Count > 0; });
+
+        EarlyOomKill kill;
+        lock (seen) kill = Assert.Single(seen);
+        Assert.Equal(4978, kill.Pid);
+        Assert.Equal(0, kill.Uid);
+        rig.Follower.Dispose();
+    }
+
+    [Fact]
+    public async Task A_throwing_OnKill_does_not_stop_the_follower()
+    {
+        var rig = new Rig(_ => throw new InvalidOperationException());
+        var proc = rig.Enqueue();
+        rig.Follower.Start();
+        proc.Emit(FreshKillLine);
+        proc.Emit("after");
+        await UntilAsync(() => rig.Follower.TryGetLines(out var t) && t.EndsWith("after", StringComparison.Ordinal));
+        rig.Follower.Dispose();
+    }
+
+    [Fact]
+    public async Task LastKillAt_is_the_newest_kill_timestamp_and_null_without_a_following_child()
+    {
+        var rig = new Rig();
+        Assert.Null(rig.Follower.LastKillAt);
+        var proc = rig.Enqueue();
+        rig.Follower.Start();
+        proc.Emit("2026-07-28T11:59:00+0000 vm earlyoom[512]: low memory!");
+        await UntilAsync(() => rig.Follower.TryGetLines(out _) || true);
+        proc.Emit(OldKillLine);
+        proc.Emit(FreshKillLine);
+        proc.Emit("2026-07-28T11:59:55+0000 vm earlyoom[512]: process 4978 exited");
+        await UntilAsync(() => rig.Follower.TryGetLines(out var t) && t.EndsWith("exited", StringComparison.Ordinal));
+
+        Assert.Equal("2026-07-28T11:59:50+0000", rig.Follower.LastKillAt);
+        proc.Exit();
+        await UntilAsync(() => rig.Follower.LastKillAt is null);
+        rig.Follower.Dispose();
+    }
+
+    [Fact]
+    public async Task LastKillAt_is_null_when_the_buffer_has_no_kill()
+    {
+        var rig = new Rig();
+        var proc = rig.Enqueue();
+        rig.Follower.Start();
+        proc.Emit("2026-07-28T11:59:00+0000 vm earlyoom[512]: low memory!");
+        await UntilAsync(() => rig.Follower.TryGetLines(out var t) && t.Contains("low memory", StringComparison.Ordinal));
+        Assert.Null(rig.Follower.LastKillAt);
+        rig.Follower.Dispose();
     }
 
     [Fact]

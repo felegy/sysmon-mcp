@@ -9,12 +9,24 @@ public static class ProcStatusParser
     {
         string? name = null;
         long rss = 0;
+        int? ppid = null, uid = null;
 
         foreach (var line in content.AsSpan().EnumerateLines())
         {
             if (line.StartsWith("Name:", StringComparison.Ordinal))
             {
                 name = line[5..].Trim().ToString();
+            }
+            else if (line.StartsWith("PPid:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(line[5..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var v)) ppid = v;
+            }
+            else if (line.StartsWith("Uid:", StringComparison.Ordinal))
+            {
+                // "Uid:\treal\teffective\tsaved\tfs": the real uid is the first number.
+                var rest = line[4..].Trim();
+                var cut = rest.IndexOfAny(' ', '\t');
+                if (int.TryParse(cut < 0 ? rest : rest[..cut], NumberStyles.None, CultureInfo.InvariantCulture, out var v)) uid = v;
             }
             else if (line.StartsWith("VmRSS:", StringComparison.Ordinal))
             {
@@ -25,6 +37,6 @@ public static class ProcStatusParser
             }
         }
 
-        return string.IsNullOrEmpty(name) ? null : new ProcStatus(name, rss);
+        return string.IsNullOrEmpty(name) ? null : new ProcStatus(name, rss, ppid, uid);
     }
 }

@@ -59,6 +59,23 @@ public static class CgroupParser
     }
 
     /// <summary>
+    /// The systemd unit a cgroup path belongs to: its last segment that ends in ".service" or ".scope"
+    /// (docker-&lt;id&gt;.scope, session-3.scope, claude-rc.service), or null.
+    /// </summary>
+    public static string? Unit(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        string? unit = null;
+        foreach (var range in path.AsSpan().Split('/'))
+        {
+            var segment = path.AsSpan()[range];
+            if (segment.EndsWith(".service", StringComparison.Ordinal) || segment.EndsWith(".scope", StringComparison.Ordinal))
+                unit = segment.ToString();
+        }
+        return unit;
+    }
+
+    /// <summary>
     /// Container ID (12 chars) and runtime of a cgroup path, or null. Runtime by prefix: docker-/docker/ = "docker",
     /// *containerd-* = "containerd", libpod- = "podman", crio- = "crio"; an unprefixed ID under kubepods = "kubernetes".
     /// </summary>
