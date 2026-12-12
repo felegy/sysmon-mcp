@@ -230,4 +230,32 @@ public sealed class ThresholdsTests
         Assert.Single(errors);
         Assert.Equal([30, 15], [v.RamWarnPct, v.RamCritPct]);
     }
+
+    [Fact]
+    public void Cpu_thresholds_default_to_50_and_parse_within_0_to_100()
+    {
+        Assert.Equal([50, 50], [Thresholds.Default.CpuNote, Thresholds.Default.CpuWarn]);
+        var (v, errors) = Thresholds.Parse("cpu_note=40.5,cpu_warn=70");
+        Assert.Empty(errors);
+        Assert.Equal([40.5, 70], [v.CpuNote, v.CpuWarn]);
+        var (off, offErrors) = Thresholds.Parse("cpu_note=0,cpu_warn=0");
+        Assert.Empty(offErrors);
+        Assert.Equal([0, 0], [off.CpuNote, off.CpuWarn]);
+        Assert.Equal(100, Thresholds.Parse("cpu_warn=100").Value.CpuWarn);
+    }
+
+    [Theory]
+    [InlineData("cpu_warn=101")]
+    [InlineData("cpu_warn=-1")]
+    [InlineData("cpu_warn=x")]
+    [InlineData("cpu_warn=")]
+    [InlineData("cpu_note=101")]
+    [InlineData("cpu_note=NaN")]
+    public void Bad_cpu_thresholds_keep_the_defaults_and_report(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Equal(50, v.CpuNote);
+        Assert.Equal(50, v.CpuWarn);
+        Assert.Single(errors);
+    }
 }

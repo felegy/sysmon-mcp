@@ -247,4 +247,32 @@ public sealed class HealthMonitorTests
         m.Tick();
         Assert.Empty(m.Current!.HeldAdvice);
     }
+
+    [Fact]
+    public void Cpu_warn_is_held_with_cpu_advice_not_memory_advice_and_clears_after_calm_samples()
+    {
+        var cpuWarn = Make(cpuSome10: 90, cpuSome60: 70);
+        var (m, changes, _) = Create(Script(cpuWarn, Ok(), Ok(), Ok(), Ok(), Ok()), calm: 5);
+
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.CpuAdvice], m.Current.HeldAdvice);
+
+        for (var i = 0; i < 4; i++) m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.CpuAdvice], m.Current.HeldAdvice);
+
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Empty(m.Current.HeldAdvice);
+        Assert.Equal(2, changes.Count);
+    }
+
+    [Fact]
+    public void Cpu_alone_never_pushes_the_effective_status_to_critical()
+    {
+        var (m, _, _) = Create(Script(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100)));
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+    }
 }

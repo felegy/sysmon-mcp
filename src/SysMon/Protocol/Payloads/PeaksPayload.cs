@@ -16,6 +16,7 @@ public static class PeaksPayload
         PayloadUtil.Number(w, "max_psi_some_avg10", s.MaxPsiSomeAvg10);
         PayloadUtil.Number(w, "max_psi_full_avg10", s.MaxPsiFullAvg10);
         PayloadUtil.Number(w, "max_psi_io_full_avg10", s.MaxPsiIoFullAvg10);
+        PayloadUtil.Number(w, "max_psi_cpu_some_avg10", s.MaxPsiCpuSomeAvg10);
         PayloadUtil.Number(w, "min_disk_avail_pct", s.MinDiskAvailablePct);
         if (s.MinDiskMount is null) w.WriteNull("min_disk_mount");
         else w.WriteString("min_disk_mount", s.MinDiskMount);

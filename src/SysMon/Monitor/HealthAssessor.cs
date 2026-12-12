@@ -13,7 +13,10 @@ public static class HealthAssessor
     public const string DiskAdvice =
         "free disk space before starting builds; ask the user before pruning images, volumes or build caches";
 
-    public static bool IsAdvice(string reason) => reason is Advice or IoAdvice or DiskAdvice;
+    public const string CpuAdvice =
+        "reduce parallel CPU-heavy work (make -j, test workers, parallel builds)";
+
+    public static bool IsAdvice(string reason) => reason is Advice or IoAdvice or DiskAdvice or CpuAdvice;
 
     /// <param name="ioWarnActive">
     /// An IO warning is already in effect (see <see cref="HealthSnapshot.IoWarnActive"/>). Only then may the avg60 rule keep
@@ -24,7 +27,7 @@ public static class HealthAssessor
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
 
-        bool memory, io = false, disk = false;
+        bool memory, io = false, disk = false, cpu = false;
 
         void Raise(HealthStatus s, string reason)
         {
@@ -132,10 +135,26 @@ public static class HealthAssessor
             }
         }
 
+        // Host CPU shortage: the host-wide /proc/pressure/cpu "some" line (a "full" line, if the kernel has one, is not
+        // meaningful for the host and is ignored). avg10 >= cpu_note only adds a note; avg60 >= cpu_warn (sustained, so a
+        // short build burst does not flip the status) raises a warning. CPU can never be critical, so the client hooks
+        // never deny because of it. A limit of 0 disables the rule. Per-container throttling is not part of this rule.
+        if (sample.CpuPressure?.Some is { } cpuSome)
+        {
+            if (t.CpuNote > 0 && cpuSome.Avg10 >= t.CpuNote)
+                notes.Add($"CPU PSI some avg10={Up(cpuSome.Avg10)} (>= {Thresholds.Fmt(t.CpuNote)}): runnable tasks are waiting for CPU");
+            if (t.CpuWarn > 0 && cpuSome.Avg60 >= t.CpuWarn)
+            {
+                Raise(HealthStatus.Warn, $"CPU PSI some avg60={Up(cpuSome.Avg60)} (>= {Thresholds.Fmt(t.CpuWarn)})");
+                cpu = true;
+            }
+        }
+
         if (memory) reasons.Add(Advice);
         if (io) reasons.Add(IoAdvice);
         if (disk) reasons.Add(DiskAdvice);
-        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io };
+        if (cpu) reasons.Add(CpuAdvice);
+        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io, CpuWarning = cpu };
     }
 
     // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:

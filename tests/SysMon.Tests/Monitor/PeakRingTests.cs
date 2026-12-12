@@ -235,4 +235,17 @@ public sealed class PeakRingTests
         Assert.Null(s.MinDiskAvailablePct);
         Assert.Null(s.MinDiskMount);
     }
+
+    [Fact]
+    public void Tracks_the_maximum_cpu_some_avg10()
+    {
+        var ring = new PeakRing(10);
+        Assert.Null(ring.Summarize(Hour, At(0)).MaxPsiCpuSomeAvg10);
+        ring.Add(Make(at: At(0)), HealthStatus.Ok);
+        Assert.Null(ring.Summarize(Hour, At(0)).MaxPsiCpuSomeAvg10);
+        ring.Add(Make(cpuSome10: 20, at: At(1)), HealthStatus.Ok);
+        ring.Add(Make(cpuSome10: 84, at: At(2)), HealthStatus.Ok);
+        ring.Add(Make(cpuSome10: 30, at: At(3)), HealthStatus.Ok);
+        Assert.Equal(84, ring.Summarize(Hour, At(3)).MaxPsiCpuSomeAvg10);
+    }
 }
