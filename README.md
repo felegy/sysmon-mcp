@@ -548,7 +548,7 @@ The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (nex
 do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
 
 Measured on x64 (approximate): binary **4.6 MiB** (4,787,592 bytes, with the hook regex), idle **RSS about 7 MB** (HTTP mode, a few seconds after
-start, no clients). `--version` prints `0.4.0`, plus `+<git commit>` when built in a git checkout.
+start, no clients). `--version` prints `0.4.0`, plus `+<git commit>` when built in a git checkout. The images and bundles built by CI carry it too; a local `docker build` can pass `--build-arg SOURCE_REVISION=$(git rev-parse HEAD)` (without it the bare version is printed).
 
 ```bash
 dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)

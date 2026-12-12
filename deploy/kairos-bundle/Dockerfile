@@ -18,8 +18,13 @@ RUN RID="linux-$( [ "$TARGETARCH" = arm64 ] && echo arm64 || echo x64 )" \
 
 # Only src/SysMon is published; the test project is not part of the image build.
 COPY src/ src/
+# The build context has no .git, so the SDK cannot derive the commit: CI passes it (--build-arg SOURCE_REVISION=<sha>) and
+# --version then prints <version>+<sha>. Declared here, after restore, so a new commit does not invalidate the restore cache.
+# Empty (the default) leaves SourceRevisionId unset: the bare version.
+ARG SOURCE_REVISION=
 RUN RID="linux-$( [ "$TARGETARCH" = arm64 ] && echo arm64 || echo x64 )" \
-    && dotnet publish src/SysMon/SysMon.csproj -c Release -r "$RID" --no-restore -o /app/publish
+    && dotnet publish src/SysMon/SysMon.csproj -c Release -r "$RID" --no-restore -o /app/publish \
+       ${SOURCE_REVISION:+-p:SourceRevisionId="$SOURCE_REVISION"}
 
 # The hook configs, with an explicit 0755 directory: COPY --chmod would give the implicitly created directory the file mode
 # (0644), which an unprivileged extraction (check.sh) could not enter.
