@@ -108,7 +108,8 @@ public sealed class SystemdNotifierTests : IDisposable
         var (config, errors) = SysMonConfig.Load([], _ => null);
         Assert.Empty(errors);
 
-        var host = new ServerHost(config!, log, notifier: new SystemdNotifier(_ => path, log));
+        using var host = new ServerHost(config!, log, notifier: new SystemdNotifier(_ => path, log),
+            journalStarter: () => null);
         var pipe = new Pipe();
         using var stop = new CancellationTokenSource();
         var run = host.RunAsync(pipe.Reader.AsStream(), Stream.Null, stop.Token);

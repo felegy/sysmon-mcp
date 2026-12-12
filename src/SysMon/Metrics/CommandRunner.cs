@@ -42,8 +42,8 @@ public class CommandRunner
             // WaitForExit(TimeSpan) does not wait for the redirected streams to drain.
             proc.WaitForExit();
             var o = stdout.GetAwaiter().GetResult().Trim();
-            var output = o.Length > 0 ? o : stderr.GetAwaiter().GetResult().Trim();
-            return new CommandResult(proc.ExitCode == 0, output);
+            var e = stderr.GetAwaiter().GetResult().Trim();
+            return new CommandResult(proc.ExitCode == 0, o.Length > 0 ? o : e, Stderr: e);
         }
         catch (Exception e)
         {

@@ -130,7 +130,7 @@ public sealed class ToolTests : IDisposable
         var journal = Fixture.Read("earlyoom-journal.txt");
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms))
-            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", 7, journal);
+            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", 7, journal, "read");
         using var doc = JsonDocument.Parse(ms.ToArray());
         var p = doc.RootElement;
         Assert.Equal(5, p.GetProperty("kills_in_log").GetInt32());
@@ -152,7 +152,7 @@ public sealed class ToolTests : IDisposable
             .Select(i => $"2026-12-10T12:00:00+0000 vm earlyoom[1]: sending SIGTERM to process {i} \"p\": badness 1, VmRSS 1 MiB"));
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms))
-            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", null, journal);
+            SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", null, journal, "read");
         using var doc = JsonDocument.Parse(ms.ToArray());
         Assert.Equal(30, doc.RootElement.GetProperty("kills_in_log").GetInt32());
         var kills = doc.RootElement.GetProperty("kills");
@@ -213,6 +213,7 @@ public sealed class ToolTests : IDisposable
         Assert.Equal("active", p.GetProperty("active").GetString());
         Assert.Equal(7, p.GetProperty("kernel_oom_kill_total").GetInt64());
         Assert.Equal("earlyoom: mem avail 5000 MiB\nearlyoom: ok", p.GetProperty("recent_log").GetString());
+        Assert.Equal("read", p.GetProperty("journal").GetString());
     }
 
     [Fact]

@@ -205,15 +205,21 @@ if ((EARLYOOM_LOG)); then
   [[ -f $LOGDIR/earlyoom.log ]] && grep -qiE 'sending sig|killed|kill' "$LOGDIR/earlyoom.log" || echo "  none"
 else
   # The service reads the journal for us. The earlyoom tool returns a structured `kills` array (at, signal, pid, name,
-  # rss_mib); an empty `recent_log` means the journal could not be read, so an empty `kills` is then not "no kills".
+  # rss_mib); `journal` says whether the journal could be read (following|read|unreadable). An older server has no
+  # `journal` field; for it an empty `recent_log` means the journal could not be read.
   reply=$(MCP_MAX_TIME=15 mcp_post tools/call '"name":"earlyoom","arguments":{}' earlyoom | jq -c '.result.structuredContent // empty' 2>/dev/null || true)
-  # "none" only when the tool answered AND the journal was readable. An empty reply, an error, or an empty
-  # recent_log (the service could not read the journal, or the read timed out) is "unavailable", not "no kills".
+  # "none" only when the tool answered AND the journal was readable (journal is following or read; without that
+  # field, a non-empty recent_log). An empty reply, an error or an unreadable journal is "unavailable", not "no kills".
   unavailable=""
   if [[ -z $reply ]]; then
     unavailable="no structured reply: timeout, connection error or tool error"
   elif ! jq -e 'has("kills")' >/dev/null 2>&1 <<<"$reply"; then
     unavailable="reply has no kills array"
+  elif jq -e 'has("journal")' >/dev/null 2>&1 <<<"$reply"; then
+    journal=$(jq -r '.journal' <<<"$reply" 2>/dev/null)
+    if [[ $journal != following && $journal != read ]]; then
+      unavailable="the journal is $journal"
+    fi
   elif [[ -z $(jq -r '.recent_log // empty' <<<"$reply" 2>/dev/null) ]]; then
     unavailable="the journal read returned no lines"
   fi

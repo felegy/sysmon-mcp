@@ -17,6 +17,14 @@ public class CommandRunnerTests
     }
 
     [Fact]
+    public void Stderr_is_reported_separately_even_when_stdout_has_text()
+    {
+        var r = new CommandRunner().Run("sh", ["-c", "echo out; echo err >&2"], Timeout);
+        Assert.Equal("out", r.Output);
+        Assert.Equal("err", r.Stderr);
+    }
+
+    [Fact]
     public void ScrubEnvironment_removes_only_the_service_manager_variables()
     {
         var env = new Dictionary<string, string?> { ["PATH"] = "/usr/bin", ["HOME"] = "/root", ["LANG"] = "C" };
