@@ -335,8 +335,8 @@ or nothing.
 - `critical`: a shell command matching `SYSMON_HOOK_HEAVY` (default: docker, podman, make, cargo, dotnet build/test, npm, ...)
   is denied with the reasons; any other tool gets the context text.
 - After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
-  and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal and takes about
-  0.4 s, so the post hook calls it **only when it can matter**: when the health status is not `ok`, or when a hook saw a
+  and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal (about 0.4 s
+  before v0.3.3, from the follower's memory since), so the post hook calls it **only when it can matter**: when the health status is not `ok`, or when a hook saw a
   non-ok status within the last 120 s (kills usually happen while the status is critical or shortly before it recovers).
   Every hook, pre or post, of either client, records "non-ok seen at" in its state file. With ok health and no recent
   non-ok, the post hook makes one fast call and prints nothing. Claude's post hook uses `health` only for this gating and
@@ -348,13 +348,14 @@ or nothing.
 | Hook variable | Default | Meaning |
 |---|---|---|
 | `SYSMON_HOOK_TIMEOUT_MS` | `1000` | Deadline of the `health` call (connect, send and receive together). Normal calls take about 10 ms; the default only matters when the service is slow, as it can be under heavy memory pressure (it exceeded the earlier 300 ms in 3 of about 30 samples at `critical`). |
-| `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal read, about 0.4 s). |
+| `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal lookup). |
 | `SYSMON_HOOK_REPEAT_S` | `120` | How long a repeated `warn` is held back; `0` repeats every time. |
 | `SYSMON_HOOK_HEAVY` | built-in regex | Which shell commands a `critical` status denies. |
 | `SYSMON_TOKEN_FILE` | unset | File holding the bearer token (at most 4 KiB). |
 
-The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation and not yet
-confirmed against a live client.
+The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation. It was
+not captured directly, but a live `copilot -p` shell call was denied by the installed policy hook (see
+[Client hooks, measured live](#client-hooks-measured-live)).
 
 The hooks are the main way a health warning reaches an agent, because no tested client opens a push stream (see
 [Observed client behavior](#observed-client-behavior)). The push path stays for clients that do subscribe.
@@ -711,10 +712,56 @@ legacy path. Because none of the three clients subscribes, push alone reaches no
 [client hooks](#client-hooks---hook) are therefore the main delivery channel, with the agent guidance below as the
 fallback.
 
-TODO (VM E2E pending): the hooks are covered by unit and integration tests with the documented payload shapes, but not
-yet verified with live Claude Code and Copilot CLI sessions: the real `toolArgs` shape and shell tool name of Copilot CLI,
-whether a `warn` context and a `critical` denial reach the model, and the hook latency are still to be measured. Results
-will be added to this section.
+#### Client hooks, measured live
+
+Test VM: 2 vCPU, 8 GB RAM, 4 GB swap, earlyoom v1.7 (SIGTERM at 5 % free RAM and 10 % free swap), Kairos bundle install
+with `SYSMON_HOOKS=1` and the token file. Clients: Claude Code 2.1.335 and Copilot CLI 1.0.124/1.0.125 (upgraded during
+the tests). Runs on 2026-12-11 (v0.3.0, v0.3.1) and 2026-12-12 (v0.3.2, v0.3.3).
+
+Payloads and decisions (v0.3.0):
+
+- Claude Code's PreToolUse and PostToolUse payloads match what `--hook claude` parses: `tool_name` `Bash`,
+  `tool_input.command`. The PostToolUse `tool_response` has `stdout`, `stderr` and `interrupted` and no exit code, so the
+  kill explainer is based on the earlyoom journal, not on exit codes.
+- Copilot CLI's payload was not captured directly: a project-level `.github/hooks` file is skipped in a folder that is
+  not trusted, and the trust setting was left alone. The installed policy hook (`/etc/github-copilot/policy.d/`) did deny
+  a live `copilot -p` shell call under a forced critical status, which shows that its shell-tool payload is parsed
+  correctly.
+- Forced states used a private server (`SYSMON_LISTEN` pointing the hooks at it, `SYSMON_THRESHOLDS` forcing the status).
+  At `critical`, live Claude Code (`claude -p`) and Copilot CLI (`copilot -p`) both refused `docker run ...` and quoted the
+  sysmon reason. At `warn`, Claude Code received the context in PreToolUse and Copilot CLI in postToolUse (its
+  preToolUse cannot add context).
+- Without the token the hook gets 401 and fails open (empty output, exit 0). A manual hook run takes 8-24 ms when idle.
+  The repeat throttle works.
+
+Real memory pressure: `tests/pressure.sh --containers 9 --mb 900 --duration 100`, with a loop running the Claude and
+Copilot pre and post hooks about every 4 s, plus a live `claude -p` asked to run `docker run` during `critical`. Results
+per release:
+
+| | v0.3.0 | v0.3.1 | v0.3.2 | v0.3.3 |
+|---|---|---|---|---|
+| Pre-hook worst latency | timed out in 3 of about 30 critical samples (300 ms budget) | 1.6 s | 4.1 s | 0.44 s |
+| Post-hook worst latency | earlyoom lookup timed out (300 ms budget) | 3.5 s | 5.6 s | 1.6 s |
+| Post hooks that failed open (timeout) | not recorded | 26 | 17 | 0 |
+| Kill explainer shown | no | never | only after the pressure eased | within 0-5 s of each kill, once per kill and client |
+| sysmon restarts | 0 | 1 | 0 | 0 |
+
+What changed between the releases:
+
+- v0.3.1 (#35): hook timeout 1000 ms; the earlyoom lookup has its own 2000 ms budget and runs only when health is not `ok`.
+- v0.3.2 (#37): single-flight and cached journal read; `MemoryMax` 64M to 128M.
+- v0.3.3 (#39): one long-lived `journalctl -f` follower. The per-call `journalctl -n 50` walked the whole system journal
+  (2.8-3.8 s even on an idle machine), and the journal page cache filled the service cgroup (about 125 MB file against
+  about 5 MB anon). The follower answers from memory: the `earlyoom` tool answered in 88 ms with `journal: "following"`.
+
+v0.3.3 run: at `critical`, both clients refused all 16 `docker run` hook calls, and the live `claude -p` refused and quoted
+the reason verbatim. No hook failed open. The first kill was reported in the next post hook, in the second it happened.
+`pressure.sh` listed all 10 kills from the `earlyoom` tool. Service memory after the run was 15 MB (7 MB anon, 6 MB
+file). The 128 MB peak came from the follower's first journal read at service start, before the load, and is reclaimable
+page cache. `MemoryMax` stays 128M.
+
+For operators: under this load earlyoom also killed agent processes (claude, copilot, codex) besides the memory hogs, and
+the agents' own user services restarted them. sysmon cannot prevent that; earlyoom's avoid and prefer lists can.
 
 Copilot can be tried without touching its configuration:
 `copilot --additional-mcp-config @mcp.json --allow-tool sysmon`, with
