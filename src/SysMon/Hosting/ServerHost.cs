@@ -9,13 +9,14 @@ using SysMon.Transports.Http;
 namespace SysMon.Hosting;
 
 /// <summary>Builds the whole service graph once from the configuration and runs it until it is told to stop.</summary>
-public sealed class ServerHost
+public sealed class ServerHost : IDisposable
 {
     private static readonly TimeSpan MonitorStopWait = TimeSpan.FromSeconds(2);
 
     private readonly SysMonConfig _config;
     private readonly Log _log;
     private readonly SystemdNotifier _notifier;
+    private readonly EarlyOomJournalFollower _follower;
     private int _stopping;
 
     public HealthMonitor Monitor { get; }
@@ -26,7 +27,8 @@ public sealed class ServerHost
 
     public SubscriberHub Hub { get; }
 
-    public ServerHost(SysMonConfig config, Log log, string procRoot = "/", SystemdNotifier? notifier = null)
+    public ServerHost(SysMonConfig config, Log log, string procRoot = "/", SystemdNotifier? notifier = null,
+        Func<IJournalProcess?>? journalStarter = null)
     {
         _config = config;
         _log = log;
@@ -42,7 +44,10 @@ public sealed class ServerHost
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
             containers: new ContainerWatcher(reader, interval, peaks.Containers));
         Health = new HealthService(sampler, config.Thresholds, Monitor);
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System), Health, Monitor, TimeProvider.System);
+        _follower = new EarlyOomJournalFollower(journalStarter ?? JournalctlProcess.Start, TimeProvider.System,
+            onRestart: (reason, wait) => log.Warn("earlyoom journal follower restarting",
+                ("reason", reason), ("retry_in_s", (long)wait.TotalSeconds)));
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower), Health, Monitor, TimeProvider.System);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;
@@ -63,6 +68,7 @@ public sealed class ServerHost
             ("token", _config.Token is null ? "unset" : "set"));
         foreach (var warning in _config.Warnings) _log.Warn("configuration", ("detail", warning));
 
+        _follower.Start();
         using var monitorStop = new CancellationTokenSource();
         var monitorTask = Monitor.RunAsync(TimeSpan.FromMilliseconds(_config.IntervalMs), monitorStop.Token);
 
@@ -106,6 +112,9 @@ public sealed class ServerHost
                 _log.Warn("monitor did not stop in time");
             }
 
+            // Step 3b: kill the journalctl follower child.
+            await _follower.StopAsync(MonitorStopWait).ConfigureAwait(false);
+
             // Step 4: close the listener and remove the Unix socket file.
             http?.Dispose();
 
@@ -114,6 +123,8 @@ public sealed class ServerHost
 
         return exit;
     }
+
+    public void Dispose() => _follower.Dispose();
 
     /// <summary>STOPPING=1 goes out once, when the shutdown begins (signal, stdin EOF or a failed start).</summary>
     private void NotifyStopping()

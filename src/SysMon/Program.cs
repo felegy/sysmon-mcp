@@ -58,7 +58,7 @@ internal static class Program
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, c => { c.Cancel = true; Cancel(stop); });
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, c => { c.Cancel = true; Cancel(stop); });
 
-        var host = new ServerHost(config, log, notifier: new SystemdNotifier(Environment.GetEnvironmentVariable, log));
+        using var host = new ServerHost(config, log, notifier: new SystemdNotifier(Environment.GetEnvironmentVariable, log));
         return await host.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), stop.Token).ConfigureAwait(false);
     }
 

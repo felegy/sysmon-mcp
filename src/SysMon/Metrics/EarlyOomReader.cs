@@ -1,7 +1,20 @@
 namespace SysMon.Metrics;
 
-public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null, TimeProvider? time = null)
+/// <summary>The journal text and where it came from: <c>following</c>, <c>read</c> or <c>unreadable</c>.</summary>
+public readonly record struct JournalRead(string Text, string Source);
+
+public sealed class EarlyOomReader(
+    CommandRunner runner, ProcFs? fs = null, TimeProvider? time = null, EarlyOomJournalFollower? follower = null)
 {
+    /// <summary>Served from the live <c>journalctl -f</c> follower.</summary>
+    public const string Following = "following";
+
+    /// <summary>One-shot <c>journalctl</c> read succeeded.</summary>
+    public const string Read = "read";
+
+    /// <summary>Neither the follower nor the one-shot read could read the journal.</summary>
+    public const string Unreadable = "unreadable";
+
     private static readonly TimeSpan SystemctlTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan JournalTimeout = TimeSpan.FromSeconds(5);
 
@@ -17,7 +30,7 @@ public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null, Time
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _journalGate = new();
-    private string _journal = "";
+    private JournalRead _journal = new("", Unreadable);
     private DateTimeOffset _journalTtlEnd = DateTimeOffset.MinValue; // until when _journal is reused
 
     /// <summary>The states <c>systemctl is-active</c> prints (systemctl(1)); anything else is a diagnostic.</summary>
@@ -50,22 +63,29 @@ public sealed class EarlyOomReader(CommandRunner runner, ProcFs? fs = null, Time
         return false;
     }
 
+    /// <summary>The text of <see cref="ReadJournal"/>; empty if the journal is not readable.</summary>
+    public string Journal() => ReadJournal().Text;
+
     /// <summary>
-    /// Last 50 earlyoom journal lines (short-iso); empty if the journal is not readable. Single-flight: at most one
-    /// journalctl child runs at a time (it shares the service's memory cgroup, and its page cache counts against the
-    /// limit); concurrent callers wait on the gate and then reuse the result the first one stored. A successful read
-    /// is reused for <see cref="JournalCacheTtl"/>, a failed one for <see cref="JournalFailureTtl"/>. Only callers of
-    /// this method wait; other tools are unaffected.
+    /// Last 50 earlyoom journal lines (short-iso) and their source. While the follower is alive they come from its
+    /// buffer at once (<see cref="Following"/>, possibly zero lines) and no child is started. Otherwise a single-flight
+    /// one-shot read: at most one journalctl child runs at a time (it shares the service's memory cgroup, and its page
+    /// cache counts against the limit); concurrent callers wait on the gate and then reuse the result the first one
+    /// stored. A successful read is reused for <see cref="JournalCacheTtl"/>, a failed one for <see cref="JournalFailureTtl"/>.
     /// </summary>
-    public string Journal()
+    public JournalRead ReadJournal()
     {
+        if (follower is not null && follower.TryGetLines(out var followed)) return new JournalRead(followed, Following);
+
         lock (_journalGate)
         {
             if (_time.GetUtcNow() < _journalTtlEnd) return _journal;
             var r = runner.Run("journalctl", ["-u", "earlyoom", "-n", "50", "--no-pager", "-o", "short-iso"], JournalTimeout);
-            _journal = r.Ok ? r.Output : "";
+            // Without journal access journalctl exits 0 with "-- No entries --" and only a stderr notice.
+            var readable = r.Ok && !JournalAccess.IsDenied(r.Stderr);
+            _journal = readable ? new JournalRead(r.Output, Read) : new JournalRead("", Unreadable);
             // Stamped after the read, so callers that queued behind a slow read still share its result.
-            _journalTtlEnd = _time.GetUtcNow() + (r.Ok ? JournalCacheTtl : JournalFailureTtl);
+            _journalTtlEnd = _time.GetUtcNow() + (readable ? JournalCacheTtl : JournalFailureTtl);
             return _journal;
         }
     }
