@@ -235,6 +235,7 @@ public sealed class ToolTests : IDisposable
         Assert.Equal(25.0, p.GetProperty("max_psi_some_avg10").GetDouble());
         Assert.Equal(12.0, p.GetProperty("max_psi_full_avg10").GetDouble());
         Assert.Equal(JsonValueKind.Null, p.GetProperty("max_psi_io_full_avg10").ValueKind);
+        Assert.Equal(JsonValueKind.Null, p.GetProperty("max_psi_cpu_some_avg10").ValueKind);
         Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_avail_pct").ValueKind);
         Assert.Equal(JsonValueKind.Null, p.GetProperty("min_disk_mount").ValueKind);
         Assert.Equal(JsonValueKind.Null, p.GetProperty("min_docker_data_avail_pct").ValueKind);

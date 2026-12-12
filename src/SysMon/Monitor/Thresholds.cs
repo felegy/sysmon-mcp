@@ -13,7 +13,9 @@ public sealed record Thresholds(
     double DiskCritPct = 5,
     double InodeWarnPct = 10,
     double IoBusyMin = 80,
-    double IoQueueMin = 1)
+    double IoQueueMin = 1,
+    double CpuNote = 50,
+    double CpuWarn = 0)
 {
     public static Thresholds Default { get; } = new();
 
@@ -31,7 +33,7 @@ public sealed record Thresholds(
         || (IoQueueMin > 0 && queueDepth is { } q && q >= IoQueueMin);
 
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1". Never throws: every bad item
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0". A cpu_note or cpu_warn of 0 disables that rule. Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)
@@ -42,7 +44,8 @@ public sealed record Thresholds(
 
         double ramWarn = d.RamWarnPct, ramCrit = d.RamCritPct, swapWarn = d.SwapWarnPct,
             psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn,
-            diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin, ioQueue = d.IoQueueMin;
+            diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin, ioQueue = d.IoQueueMin,
+            cpuNote = d.CpuNote, cpuWarn = d.CpuWarn;
 
         foreach (var raw in spec.Split(','))
         {
@@ -60,7 +63,7 @@ public sealed record Thresholds(
             var text = item[(eq + 1)..].Trim();
 
             if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"
-                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min"))
+                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min" or "cpu_note" or "cpu_warn"))
             {
                 errors.Add($"threshold '{key}': unknown key");
                 continue;
@@ -92,7 +95,9 @@ public sealed record Thresholds(
                 case "disk_crit": diskCrit = value; break;
                 case "inode_warn": inodeWarn = value; break;
                 case "io_busy_min": ioBusy = value; break;
-                default: ioQueue = value; break;
+                case "io_queue_min": ioQueue = value; break;
+                case "cpu_note": cpuNote = value; break;
+                default: cpuWarn = value; break;
             }
         }
 
@@ -110,7 +115,7 @@ public sealed record Thresholds(
             diskCrit = d.DiskCritPct;
         }
 
-        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue), errors);
+        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue, cpuNote, cpuWarn), errors);
     }
 
     internal static string Fmt(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);

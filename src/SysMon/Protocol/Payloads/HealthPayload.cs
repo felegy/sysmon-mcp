@@ -49,6 +49,16 @@ public static class HealthPayload
             w.WriteNull("psi_io");
         }
 
+        if (report.Sample.CpuPressure is { } cpu)
+        {
+            w.WritePropertyName("psi_cpu");
+            PsiPayload.WriteResource(w, cpu);
+        }
+        else
+        {
+            w.WriteNull("psi_cpu");
+        }
+
         PayloadUtil.Number(w, "disk_busy_pct", report.Sample.DiskBusy?.Latest);
         PayloadUtil.Number(w, "disk_queue_depth", report.Sample.DiskBusy?.QueueLatest, 2);
         PayloadUtil.Number(w, "disk_window_s", report.Sample.DiskBusy?.WindowSeconds);

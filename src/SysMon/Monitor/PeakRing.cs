@@ -13,7 +13,8 @@ public readonly record struct PeakSample(
     double? IoFullAvg10 = null,
     double? DiskMinAvailPct = null,
     string? DiskMinMount = null,
-    double? DockerDataMinAvailPct = null);
+    double? DockerDataMinAvailPct = null,
+    double? CpuSomeAvg10 = null);
 
 /// <summary>Fixed-size circular buffers of samples and transitions. Thread-safe (one writer, many readers).</summary>
 public sealed class PeakRing
@@ -73,7 +74,8 @@ public sealed class PeakRing
             sample.IoPressure?.Full?.Avg10,
             diskMin,
             diskMount,
-            dockerMin);
+            dockerMin,
+            sample.CpuPressure?.Some?.Avg10);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -98,7 +100,7 @@ public sealed class PeakRing
         var from = now - window;
 
         int count = 0;
-        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null;
+        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null, maxCpu = null;
         string? minDiskMount = null;
         var worst = HealthStatus.Ok;
         long? firstOom = null, lastOom = null;
@@ -119,6 +121,7 @@ public sealed class PeakRing
                 if (s.PsiSomeAvg10 is { } so && (maxSome is null || so > maxSome)) maxSome = so;
                 if (s.PsiFullAvg10 is { } f && (maxFull is null || f > maxFull)) maxFull = f;
                 if (s.IoFullAvg10 is { } io && (maxIo is null || io > maxIo)) maxIo = io;
+                if (s.CpuSomeAvg10 is { } cp && (maxCpu is null || cp > maxCpu)) maxCpu = cp;
                 if (s.DiskMinAvailPct is { } dk && (minDisk is null || dk < minDisk))
                 {
                     minDisk = dk;
@@ -157,6 +160,7 @@ public sealed class PeakRing
             minDisk,
             minDiskMount,
             Containers.Summarize(window, now, 10),
-            minDocker);
+            minDocker,
+            maxCpu);
     }
 }

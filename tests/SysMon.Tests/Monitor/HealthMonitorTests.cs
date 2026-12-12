@@ -11,10 +11,10 @@ public sealed class HealthMonitorTests
     private static Sample Crit() => Make(availablePct: 5);
 
     private (HealthMonitor Monitor, List<HealthChange> Changes, List<Exception> Errors) Create(
-        Func<Sample> source, int calm = 5)
+        Func<Sample> source, int calm = 5, Thresholds? thresholds = null)
     {
         var errors = new List<Exception>();
-        var monitor = new HealthMonitor(source, Thresholds.Default, new PeakRing(100), _time, calm, errors.Add);
+        var monitor = new HealthMonitor(source, thresholds ?? Thresholds.Default, new PeakRing(100), _time, calm, errors.Add);
         var changes = new List<HealthChange>();
         monitor.Changed += changes.Add;
         return (monitor, changes, errors);
@@ -246,5 +246,33 @@ public sealed class HealthMonitorTests
         var (m, _, _) = Create(Script(Ok()));
         m.Tick();
         Assert.Empty(m.Current!.HeldAdvice);
+    }
+
+    [Fact]
+    public void Cpu_warn_is_held_with_cpu_advice_not_memory_advice_and_clears_after_calm_samples()
+    {
+        var cpuWarn = Make(cpuSome10: 90, cpuSome60: 70);
+        var (m, changes, _) = Create(Script(cpuWarn, Ok(), Ok(), Ok(), Ok(), Ok()), calm: 5, thresholds: CpuWarnOn);
+
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.CpuAdvice], m.Current.HeldAdvice);
+
+        for (var i = 0; i < 4; i++) m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Equal([HealthAssessor.CpuAdvice], m.Current.HeldAdvice);
+
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Empty(m.Current.HeldAdvice);
+        Assert.Equal(2, changes.Count);
+    }
+
+    [Fact]
+    public void Cpu_alone_never_pushes_the_effective_status_to_critical()
+    {
+        var (m, _, _) = Create(Script(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100)), thresholds: CpuWarnOn);
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
     }
 }

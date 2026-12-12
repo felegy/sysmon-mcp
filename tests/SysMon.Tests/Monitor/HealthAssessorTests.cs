@@ -400,4 +400,113 @@ public sealed class HealthAssessorTests
         var a = A(Make(memory: false, ioFull: 30));
         Assert.Equal(["meminfo unavailable", "IO PSI full avg10=30.0 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
     }
+
+    [Theory]
+    [InlineData(49.9, false)]
+    [InlineData(50.0, true)]
+    [InlineData(84.0, true)]
+    public void Cpu_note_at_avg10_never_changes_the_status(double avg10, bool noted)
+    {
+        var a = A(Make(cpuSome10: avg10, cpuSome60: 10));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        if (noted)
+            Assert.Equal([$"CPU PSI some avg10={avg10:0.0} (>= 50): runnable tasks are waiting for CPU"], a.Notes);
+        else
+            Assert.Empty(a.Notes);
+    }
+
+    [Theory]
+    [InlineData(49.9, HealthStatus.Ok)]
+    [InlineData(50.0, HealthStatus.Warn)]
+    [InlineData(72.3, HealthStatus.Warn)]
+    public void Cpu_warn_at_avg60(double avg60, HealthStatus expected)
+    {
+        var a = A(Make(cpuSome10: 0, cpuSome60: avg60), CpuWarnOn);
+        Assert.Equal(expected, a.Status);
+        Assert.Equal(expected == HealthStatus.Warn, a.CpuWarning);
+        if (expected == HealthStatus.Warn)
+            Assert.Equal([$"CPU PSI some avg60={avg60:0.0} (>= 50)", HealthAssessor.CpuAdvice], a.Reasons);
+        else
+            Assert.Empty(a.Reasons);
+    }
+
+    [Fact]
+    public void Cpu_avg10_burst_with_calm_avg60_is_only_a_note()
+    {
+        var a = A(Make(cpuSome10: 95, cpuSome60: 20), CpuWarnOn);
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Single(a.Notes);
+        Assert.False(a.CpuWarning);
+    }
+
+    [Fact]
+    public void Cpu_is_never_critical_even_at_100_percent()
+    {
+        var a = A(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100), CpuWarnOn);
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(["CPU PSI some avg60=100.0 (>= 50)", HealthAssessor.CpuAdvice], a.Reasons);
+        Assert.Equal("reduce parallel CPU-heavy work (make -j, test workers, parallel builds)", HealthAssessor.CpuAdvice);
+    }
+
+    [Fact]
+    public void Cpu_warning_is_off_by_default_so_full_load_only_adds_the_note()
+    {
+        var a = A(Make(cpuSome10: 100, cpuSome60: 100, cpuFull10: 100));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.False(a.CpuWarning);
+        Assert.Equal(["CPU PSI some avg10=100.0 (>= 50): runnable tasks are waiting for CPU"], a.Notes);
+    }
+
+    [Fact]
+    public void Cpu_rule_ignores_the_full_line()
+    {
+        var withFull = A(Make(cpuSome10: 0, cpuSome60: 0, cpuFull10: 100), CpuWarnOn);
+        Assert.Equal(HealthStatus.Ok, withFull.Status);
+        Assert.Empty(withFull.Notes);
+    }
+
+    [Fact]
+    public void Cpu_limits_of_zero_disable_the_rules_and_missing_data_is_ignored()
+    {
+        var off = Thresholds.Default with { CpuNote = 0, CpuWarn = 0 };
+        var a = A(Make(cpuSome10: 100, cpuSome60: 100), off);
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Notes);
+        Assert.Equal(HealthStatus.Ok, A(Make()).Status);
+    }
+
+    [Fact]
+    public void Cpu_custom_limits_apply()
+    {
+        var t = Thresholds.Default with { CpuNote = 30, CpuWarn = 40 };
+        var a = A(Make(cpuSome10: 35, cpuSome60: 41), t);
+        Assert.Equal(["CPU PSI some avg60=41.0 (>= 40)", HealthAssessor.CpuAdvice], a.Reasons);
+        Assert.Equal(["CPU PSI some avg10=35.0 (>= 30): runnable tasks are waiting for CPU"], a.Notes);
+    }
+
+    [Fact]
+    public void Cpu_warn_with_memory_warn_orders_reasons_and_advice_canonically()
+    {
+        var a = A(Make(availablePct: 15, cpuSome10: 0, cpuSome60: 60, disks: [Disk("/d", 8)]), CpuWarnOn);
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(
+        [
+            "RAM available 15.0% (< 20%)",
+            "disk /d available 8.0% (< 10%)",
+            "CPU PSI some avg60=60.0 (>= 50)",
+            HealthAssessor.Advice,
+            HealthAssessor.DiskAdvice,
+            HealthAssessor.CpuAdvice,
+        ], a.Reasons);
+    }
+
+    [Fact]
+    public void Cpu_does_not_soften_a_critical_status()
+    {
+        var a = A(Make(availablePct: 5, cpuSome10: 90, cpuSome60: 90), CpuWarnOn);
+        Assert.Equal(HealthStatus.Critical, a.Status);
+        Assert.Contains(HealthAssessor.CpuAdvice, a.Reasons);
+    }
 }

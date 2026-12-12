@@ -12,12 +12,15 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
     public MemInfo? Memory() => Parse("proc/meminfo", MemInfoParser.Parse);
 
     public PressureInfo Pressure() => new(
-        Parse("proc/pressure/cpu", PsiParser.Parse),
+        CpuPressure(),
         MemoryPressure(),
         IoPressure());
 
     /// <summary>Reads only /proc/pressure/memory (what the monitor needs every tick).</summary>
     public PsiResource? MemoryPressure() => Parse("proc/pressure/memory", PsiParser.Parse);
+
+    /// <summary>Reads only /proc/pressure/cpu (the monitor reads it every tick).</summary>
+    public PsiResource? CpuPressure() => Parse("proc/pressure/cpu", PsiParser.Parse);
 
     /// <summary>Reads only /proc/pressure/io (the monitor reads it every tick).</summary>
     public PsiResource? IoPressure() => Parse("proc/pressure/io", PsiParser.Parse);

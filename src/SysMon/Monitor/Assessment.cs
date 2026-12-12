@@ -9,4 +9,7 @@ public sealed record Assessment(
 
     /// <summary>An IO PSI reason is among <see cref="Reasons"/>.</summary>
     public bool IoWarning { get; init; }
+
+    /// <summary>A CPU PSI reason is among <see cref="Reasons"/>.</summary>
+    public bool CpuWarning { get; init; }
 }

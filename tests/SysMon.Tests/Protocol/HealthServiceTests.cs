@@ -210,6 +210,54 @@ public sealed class HealthServiceTests
         Assert.Equal([HeldWarn, HealthAssessor.DiskAdvice], rig.Health.Check().Reasons);
     }
 
+    private static Sample CpuWarn() => SampleBuilder.Make(cpuSome10: 90, cpuSome60: 70);
+
+    [Fact]
+    public void Held_cpu_warn_with_calm_fresh_sample_carries_cpu_advice_only()
+    {
+        using var rig = new TestRig(calmRoot: true, monitorScript: [CpuWarn(), SampleBuilder.Make()], ticks: 2,
+            thresholds: SampleBuilder.CpuWarnOn);
+        var report = rig.Health.Check();
+        Assert.Equal(HealthStatus.Warn, report.Status);
+        Assert.Equal([HeldWarn, HealthAssessor.CpuAdvice], report.Reasons);
+    }
+
+    [Fact]
+    public void Combine_puts_cpu_advice_last_in_canonical_order()
+    {
+        var fresh = HealthAssessor.Assess(SampleBuilder.Make(cpuSome10: 0, cpuSome60: 60, disks: [SampleBuilder.Disk("/d", 8)]), SampleBuilder.CpuWarnOn);
+        var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical,
+            [HealthAssessor.CpuAdvice, HealthAssessor.Advice]);
+        Assert.Equal(
+        [
+            "disk /d available 8.0% (< 10%)",
+            "CPU PSI some avg60=60.0 (>= 50)",
+            "recovering: status held at critical until 5 calmer samples",
+            HealthAssessor.Advice,
+            HealthAssessor.DiskAdvice,
+            HealthAssessor.CpuAdvice,
+        ], reasons);
+    }
+
+    [Fact]
+    public void Payload_carries_psi_cpu_and_the_cpu_note()
+    {
+        var sample = SampleBuilder.Make(cpuSome10: 84, cpuSome60: 20);
+        var a = HealthAssessor.Assess(sample, Thresholds.Default);
+        var report = new HealthReport(a.Status, a.Status, null, a.Reasons, sample, a.Notes);
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.HealthPayload.Write(w, report)));
+        var root = d.RootElement;
+        Assert.Equal("ok", root.GetProperty("status").GetString());
+        Assert.Equal(84.0, root.GetProperty("psi_cpu").GetProperty("some").GetProperty("avg10").GetDouble());
+        Assert.Equal("CPU PSI some avg10=84.0 (>= 50): runnable tasks are waiting for CPU",
+            Assert.Single(root.GetProperty("notes").EnumerateArray()).GetString());
+
+        var none = SampleBuilder.Make();
+        using var d2 = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.HealthPayload.Write(w,
+            new HealthReport(HealthStatus.Ok, HealthStatus.Ok, null, [], none))));
+        Assert.Equal(JsonValueKind.Null, d2.RootElement.GetProperty("psi_cpu").ValueKind);
+    }
+
     [Fact]
     public void Combine_adds_held_advice_to_fresh_advice_in_canonical_order_without_duplicates()
     {

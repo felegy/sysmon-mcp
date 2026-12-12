@@ -11,6 +11,7 @@ public sealed class HealthTool(HealthService health) : ITool
     public string Description =>
         "Overall memory health of this machine: status (ok, warn, critical), the reasons, a memory summary and memory pressure. "
         + "IO pressure only counts while a disk is congested (disk_queue_depth >= io_queue_min or disk_busy_pct >= io_busy_min); otherwise io_psi_without_disk_activity is true and a note explains it. "
+        + "Host CPU pressure is a note by default (avg10 at or above cpu_note); it warns only if cpu_warn is set (opt-in) and the sustained avg60 stays at or above it, and never makes the status critical (a note appears when avg10 reaches cpu_note). "
         + "Call this first, and before starting heavy parallel work.";
 
     public string InputSchema => Schemas.NoArgs;
