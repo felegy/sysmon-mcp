@@ -29,7 +29,10 @@ public sealed class HealthService(
     public HealthReport Check()
     {
         var sample = sampler.Take(freshDisks: true);
-        var fresh = HealthAssessor.Assess(sample, thresholds, monitor?.Current?.IoWarnActive ?? false);
+        var current = monitor?.Current;
+        RamFall? span = sample.Memory is { } mem ? monitor?.RamTrend.Span(sample.At, mem.AvailablePct) : null;
+        var fresh = HealthAssessor.Assess(sample, thresholds, current?.IoWarnActive ?? false,
+            current?.RamActive ?? HealthStatus.Ok, current?.SwapWarnActive ?? false, span);
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 

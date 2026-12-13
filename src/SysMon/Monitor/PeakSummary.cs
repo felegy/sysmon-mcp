@@ -16,4 +16,5 @@ public sealed record PeakSummary(
     string? MinDiskMount = null,
     IReadOnlyList<ContainerPeak>? Containers = null,
     double? MinDockerDataAvailablePct = null,
-    double? MaxPsiCpuSomeAvg10 = null);
+    double? MaxPsiCpuSomeAvg10 = null,
+    double? MaxRamDropPp = null);

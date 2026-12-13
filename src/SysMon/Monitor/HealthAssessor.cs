@@ -16,16 +16,30 @@ public static class HealthAssessor
     public const string CpuAdvice =
         "reduce parallel CPU-heavy work (make -j, test workers, parallel builds)";
 
-    public static bool IsAdvice(string reason) => reason is Advice or IoAdvice or DiskAdvice or CpuAdvice;
+    public const string RamDropAdvice =
+        "RAM is falling fast: reduce parallel containers/jobs and do not start memory-heavy work until it levels off";
+
+    public static bool IsAdvice(string reason) => reason is Advice or RamDropAdvice or IoAdvice or DiskAdvice or CpuAdvice;
 
     /// <param name="ioWarnActive">
     /// An IO warning is already in effect (see <see cref="HealthSnapshot.IoWarnActive"/>). Only then may the avg60 rule keep
     /// it; without it only the avg10 rule can start an IO warning. Callers without monitor state pass false.
     /// </param>
-    public static Assessment Assess(Sample sample, Thresholds t, bool ioWarnActive = false)
+    /// <param name="ramActive">
+    /// The RAM level in effect (see <see cref="HealthSnapshot.RamActive"/>): while it is set, RAM below its threshold plus
+    /// the band is not calmer. Callers without monitor state pass ok.
+    /// </param>
+    /// <param name="swapWarnActive">Same for swap (see <see cref="HealthSnapshot.SwapWarnActive"/>).</param>
+    /// <param name="ramSpan">
+    /// The recent fall of RAM available (see <see cref="RamTrend.Span"/>); null if there is too little history. Without it
+    /// the fast-drop rule is silent.
+    /// </param>
+    public static Assessment Assess(Sample sample, Thresholds t, bool ioWarnActive = false,
+        HealthStatus ramActive = HealthStatus.Ok, bool swapWarnActive = false, RamFall? ramSpan = null)
     {
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
+        var notes = new List<string>();
 
         bool memory, io = false, disk = false, cpu = false;
 
@@ -35,16 +49,65 @@ public static class HealthAssessor
             reasons.Add(reason);
         }
 
+        var hold = HealthStatus.Ok;
+        var ramLevel = HealthStatus.Ok;
+        var swapLevel = false;
+        string? dropReason = null;
         if (sample.Memory is { } mem)
         {
             var avail = mem.AvailablePct;
             if (avail < t.RamCritPct)
+            {
                 Raise(HealthStatus.Critical, $"RAM available {Down(avail)}% (< {Thresholds.Fmt(t.RamCritPct)}%)");
+                ramLevel = HealthStatus.Critical;
+            }
             else if (avail < t.RamWarnPct)
+            {
                 Raise(HealthStatus.Warn, $"RAM available {Down(avail)}% (< {Thresholds.Fmt(t.RamWarnPct)}%)");
+                ramLevel = HealthStatus.Warn;
+            }
+            else if (t.RamDropPp > 0 && ramSpan is { } fall && fall.DropPp >= t.RamDropPp
+                && (avail - t.RamWarnPct) / fall.RatePerSecond <= t.RamDropHorizonS)
+            {
+                // Still above ram_warn, but falling so fast that it gets there within ram_drop_horizon_s: warn early.
+                var eta = Math.Max(1, Math.Ceiling((avail - t.RamWarnPct) / fall.RatePerSecond));
+                dropReason = $"RAM available {Down(avail)}% falling {One(fall.RatePerSecond)} pp/s "
+                    + $"(\u2212{Thresholds.Fmt(Math.Round(fall.DropPp))} pp in {Thresholds.Fmt(Math.Round(fall.Seconds))} s), "
+                    + $"reaches {Thresholds.Fmt(t.RamWarnPct)}% in ~{Thresholds.Fmt(eta)} s";
+            }
 
-            if (mem.SwapFreePct is { } swap && swap < t.SwapWarnPct)
-                Raise(HealthStatus.Warn, $"swap free {Down(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)");
+            // The band: a level that is in effect is only left when RAM is at least threshold + band, so a reading that
+            // bounces around the threshold does not flap. The status stays the honest one; only the hysteresis sees the hold.
+            if (ramActive == HealthStatus.Critical && t.RamBand > 0 && avail >= t.RamCritPct && avail < t.RamCritPct + t.RamBand)
+            {
+                hold = HealthStatus.Critical;
+                ramLevel = HealthStatus.Critical;
+                notes.Add($"RAM available {Down(avail)}% is within {Thresholds.Fmt(t.RamBand)} pp of ram_crit "
+                    + $"({Thresholds.Fmt(t.RamCritPct)}%): not counted as recovered yet");
+            }
+            else if (ramActive >= HealthStatus.Warn && t.RamBand > 0 && avail >= t.RamWarnPct && avail < t.RamWarnPct + t.RamBand)
+            {
+                hold = HealthStatus.Warn;
+                ramLevel = HealthStatus.Warn;
+                notes.Add($"RAM available {Down(avail)}% is within {Thresholds.Fmt(t.RamBand)} pp of ram_warn "
+                    + $"({Thresholds.Fmt(t.RamWarnPct)}%): not counted as recovered yet");
+            }
+
+            if (mem.SwapFreePct is { } swap)
+            {
+                if (swap < t.SwapWarnPct)
+                {
+                    Raise(HealthStatus.Warn, $"swap free {Down(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)");
+                    swapLevel = true;
+                }
+                else if (swapWarnActive && t.SwapBand > 0 && swap < t.SwapWarnPct + t.SwapBand)
+                {
+                    if (hold < HealthStatus.Warn) hold = HealthStatus.Warn;
+                    swapLevel = true;
+                    notes.Add($"swap free {Down(swap)}% is within {Thresholds.Fmt(t.SwapBand)} pp of swap_warn "
+                        + $"({Thresholds.Fmt(t.SwapWarnPct)}%): not counted as recovered yet");
+                }
+            }
         }
         else
         {
@@ -59,6 +122,7 @@ public static class HealthAssessor
 
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
         memory = status != HealthStatus.Ok;
+        if (dropReason is not null) Raise(HealthStatus.Warn, dropReason);
 
         // IO PSI counts waiting tasks, and a task parked in io_uring (terminals, editors, runtimes) counts as stalled even
         // while every disk is idle. So the PSI condition only raises the warning while a block device is really congested:
@@ -72,7 +136,6 @@ public static class HealthAssessor
         // sustained heavy load, measured about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping.
         // The avg60 rule only keeps a warning that is already in effect (ioWarnActive); it never starts one, otherwise a
         // decaying avg60 plus a blip of background disk activity would re-arm the warning right after it cleared.
-        var notes = new List<string>();
         var ioWithoutDisk = false;
         if (sample.IoPressure?.Full is { } ioFull)
         {
@@ -151,10 +214,11 @@ public static class HealthAssessor
         }
 
         if (memory) reasons.Add(Advice);
+        else if (dropReason is not null) reasons.Add(RamDropAdvice);
         if (io) reasons.Add(IoAdvice);
         if (disk) reasons.Add(DiskAdvice);
         if (cpu) reasons.Add(CpuAdvice);
-        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io, CpuWarning = cpu };
+        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io, CpuWarning = cpu, RamLevel = ramLevel, SwapWarning = swapLevel, Hold = hold };
     }
 
     // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:

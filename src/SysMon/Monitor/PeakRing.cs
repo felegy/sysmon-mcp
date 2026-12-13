@@ -14,7 +14,8 @@ public readonly record struct PeakSample(
     double? DiskMinAvailPct = null,
     string? DiskMinMount = null,
     double? DockerDataMinAvailPct = null,
-    double? CpuSomeAvg10 = null);
+    double? CpuSomeAvg10 = null,
+    double? RamDropPp = null);
 
 /// <summary>Fixed-size circular buffers of samples and transitions. Thread-safe (one writer, many readers).</summary>
 public sealed class PeakRing
@@ -45,7 +46,8 @@ public sealed class PeakRing
         return (int)Math.Clamp(n, 60, 20000);
     }
 
-    public void Add(Sample sample, HealthStatus raw)
+    /// <param name="ramDropPp">The fall in RAM available over the drop window at this sample; null if there is too little history.</param>
+    public void Add(Sample sample, HealthStatus raw, double? ramDropPp = null)
     {
         var mem = sample.Memory;
         double? diskMin = null;
@@ -75,7 +77,8 @@ public sealed class PeakRing
             diskMin,
             diskMount,
             dockerMin,
-            sample.CpuPressure?.Some?.Avg10);
+            sample.CpuPressure?.Some?.Avg10,
+            ramDropPp);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -100,7 +103,7 @@ public sealed class PeakRing
         var from = now - window;
 
         int count = 0;
-        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null, maxCpu = null;
+        double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null, maxCpu = null, maxDrop = null;
         string? minDiskMount = null;
         var worst = HealthStatus.Ok;
         long? firstOom = null, lastOom = null;
@@ -122,6 +125,7 @@ public sealed class PeakRing
                 if (s.PsiFullAvg10 is { } f && (maxFull is null || f > maxFull)) maxFull = f;
                 if (s.IoFullAvg10 is { } io && (maxIo is null || io > maxIo)) maxIo = io;
                 if (s.CpuSomeAvg10 is { } cp && (maxCpu is null || cp > maxCpu)) maxCpu = cp;
+                if (s.RamDropPp is { } rd && (maxDrop is null || rd > maxDrop)) maxDrop = rd;
                 if (s.DiskMinAvailPct is { } dk && (minDisk is null || dk < minDisk))
                 {
                     minDisk = dk;
@@ -161,6 +165,7 @@ public sealed class PeakRing
             minDiskMount,
             Containers.Summarize(window, now, 10),
             minDocker,
-            maxCpu);
+            maxCpu,
+            maxDrop);
     }
 }

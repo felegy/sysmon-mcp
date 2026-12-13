@@ -19,6 +19,10 @@ public sealed class HealthMonitor(
     private readonly Hysteresis _hysteresis = new(calmSamplesRequired);
     private volatile HealthSnapshot? _current;
     private IReadOnlyList<string> _heldAdvice = [];
+    private readonly RamTrend _ramTrend = new(TimeSpan.FromSeconds(thresholds.RamDropWindowS));
+
+    /// <summary>The recent RAM history behind the fast-drop rule; the health tool reads it for its fresh sample.</summary>
+    public RamTrend RamTrend => _ramTrend;
 
     /// <summary>Latest published snapshot; null before the first successful tick.</summary>
     public HealthSnapshot? Current => _current;
@@ -40,17 +44,26 @@ public sealed class HealthMonitor(
         try
         {
             var s = sample();
-            var raw = HealthAssessor.Assess(s, thresholds, _current?.IoWarnActive ?? false);
-            peaks.Add(s, raw.Status);
+            var now = time.GetUtcNow();
+            RamFall? span = null;
+            if (s.Memory is { } mem)
+            {
+                span = _ramTrend.Span(now, mem.AvailablePct);
+                _ramTrend.Add(now, mem.AvailablePct);
+            }
+            var cur = _current;
+            var raw = HealthAssessor.Assess(s, thresholds, cur?.IoWarnActive ?? false,
+                cur?.RamActive ?? HealthStatus.Ok, cur?.SwapWarnActive ?? false, span);
+            peaks.Add(s, raw.Status, span?.DropPp);
             containers?.Observe(s.At);
 
             var before = _hysteresis.Current;
-            var changed = _hysteresis.Step(raw.Status);
+            var changed = _hysteresis.Step(raw.Held);
             var effective = _hysteresis.Current;
             if (effective == HealthStatus.Ok) _heldAdvice = [];
             else if (raw.Status != HealthStatus.Ok && raw.Status >= effective)
                 _heldAdvice = raw.Reasons.Where(HealthAssessor.IsAdvice).ToList();
-            var snapshot = new HealthSnapshot(s, raw, effective, time.GetUtcNow()) { HeldAdvice = _heldAdvice };
+            var snapshot = new HealthSnapshot(s, raw, effective, now) { HeldAdvice = _heldAdvice };
 
             if (changed)
             {
