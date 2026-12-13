@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 
 namespace SysMon.Metrics;
 
@@ -7,18 +9,45 @@ public sealed class ProcFs(string root = "/")
 {
     private readonly string _root = root;
 
-    /// <summary>File content, or null if it cannot be read (missing, vanished PID, no permission).</summary>
+    /// <summary>
+    /// File content, or null if it cannot be read (missing, vanished PID, no permission). Reads through a pooled byte
+    /// buffer (a /proc file reports size 0, so it is read until EOF) so that the only allocation is the result string;
+    /// File.ReadAllText costs about 15 KB of stream and reader buffers per call, which dominated the monitor's garbage.
+    /// </summary>
     public string? ReadText(string relativePath)
     {
+        byte[]? buffer = null;
         try
         {
-            return File.ReadAllText(Path.Combine(_root, relativePath.TrimStart('/')));
+            using var handle = File.OpenHandle(Path.Combine(_root, relativePath.TrimStart('/')), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            buffer = ArrayPool<byte>.Shared.Rent(InitialBuffer);
+            var length = 0;
+            while (true)
+            {
+                if (length == buffer.Length)
+                {
+                    var bigger = ArrayPool<byte>.Shared.Rent(buffer.Length * 2);
+                    buffer.AsSpan(0, length).CopyTo(bigger);
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = bigger;
+                }
+                var read = RandomAccess.Read(handle, buffer.AsSpan(length), length);
+                if (read == 0) break;
+                length += read;
+            }
+            return Encoding.UTF8.GetString(buffer, 0, length);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
+        finally
+        {
+            if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
+
+    private const int InitialBuffer = 8192;
 
     /// <summary>Numeric entries of /proc, i.e. the PIDs.</summary>
     public IEnumerable<int> Pids()

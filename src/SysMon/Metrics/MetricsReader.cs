@@ -9,6 +9,9 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
     private const int MinTop = 1;
     private const int MaxTop = 50;
 
+    /// <summary>The server's own VmRSS and VmHWM (only /proc/self/status; never cmdline or environ); null if unreadable.</summary>
+    public ServerMemory? OwnMemory() => Parse("proc/self/status", ServerMemoryParser.Parse);
+
     public MemInfo? Memory() => Parse("proc/meminfo", MemInfoParser.Parse);
 
     public PressureInfo Pressure() => new(

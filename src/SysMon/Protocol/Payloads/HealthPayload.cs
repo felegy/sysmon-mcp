@@ -81,6 +81,9 @@ public static class HealthPayload
         }
         w.WriteEndArray();
 
+        PayloadUtil.Number(w, "server_rss_mib", report.Sample.Server is { } sv ? sv.RssBytes / (1024.0 * 1024.0) : null, 1);
+        PayloadUtil.Number(w, "server_rss_peak_mib", report.Sample.Server is { } sp ? sp.PeakBytes / (1024.0 * 1024.0) : null, 1);
+
         w.WriteString("sampled_at", PayloadUtil.Iso(report.Sample.At));
         w.WriteEndObject();
     }

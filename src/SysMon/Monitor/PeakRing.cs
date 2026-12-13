@@ -15,7 +15,8 @@ public readonly record struct PeakSample(
     string? DiskMinMount = null,
     double? DockerDataMinAvailPct = null,
     double? CpuSomeAvg10 = null,
-    double? RamDropPp = null);
+    double? RamDropPp = null,
+    long? ServerRssBytes = null);
 
 /// <summary>Fixed-size circular buffers of samples and transitions. Thread-safe (one writer, many readers).</summary>
 public sealed class PeakRing
@@ -78,7 +79,8 @@ public sealed class PeakRing
             diskMount,
             dockerMin,
             sample.CpuPressure?.Some?.Avg10,
-            ramDropPp);
+            ramDropPp,
+            sample.Server?.RssBytes);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -104,6 +106,7 @@ public sealed class PeakRing
 
         int count = 0;
         double? minPct = null, minBytes = null, minSwap = null, maxSome = null, maxFull = null, maxIo = null, minDisk = null, minDocker = null, maxCpu = null, maxDrop = null;
+        long? maxServerRss = null;
         string? minDiskMount = null;
         var worst = HealthStatus.Ok;
         long? firstOom = null, lastOom = null;
@@ -126,6 +129,7 @@ public sealed class PeakRing
                 if (s.IoFullAvg10 is { } io && (maxIo is null || io > maxIo)) maxIo = io;
                 if (s.CpuSomeAvg10 is { } cp && (maxCpu is null || cp > maxCpu)) maxCpu = cp;
                 if (s.RamDropPp is { } rd && (maxDrop is null || rd > maxDrop)) maxDrop = rd;
+                if (s.ServerRssBytes is { } sr && (maxServerRss is null || sr > maxServerRss)) maxServerRss = sr;
                 if (s.DiskMinAvailPct is { } dk && (minDisk is null || dk < minDisk))
                 {
                     minDisk = dk;
@@ -166,6 +170,7 @@ public sealed class PeakRing
             Containers.Summarize(window, now, 10),
             minDocker,
             maxCpu,
-            maxDrop);
+            maxDrop,
+            maxServerRss / (1024.0 * 1024.0));
     }
 }

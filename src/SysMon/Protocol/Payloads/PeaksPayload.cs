@@ -22,6 +22,7 @@ public static class PeaksPayload
         if (s.MinDiskMount is null) w.WriteNull("min_disk_mount");
         else w.WriteString("min_disk_mount", s.MinDiskMount);
         PayloadUtil.Number(w, "min_docker_data_avail_pct", s.MinDockerDataAvailablePct);
+        PayloadUtil.Number(w, "max_server_rss_mib", s.MaxServerRssMib, 1);
         w.WriteString("worst_status", s.WorstStatus.ToWire());
         PayloadUtil.Long(w, "kernel_oom_kills", s.KernelOomKills);
         w.WriteStartArray("containers");
