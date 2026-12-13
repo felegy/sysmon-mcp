@@ -1135,6 +1135,53 @@ To measure a client (again), run this on the VM, once per client:
    `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp` must not return a permission error.
 6. Write the values into the table.
 
+## Testing from the command line
+
+A running service can be called with `curl` and `jq`, without an MCP client. The modern era (`2026-07-28`) is stateless,
+so every call is one `curl`. It needs the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`,
+and the `_meta` fragment in `params`.
+
+```bash
+URL=http://127.0.0.1:8765/mcp
+MV=2026-07-28
+META='"_meta":{"io.modelcontextprotocol/protocolVersion":"'$MV'","io.modelcontextprotocol/clientCapabilities":{}}'
+# only if the service has a SYSMON_TOKEN: the hook token file holds the same token (see "Installing the hooks")
+TOKEN=$(cat /usr/local/etc/sysmon-mcp-hook.token)   # or: TOKEN=$(sudo cat ...)
+```
+
+Never echo the token or paste it into a shared log; reading it from the file keeps it out of the shell history.
+A small helper, `mcp <tool> [arguments-json]`, prints the tool result:
+
+```bash
+mcp() {
+  local tool=$1 args=${2:-'{}'}
+  curl -sS "$URL" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/call' -H "Mcp-Name: $tool" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'"$tool"'","arguments":'"$args"','"$META"'}}' \
+    | jq '.result.structuredContent // .error // .result'
+}
+```
+
+```bash
+curl -sS "$URL" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{'"$META"'}}' | jq -r '.result.tools[].name'
+mcp health | jq '{status, reasons, notes, server_rss_mib, last_kill_at}'
+mcp top_memory_processes '{"n":5}'
+mcp containers '{"limit":50}' | jq '.containers[] | select(.oom_kills > 0)'
+mcp earlyoom | jq '{journal, kernel_journal, kills: [.kills[] | {at, killer, name, constraint, memory_max_mib}]}'
+mcp peaks '{"window_s":3600}' | jq '{worst_status, max_ram_drop_pp, max_server_rss_mib, kernel_oom_kills}'
+mcp events '{"kind":"kill","limit":20}' | jq '{persistent, kills: [.events[].kill.name]}'
+/usr/local/bin/sysmon-mcp --version
+```
+
+The full guide covers the examples for all eleven tools, a check of a container memory-limit (memcg) kill by the
+kernel OOM killer, a manual `--hook` run and the common errors (401, `-32020` header mismatch, connection refused):
+[`docs/curl-testing.md`](docs/curl-testing.md), or as one web page,
+[`docs/curl-testing.html`](docs/curl-testing.html) (download it and open it in a browser; it has no external
+resources and follows the light or dark setting).
+
 ## Agent guidance
 
 Add this to `AGENTS.md` / `CLAUDE.md` on agent VMs:

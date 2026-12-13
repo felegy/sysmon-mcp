@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Testing sysmon-mcp from the command line with curl</title>
+<style>
+:root { color-scheme: light dark; --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --code-bg: #f3f4f6; --border: #d1d9e0; --link: #0550ae; --accent: #0969da; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171c; --fg: #e3e7ec; --muted: #9aa5b1; --code-bg: #1f242c; --border: #38404b; --link: #79b8ff; --accent: #58a6ff; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 52rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 1rem; }
+h2 { font-size: 1.45rem; margin: 2.5rem 0 0.75rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--border); }
+h3 { font-size: 1.1rem; margin: 1.75rem 0 0.5rem; }
+a { color: var(--link); }
+p, ol { margin: 0.75rem 0; }
+.toc-title { margin-bottom: 0.25rem; font-weight: 600; }
+ol { padding-left: 1.6rem; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.875rem; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.85rem 1rem; overflow-x: auto; line-height: 1.45; margin: 0.9rem 0; }
+pre code { background: none; padding: 0; white-space: pre; }
+table { border-collapse: collapse; width: 100%; margin: 1rem 0; display: block; overflow-x: auto; }
+th, td { border: 1px solid var(--border); padding: 0.45rem 0.7rem; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); }
+:target { scroll-margin-top: 1rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Testing sysmon-mcp from the command line with curl</h1>
+<p>This guide calls a running sysmon-mcp over HTTP with <code>curl</code> and <code>jq</code>, without an MCP client. Every command was run against the published binary. All calls use the modern protocol era (<code>2026-07-28</code>), which is stateless: there is no <code>initialize</code> handshake and no session, so each call is one <code>curl</code>. The same guide as a single web page: <a href="curl-testing.html"><code>curl-testing.html</code></a>. The short version is in the <a href="../README.md#testing-from-the-command-line">README</a>.</p>
+<p class="toc-title">Contents:</p>
+<ol><li><a href="#1-setup">Setup</a></li><li><a href="#2-discovery-serverdiscover-and-toolslist">Discovery: <code>server/discover</code> and <code>tools/list</code></a></li><li><a href="#3-a-raw-toolscall-and-the-mcp-helper">A raw <code>tools/call</code> and the <code>mcp</code> helper</a></li><li><a href="#4-an-example-for-every-tool">An example for every tool</a></li><li><a href="#5-the-version-of-the-binary">The version of the binary</a></li><li><a href="#6-checking-a-container-memory-limit-kill">Checking a container memory-limit kill</a></li><li><a href="#7-checking-a-client-hook-by-hand">Checking a client hook by hand</a></li><li><a href="#8-common-errors">Common errors</a></li></ol>
+<h2 id="1-setup">1. Setup</h2>
+<p>You need <code>curl</code> and <code>jq</code>, and a service that listens on TCP (the default is <code>tcp://127.0.0.1:8765</code>). For a Unix socket add <code>--unix-socket /run/sysmon/sysmon.sock</code> to every <code>curl</code> and use <code>http://localhost/mcp</code> as the URL.</p>
+<pre><code>URL=http://127.0.0.1:8765/mcp
+MV=2026-07-28</code></pre>
+<p>If the service has a token (<code>SYSMON_TOKEN</code> in the service's environment file, for example <code>/usr/local/etc/sysmon-mcp.env</code>, which only root can read), every request must send it as a bearer token. The hook token file <code>/usr/local/etc/sysmon-mcp-hook.token</code> holds that same token alone (owner <code>root</code>, group the agents' group, mode <code>0640</code>); it must match the server's <code>SYSMON_TOKEN</code>. Read it into a variable without printing it:</p>
+<pre><code># you are in the token file's group:
+TOKEN=$(cat /usr/local/etc/sysmon-mcp-hook.token)
+# otherwise:
+TOKEN=$(sudo cat /usr/local/etc/sysmon-mcp-hook.token)</code></pre>
+<p>If the service has no token, no <code>Authorization</code> header is needed: drop that line from the commands below.</p>
+<p>Never <code>echo "$TOKEN"</code>, and do not paste a command line with the token typed out into a shared log, a chat or a ticket. A token typed on the command line lands in the shell history and in the process list. Reading it into a variable from the file avoids both. <code>set +o history</code> (bash) or <code>unset HISTFILE</code> keeps an interactive session out of the history file.</p>
+<p>The <code>_meta</code> fragment every modern request carries in its <code>params</code>:</p>
+<pre><code>META='"_meta":{"io.modelcontextprotocol/protocolVersion":"'$MV'","io.modelcontextprotocol/clientCapabilities":{}}'</code></pre>
+<p>Besides the body, the modern era needs these headers, and the server compares them with the body: <code>MCP-Protocol-Version</code> (equal to the <code>_meta</code> version), <code>Mcp-Method</code> (equal to the JSON-RPC method) and, for <code>tools/call</code>, <code>Mcp-Name</code> (equal to the tool name in the body).</p>
+<h2 id="2-discovery-serverdiscover-and-toolslist">2. Discovery: <code>server/discover</code> and <code>tools/list</code></h2>
+<pre><code>curl -sS "$URL" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: server/discover' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{'"$META"'}}' | jq .</code></pre>
+<p>The result lists <code>supportedVersions</code>, the server name and version, and its <code>instructions</code>. To see only the versions: append <code>| jq '.result.supportedVersions'</code> instead of <code>| jq .</code>.</p>
+<pre><code>curl -sS "$URL" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{'"$META"'}}' | jq -r '.result.tools[].name'</code></pre>
+<p>This prints the 11 tool names (<code>health</code>, <code>memory</code>, <code>pressure</code>, <code>zram</code>, <code>load</code>, <code>top_memory_processes</code>, <code>containers</code>, <code>disk</code>, <code>earlyoom</code>, <code>peaks</code>, <code>events</code>, in the server's order). Use <code>jq '.result.tools[] | {name, inputSchema}'</code> to see the arguments.</p>
+<h2 id="3-a-raw-toolscall-and-the-mcp-helper">3. A raw <code>tools/call</code> and the <code>mcp</code> helper</h2>
+<p>A raw call of <code>health</code>. Note <code>Mcp-Name: health</code> next to <code>"name":"health"</code>:</p>
+<pre><code>curl -sS "$URL" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/call' -H 'Mcp-Name: health' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"health","arguments":{},'"$META"'}}' \
+  | jq '.result.structuredContent'</code></pre>
+<p>The tool result is in <code>.result.structuredContent</code> (and as text in <code>.result.content[0].text</code>). A protocol error is in <code>.error</code>. A tool that fails has <code>.result.isError == true</code> and no <code>structuredContent</code>; the helper then prints <code>.result</code>.</p>
+<p>A shell function removes the repetition. Put it in your shell (bash or zsh) after the setup variables:</p>
+<pre><code>mcp() {  # mcp &lt;tool&gt; [arguments-json]
+  local tool=$1 args=${2:-'{}'}
+  curl -sS "$URL" \
+    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/call' -H "Mcp-Name: $tool" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'"$tool"'","arguments":'"$args"','"$META"'}}' \
+    | jq '.result.structuredContent // .error // .result'
+}</code></pre>
+<p><code>mcp health</code> is now the same call as above. The arguments are a JSON object in single quotes, for example <code>mcp peaks '{"window_s":600}'</code>.</p>
+<h2 id="4-an-example-for-every-tool">4. An example for every tool</h2>
+<p>The arguments are the ones in the server's input schemas (<code>tools/list</code> shows them). A number out of range is clamped. A wrong <code>sort</code> or <code>kind</code> is a tool error.</p>
+<h3 id="health">health</h3>
+<pre><code>mcp health
+mcp health | jq '{status, reasons, notes}'
+mcp health | jq '{server_rss_mib, server_rss_peak_mib, last_kill_at}'</code></pre>
+<p><code>server_rss_mib</code> and <code>server_rss_peak_mib</code> are the server's own resident memory and its peak (MiB). <code>last_kill_at</code> is the timestamp of the newest earlyoom or kernel OOM kill the journal followers know, or <code>null</code>. <code>notes</code> are informational lines that never change the status.</p>
+<h3 id="memory-pressure-zram-load">memory, pressure, zram, load</h3>
+<pre><code>mcp memory
+mcp pressure
+mcp zram
+mcp load</code></pre>
+<h3 id="topmemoryprocesses-n-1-to-50-default-10">top_memory_processes (<code>n</code>, 1 to 50, default 10)</h3>
+<pre><code>mcp top_memory_processes '{"n":5}'
+mcp top_memory_processes '{"n":20}' | jq -r '.processes[] | "\(.rss_mib)\t\(.name)\t\(.container_id // "-")"'</code></pre>
+<h3 id="containers-limit-1-to-50-default-20-sort-memory-cpu-or-io">containers (<code>limit</code>, 1 to 50, default 20; <code>sort</code>: <code>memory</code>, <code>cpu</code> or <code>io</code>)</h3>
+<pre><code>mcp containers '{"limit":5,"sort":"cpu"}'
+mcp containers '{"limit":50}' | jq -r '.containers[] | "\(.id)\t\(.memory_current_mib) MiB\tmax \(.memory_max_mib)\toom_kills \(.oom_kills)"'
+mcp containers '{"limit":50}' | jq '.containers[] | select(.oom_kills &gt; 0)'</code></pre>
+<p>On a machine without containers the list is empty and <code>note</code> says why.</p>
+<h3 id="disk">disk</h3>
+<pre><code>mcp disk
+mcp disk | jq -r '.mounts[] | "\(.mount)\t\(.avail_pct)% free\t\(.fs_type)"'</code></pre>
+<h3 id="earlyoom">earlyoom</h3>
+<pre><code>mcp earlyoom
+mcp earlyoom | jq '{active, journal, kernel_journal, kernel_oom_kill_total}'
+mcp earlyoom | jq '.kills[] | {at, killer, name, rss_mib, constraint, memory_max_mib, container_id}'</code></pre>
+<p><code>journal</code> and <code>kernel_journal</code> tell where the kill list came from: <code>following</code>, <code>read</code>, <code>unreadable</code> or <code>absent</code>. If either is <code>unreadable</code> or <code>absent</code>, an empty <code>kills</code> does not mean there were no kills. <code>killer</code> is <code>earlyoom</code> or <code>kernel</code>; <code>constraint</code> (<code>memcg</code> or <code>global</code>) and <code>memory_max_mib</code> are set for kernel kills.</p>
+<h3 id="peaks-windows-1-to-3600-default-300">peaks (<code>window_s</code>, 1 to 3600, default 300)</h3>
+<pre><code>mcp peaks '{"window_s":600}'
+mcp peaks '{"window_s":3600}' | jq '{worst_status, min_ram_available_pct, max_ram_drop_pp, max_server_rss_mib, kernel_oom_kills}'
+mcp peaks '{"window_s":3600}' | jq '.containers[] | select(.oom_kills &gt; 0)'</code></pre>
+<h3 id="events-windows-1-to-172800-default-86400-kind-status-kill-or-all-limit-1-to-500-default-50">events (<code>window_s</code>, 1 to 172800, default 86400; <code>kind</code>: <code>status</code>, <code>kill</code> or <code>all</code>; <code>limit</code>, 1 to 500, default 50)</h3>
+<pre><code>mcp events '{"limit":10}'
+mcp events '{"limit":1}' | jq '{persistent, retention_s, count: (.events | length), dropped_total}'
+mcp events '{"kind":"status","window_s":3600}' | jq -r '.events[] | "\(.at)  \(.from) -&gt; \(.to)"'
+mcp events '{"kind":"kill","limit":20}' | jq '.events[] | {at, killer: .kill.killer, name: .kill.name, constraint: .kill.constraint}'</code></pre>
+<p><code>persistent</code> is <code>true</code> when the events are kept in the state directory and survive a restart, and <code>false</code> when they are in memory only.</p>
+<h2 id="5-the-version-of-the-binary">5. The version of the binary</h2>
+<p>This is a plain call of the binary, not an MCP request:</p>
+<pre><code>/usr/local/bin/sysmon-mcp --version</code></pre>
+<p>It prints <code>sysmon-mcp &lt;version&gt;+&lt;commit&gt;</code> and exits 0. Use the path of your binary.</p>
+<h2 id="6-checking-a-container-memory-limit-kill">6. Checking a container memory-limit kill</h2>
+<p>This check makes the <strong>kernel OOM killer really run</strong>, but only inside the throwaway container: a process that allocates more than the container's 200 MiB limit is killed. It needs permission to run <code>docker</code> and a service that can read the kernel journal (<code>kernel_journal</code> is <code>following</code>). Nothing outside the container is affected.</p>
+<pre><code>docker run --rm --memory 200m --memory-swap 200m alpine:3.20 \
+  sh -c 'x=$(head -c 300000000 /dev/zero | tr "\0" a)'
+echo "exit $?"</code></pre>
+<p>The exit status is 137 (SIGKILL). Give the journal followers a second, then ask:</p>
+<pre><code>mcp earlyoom | jq '.kills[-1] | {at, killer, name, constraint, memory_max_mib, container_id}'
+mcp peaks '{"window_s":300}' | jq '{kernel_oom_kills, oom: [.containers[] | select(.oom_kills &gt; 0) | {id, oom_kills, memory_peak_mib}]}'
+mcp events '{"kind":"kill","limit":1}' | jq '.events[0].kill | {killer, constraint, memory_max_mib}'</code></pre>
+<p>Expect <code>killer: "kernel"</code>, <code>constraint: "memcg"</code>, <code>memory_max_mib: 200</code>, and the container with <code>oom_kills</code> of 1 or more in <code>peaks</code>. If <code>kills</code> is empty, check <code>kernel_journal</code>: when it is <code>absent</code> or <code>unreadable</code>, the service cannot see kernel messages (for example, no <code>journalctl</code>, or the service user may not read the journal). The kernel's own counters still move: <code>kernel_oom_kill_total</code> in <code>earlyoom</code> and <code>kernel_oom_kills</code> in <code>peaks</code> rise by one, but without the journal there is no victim, constraint or container in the lists.</p>
+<h2 id="7-checking-a-client-hook-by-hand">7. Checking a client hook by hand</h2>
+<p>The <code>--hook</code> mode is what Claude Code and Copilot CLI run around each tool call. You can feed it a sample event. It asks the running service for <code>health</code>, prints one JSON object or nothing, and <strong>always exits 0</strong>. A fresh <code>XDG_RUNTIME_DIR</code> gives it an empty hook state, so it neither reads nor changes the state of real agents:</p>
+<pre><code>HS=$(mktemp -d)
+printf '%s' '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' |
+  XDG_RUNTIME_DIR=$HS \
+  SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token \
+  SYSMON_LISTEN=tcp://127.0.0.1:8765 \
+  /usr/local/bin/sysmon-mcp --hook claude post-tool-use
+echo "exit $?"
+rm -r "$HS"</code></pre>
+<p>When the status is <code>ok</code> and no new kill happened, the output is empty and the exit status is 0. At <code>warn</code> or <code>critical</code> the output is one JSON object of the form <code>{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"..."}}</code>. A pre-hook (<code>pre-tool-use</code>) at <code>critical</code> denies a heavy command such as <code>docker run x</code> with <code>"permissionDecision":"deny"</code>. If the service is down or the token is wrong, the hook prints one line on stderr, nothing on stdout, and still exits 0. </p>
+<h2 id="8-common-errors">8. Common errors</h2>
+<table><thead><tr><th>Symptom</th><th>Cause and fix</th></tr></thead><tbody><tr><td>HTTP 401, the body is empty and <code>jq</code> prints nothing</td><td>The token is missing or wrong. Check <code>TOKEN</code> is set (<code>[ -n "$TOKEN" ] &amp;&amp; echo set</code>), and that the hook token file matches the service's <code>SYSMON_TOKEN</code>. Use <code>curl -i</code> to see the status line.</td></tr><tr><td>HTTP 400, error code <code>-32020</code></td><td>A header does not match the body: <code>Mcp-Method</code> differs from <code>method</code>, <code>Mcp-Name</code> differs from <code>params.name</code> (a typo, or the helper was called with another tool name), a header is missing, or <code>MCP-Protocol-Version</code> is sent without the <code>_meta</code> version.</td></tr><tr><td>HTTP 400, error code <code>-32022</code></td><td>The version is not supported. Use <code>MV=2026-07-28</code>.</td></tr><tr><td>HTTP 404, error code <code>-32601</code></td><td>Unknown method. Check the spelling (<code>tools/call</code>, <code>tools/list</code>, <code>server/discover</code>).</td></tr><tr><td><code>curl: (7) Failed to connect</code></td><td>The service is not running, or listens elsewhere. Check <code>systemctl status sysmon-mcp</code> and <code>SYSMON_LISTEN</code> (a Unix socket needs <code>--unix-socket</code>).</td></tr><tr><td>HTTP 403</td><td>The request has an <code>Origin</code> header; CLI clients do not send one.</td></tr><tr><td><code>.result.isError</code> is <code>true</code></td><td>The tool failed: read <code>.result.content[0].text</code>, for example an invalid <code>sort</code> value for <code>containers</code>. The helper prints <code>.result</code> in this case.</td></tr></tbody></table>
+<p>Legacy era: a request with neither the <code>MCP-Protocol-Version: 2026-07-28</code> header nor the <code>_meta</code> version is treated as legacy <code>2025-03-26</code>, which has no <code>structuredContent</code>. A <code>tools/call</code> without the modern markers therefore works, but its answer is only text in <code>.result.content[0].text</code>. Send the version header and the <code>_meta</code> fragment to get <code>structuredContent</code>.</p>
+</main>
+</body>
+</html>
