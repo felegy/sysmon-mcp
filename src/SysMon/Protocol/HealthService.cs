@@ -34,7 +34,7 @@ public sealed class HealthService(
         RamFall? span = sample.Memory is { } mem ? monitor?.RamTrend.Span(sample.At, mem.AvailablePct) : null;
         var rates = monitor?.PsiTrend.Rates(sample.At, sample.MemoryPressure);
         var fresh = HealthAssessor.Assess(sample, thresholds, current?.IoWarnActive ?? false,
-            current?.RamActive ?? HealthStatus.Ok, current?.SwapWarnActive ?? false, span, rates);
+            current?.RamActive ?? HealthStatus.Ok, current?.SwapWarnActive ?? false, span, rates, current?.SliceActive ?? HealthStatus.Ok);
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 

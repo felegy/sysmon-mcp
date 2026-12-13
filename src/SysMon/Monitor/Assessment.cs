@@ -24,6 +24,12 @@ public sealed record Assessment(
     public bool SwapWarning { get; init; }
 
     /// <summary>
+    /// The watched-cgroup level this assessment stands for: the slice threshold it breached, or the level the band still
+    /// holds. Fed back through <see cref="HealthSnapshot.SliceActive"/>. PSI and OOM-kill reasons do not set it.
+    /// </summary>
+    public HealthStatus SliceLevel { get; init; }
+
+    /// <summary>
     /// The status this sample does not count as calmer than, although <see cref="Status"/> is lower: the band above a
     /// RAM or swap threshold that is in effect. The hysteresis steps with <see cref="Held"/>, not with <see cref="Status"/>.
     /// </summary>

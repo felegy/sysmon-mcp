@@ -19,7 +19,10 @@ public static class HealthAssessor
     public const string RamDropAdvice =
         "RAM is falling fast: reduce parallel containers/jobs and do not start memory-heavy work until it levels off";
 
-    public static bool IsAdvice(string reason) => reason is Advice or RamDropAdvice or IoAdvice or DiskAdvice or CpuAdvice;
+    public const string SliceAdvice =
+        "reduce parallel containers/jobs inside that cgroup; the kernel OOM-kills inside it at MemoryMax (earlyoom does not act there)";
+
+    public static bool IsAdvice(string reason) => reason is Advice or RamDropAdvice or IoAdvice or DiskAdvice or CpuAdvice or SliceAdvice;
 
     /// <param name="ioWarnActive">
     /// An IO warning is already in effect (see <see cref="HealthSnapshot.IoWarnActive"/>). Only then may the avg60 rule keep
@@ -30,6 +33,10 @@ public static class HealthAssessor
     /// the band is not calmer. Callers without monitor state pass ok.
     /// </param>
     /// <param name="swapWarnActive">Same for swap (see <see cref="HealthSnapshot.SwapWarnActive"/>).</param>
+    /// <param name="sliceActive">
+    /// The watched-cgroup level in effect (see <see cref="HealthSnapshot.SliceActive"/>): while it is set, a working set
+    /// within slice_band pp below its threshold is not calmer. Callers without monitor state pass ok.
+    /// </param>
     /// <param name="ramSpan">
     /// The recent fall of RAM available (see <see cref="RamTrend.Span"/>); null if there is too little history. Without it
     /// the fast-drop rule is silent.
@@ -40,7 +47,8 @@ public static class HealthAssessor
     /// avg10 rule.
     /// </param>
     public static Assessment Assess(Sample sample, Thresholds t, bool ioWarnActive = false,
-        HealthStatus ramActive = HealthStatus.Ok, bool swapWarnActive = false, RamFall? ramSpan = null, PsiRates? psiRates = null)
+        HealthStatus ramActive = HealthStatus.Ok, bool swapWarnActive = false, RamFall? ramSpan = null, PsiRates? psiRates = null,
+        HealthStatus sliceActive = HealthStatus.Ok)
     {
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
@@ -251,12 +259,70 @@ public static class HealthAssessor
             }
         }
 
+        // Watched cgroups (SYSMON_WATCH_CGROUPS): the working set (memory.current minus inactive_file) against the limit,
+        // memory PSI some, and OOM kills inside the cgroup. Page cache near MemoryHigh is normal reclaim, so it never counts.
+        var slice = false;
+        var sliceLevel = HealthStatus.Ok;
+        foreach (var w in sample.Watched)
+        {
+            if (!w.Present) continue;
+            var cg = $"cgroup {w.Name}";
+            if (w is { WorkingSetBytes: { } used, LimitBytes: { } limit, PctOfLimit: { } pct })
+            {
+                var pctMax = w.PctOfMax;
+                var raised = HealthStatus.Ok;
+                if (pctMax is { } pm && pm >= t.SliceCritPct)
+                {
+                    Raise(HealthStatus.Critical, $"{cg} working set {Pct(pm)}% of MemoryMax ({Of(used, w.MaxBytes!.Value)})");
+                    raised = HealthStatus.Critical;
+                }
+                else if (pct >= t.SliceWarnPct)
+                {
+                    Raise(HealthStatus.Warn, $"{cg} working set {Pct(pct)}% of {(w.Limit == "high" ? "MemoryHigh" : "MemoryMax")} ({Of(used, limit)})");
+                    raised = HealthStatus.Warn;
+                }
+                slice |= raised != HealthStatus.Ok;
+                if (raised < HealthStatus.Critical && sliceActive == HealthStatus.Critical && t.SliceBand > 0
+                    && pctMax is { } pb && pb >= t.SliceCritPct - t.SliceBand)
+                {
+                    raised = HealthStatus.Critical;
+                    if (hold < HealthStatus.Critical) hold = HealthStatus.Critical;
+                    notes.Add($"{cg} working set {Pct(pb)}% of MemoryMax is within {Thresholds.Fmt(t.SliceBand)} pp of slice_crit "
+                        + $"({Thresholds.Fmt(t.SliceCritPct)}%): not counted as recovered yet");
+                }
+                else if (raised == HealthStatus.Ok && sliceActive >= HealthStatus.Warn && t.SliceBand > 0 && pct >= t.SliceWarnPct - t.SliceBand)
+                {
+                    raised = HealthStatus.Warn;
+                    if (hold < HealthStatus.Warn) hold = HealthStatus.Warn;
+                    notes.Add($"{cg} working set {Pct(pct)}% of {(w.Limit == "high" ? "MemoryHigh" : "MemoryMax")} is within {Thresholds.Fmt(t.SliceBand)} pp of slice_warn "
+                        + $"({Thresholds.Fmt(t.SliceWarnPct)}%): not counted as recovered yet");
+                }
+                if (raised > sliceLevel) sliceLevel = raised;
+            }
+
+            if (w.Psi?.Some is { } sliceSome && sliceSome.Avg10 > t.PsiSomeWarn)
+            {
+                Raise(HealthStatus.Warn, $"{cg} memory PSI some avg10={Up(sliceSome.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
+                slice = true;
+            }
+
+            if (w.OomKillIncrease > 0)
+            {
+                Raise(HealthStatus.Warn, $"{cg}: {w.OomKillIncrease} OOM kill{(w.OomKillIncrease == 1 ? "" : "s")} inside it");
+                slice = true;
+            }
+        }
+
         if (memory) reasons.Add(Advice);
         else if (dropReason is not null) reasons.Add(RamDropAdvice);
         if (io) reasons.Add(IoAdvice);
         if (disk) reasons.Add(DiskAdvice);
         if (cpu) reasons.Add(CpuAdvice);
-        return new Assessment(status, reasons, notes, ioWithoutDisk) { IoWarning = io, CpuWarning = cpu, RamLevel = ramLevel, SwapWarning = swapLevel, Hold = hold };
+        if (slice) reasons.Add(SliceAdvice);
+        return new Assessment(status, reasons, notes, ioWithoutDisk)
+        {
+            IoWarning = io, CpuWarning = cpu, RamLevel = ramLevel, SwapWarning = swapLevel, Hold = hold, SliceLevel = sliceLevel,
+        };
     }
 
     // Reasons show one decimal, rounded away from the threshold, so the text never contradicts the rule:
@@ -268,6 +334,13 @@ public static class HealthAssessor
 
     // Rounded down, like Down, so the text never shows a value that looks at or above its limit.
     private static string Fmt2(double v) => (Math.Floor(Math.Round(v * 100, 6)) / 100).ToString("0.##", CultureInfo.InvariantCulture);
+
+    // "5.1 of 5.4 GiB"; a limit below 1 GiB reads better in MiB. The percentage is rounded down like Down but drops a zero decimal.
+    private static string Of(long used, long limit) => limit >= 1L << 30
+        ? $"{(used / (double)(1L << 30)).ToString("0.0", CultureInfo.InvariantCulture)} of {(limit / (double)(1L << 30)).ToString("0.0", CultureInfo.InvariantCulture)} GiB"
+        : $"{(used / (double)(1L << 20)).ToString("0", CultureInfo.InvariantCulture)} of {(limit / (double)(1L << 20)).ToString("0", CultureInfo.InvariantCulture)} MiB";
+
+    private static string Pct(double v) => Thresholds.Fmt(Math.Floor(Math.Round(v * 10, 6)) / 10);
 
     private static string One(double v) => v.ToString("0.0", CultureInfo.InvariantCulture);
 }

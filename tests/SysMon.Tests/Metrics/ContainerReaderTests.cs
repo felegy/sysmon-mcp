@@ -49,6 +49,18 @@ public class ContainerReaderTests
         Assert.Contains("888888888888", ids); // rootless docker, level 5
     }
 
+    [Theory]
+    [InlineData("user.slice/user-1001.slice/user@1001.service/user.slice/docker-")]
+    [InlineData("user.slice/user-1001.slice/user@1001.service/app.slice/docker-")]
+    public void Rootless_docker_scopes_below_the_user_manager_are_found_at_that_depth(string prefix)
+    {
+        using var t = new TempCgroup();
+        t.Dir(prefix + new string('7', 64) + ".scope");
+        var c = Assert.Single(t.Read().Containers, c => c.Kind == "container");
+        Assert.Equal(("777777777777", "docker"), (c.Id, c.Runtime));
+        Assert.Equal("/" + prefix + new string('7', 64) + ".scope", c.Cgroup);
+    }
+
     [Fact]
     public void Depth_6_is_found_and_depth_7_is_not()
     {

@@ -65,7 +65,7 @@ public sealed class HealthMonitor(
             _psiTrend.Add(now, s.MemoryPressure);
             var cur = _current;
             var raw = HealthAssessor.Assess(s, thresholds, cur?.IoWarnActive ?? false,
-                cur?.RamActive ?? HealthStatus.Ok, cur?.SwapWarnActive ?? false, span, rates);
+                cur?.RamActive ?? HealthStatus.Ok, cur?.SwapWarnActive ?? false, span, rates, cur?.SliceActive ?? HealthStatus.Ok);
             peaks.Add(s, raw.Status, span?.DropPp);
             containers?.Observe(s.At);
 

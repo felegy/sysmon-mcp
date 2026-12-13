@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SysMon.Metrics;
 using SysMon.Monitor;
 
 namespace SysMon.Protocol.Payloads;
@@ -84,10 +85,61 @@ public static class HealthPayload
         }
         w.WriteEndArray();
 
+        w.WriteStartArray("watched");
+        foreach (var c in report.Sample.Watched) WriteWatched(w, c);
+        w.WriteEndArray();
+
         PayloadUtil.Number(w, "server_rss_mib", report.Sample.Server is { } sv ? sv.RssBytes / (1024.0 * 1024.0) : null, 1);
         PayloadUtil.Number(w, "server_rss_peak_mib", report.Sample.Server is { } sp ? sp.PeakBytes / (1024.0 * 1024.0) : null, 1);
 
         w.WriteString("sampled_at", PayloadUtil.Iso(report.Sample.At));
+        w.WriteEndObject();
+    }
+
+    private static void WriteWatched(Utf8JsonWriter w, WatchedUsage c)
+    {
+        static double? Mib(long? bytes) => bytes is { } b ? b / (1024.0 * 1024.0) : null;
+        w.WriteStartObject();
+        w.WriteString("cgroup", c.Path);
+        w.WriteString("name", c.Name);
+        w.WriteBoolean("present", c.Present);
+        PayloadUtil.Number(w, "memory_current_mib", Mib(c.CurrentBytes));
+        PayloadUtil.Number(w, "working_set_mib", Mib(c.WorkingSetBytes));
+        PayloadUtil.Number(w, "memory_anon_mib", Mib(c.AnonBytes));
+        PayloadUtil.Number(w, "memory_file_mib", Mib(c.FileBytes));
+        PayloadUtil.Number(w, "memory_high_mib", Mib(c.HighBytes));
+        PayloadUtil.Number(w, "memory_max_mib", Mib(c.MaxBytes));
+        PayloadUtil.Number(w, "swap_current_mib", Mib(c.SwapCurrentBytes));
+        PayloadUtil.Number(w, "swap_max_mib", Mib(c.SwapMaxBytes));
+        if (c.Limit is { } limit) w.WriteString("limit", limit);
+        else w.WriteNull("limit");
+        PayloadUtil.Number(w, "pct_of_limit", c.PctOfLimit);
+        if (c.Events is { } e)
+        {
+            w.WriteStartObject("events");
+            PayloadUtil.Long(w, "high", e.High);
+            PayloadUtil.Long(w, "max", e.Max);
+            PayloadUtil.Long(w, "oom", e.Oom);
+            PayloadUtil.Long(w, "oom_kill", e.OomKill);
+            w.WriteEndObject();
+        }
+        else
+        {
+            w.WriteNull("events");
+        }
+
+        if (c.Psi is { } psi)
+        {
+            w.WriteStartObject("psi_memory");
+            PayloadUtil.Number(w, "some_avg10", psi.Some?.Avg10, 2);
+            PayloadUtil.Number(w, "full_avg10", psi.Full?.Avg10, 2);
+            w.WriteEndObject();
+        }
+        else
+        {
+            w.WriteNull("psi_memory");
+        }
+
         w.WriteEndObject();
     }
 }

@@ -40,6 +40,19 @@ public static class PeaksPayload
             w.WriteEndObject();
         }
         w.WriteEndArray();
+        w.WriteStartArray("watched");
+        foreach (var c in s.Watched ?? [])
+        {
+            w.WriteStartObject();
+            w.WriteString("cgroup", c.Path);
+            w.WriteString("name", c.Name);
+            PayloadUtil.Number(w, "max_working_set_mib", c.MaxWorkingSetMib, 1);
+            PayloadUtil.Number(w, "max_pct_of_limit", c.MaxPctOfLimit);
+            PayloadUtil.Number(w, "max_psi_some_avg10", c.MaxPsiSomeAvg10, 2);
+            w.WriteNumber("oom_kills", c.OomKills);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
         w.WriteStartArray("transitions");
         foreach (var t in s.Transitions)
         {

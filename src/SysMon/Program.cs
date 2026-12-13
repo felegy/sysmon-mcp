@@ -27,9 +27,10 @@ internal static class Program
 
         if (args.Length == 1 && args[0] == "--check")
         {
-            // Only these two variables are read; the environment is never enumerated.
+            // Only these variables are read; the environment is never enumerated.
             return CheckCommand.Run("/", Environment.GetEnvironmentVariable("SYSMON_THRESHOLDS"),
-                Console.Out, Console.Error, Environment.GetEnvironmentVariable("SYSMON_DISK_EXCLUDE"));
+                Console.Out, Console.Error, Environment.GetEnvironmentVariable("SYSMON_DISK_EXCLUDE"),
+                Environment.GetEnvironmentVariable("SYSMON_WATCH_CGROUPS"));
         }
 
         if (args.Length > 0 && args[0] == "--hook")

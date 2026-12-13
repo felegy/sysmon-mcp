@@ -97,6 +97,17 @@ internal static class EventJson
         }
 
         w.WriteEndArray();
+        w.WriteStartArray("watched");
+        foreach (var c in s.Watched)
+        {
+            w.WriteStartObject();
+            w.WriteString("name", c.Name);
+            PayloadUtil.Number(w, "working_set_mib", c.WorkingSetMib);
+            PayloadUtil.Number(w, "pct_of_limit", c.PctOfLimit);
+            w.WriteEndObject();
+        }
+
+        w.WriteEndArray();
         w.WriteEndObject();
         w.WriteNumber("dropped", e.Dropped);
         w.WriteEndObject();
@@ -151,8 +162,13 @@ internal static class EventJson
                         if (c.ValueKind == JsonValueKind.Object && Str(c, "id") is { } id)
                             conts.Add(new EventContainer(id, Str(c, "kind") ?? "container", Num(c, "memory_current_mib"), Num(c, "cpu_pct"),
                                 Num(c, "io_read_mib_s"), Num(c, "io_write_mib_s"), Num(c, "memory_anon_mib"), Num(c, "memory_file_mib")));
+                var watched = new List<EventWatched>();
+                if (s.TryGetProperty("watched", out var tw) && tw.ValueKind == JsonValueKind.Array)
+                    foreach (var c in tw.EnumerateArray())
+                        if (c.ValueKind == JsonValueKind.Object && Str(c, "name") is { } wname)
+                            watched.Add(new EventWatched(wname, Num(c, "working_set_mib"), Num(c, "pct_of_limit")));
                 snapshot = new EventSnapshot(Num(s, "ram_available_pct"), Num(s, "swap_free_pct"), Num(s, "psi_memory_some_avg10"),
-                    Num(s, "psi_memory_full_avg10"), Num(s, "psi_io_full_avg10"), Num(s, "psi_cpu_some_avg10"), procs, conts);
+                    Num(s, "psi_memory_full_avg10"), Num(s, "psi_io_full_avg10"), Num(s, "psi_cpu_some_avg10"), procs, conts, watched);
             }
 
             var dropped = (int)Math.Clamp(Int(r, "dropped") ?? 0, 0, int.MaxValue);

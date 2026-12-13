@@ -457,6 +457,40 @@ for p in "$GAPID" "$GBPID"; do kill "$p" 2>/dev/null || true; done
 wait "$GAPID" "$GBPID" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------------------------------------------
+# Watched cgroups (SYSMON_WATCH_CGROUPS): health.watched is [] by default; with the cgroup2 root watched it reports the
+# root present. Skipped without cgroup v2.
+# ---------------------------------------------------------------------------------------------------------------
+WPORT=$(free_port)
+URL="http://127.0.0.1:$WPORT/mcp"; CURL=(); AUTH=()
+env -u SYSMON_WATCH_CGROUPS -u SYSMON_LOG_LEVEL SYSMON_LISTEN="tcp://127.0.0.1:$WPORT" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w1.out" 2>"$TMP/w1.log" &
+W1PID=$!; PIDS+=("$W1PID")
+if wait_ready "watched cgroups default" "$W1PID"; then
+  mpost tools/call '{"name":"health","arguments":{}}' health
+  expect "watched: health.watched is an empty array by default" 200 '.result.structuredContent.watched == []'
+  mpost tools/call '{"name":"peaks","arguments":{}}' peaks
+  expect "watched: peaks.watched is an empty array by default" 200 '.result.structuredContent.watched == []'
+fi
+kill "$W1PID" 2>/dev/null || true
+wait "$W1PID" 2>/dev/null || true
+
+if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
+  WPORT=$(free_port)
+  URL="http://127.0.0.1:$WPORT/mcp"
+  env -u SYSMON_LOG_LEVEL SYSMON_WATCH_CGROUPS="/,/no.such.slice/x,foo.service" SYSMON_LISTEN="tcp://127.0.0.1:$WPORT" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w2.out" 2>"$TMP/w2.log" &
+  W2PID=$!; PIDS+=("$W2PID")
+  if wait_ready "watched cgroups root" "$W2PID"; then
+    mpost tools/call '{"name":"health","arguments":{}}' health
+    expect "watched: the cgroup2 root is present, a missing path is not, a bad item is dropped" 200 \
+      '.result.structuredContent.watched | (length == 2) and (.[0].cgroup == "/") and (.[0].present == true) and (.[1].present == false) and (.[1].working_set_mib == null)'
+  fi
+  grep -q "foo.service" "$TMP/w2.log" && ok "watched: the rejected item is logged once at startup" || bad "watched: the rejected item is logged once at startup" "$(tail -3 "$TMP/w2.log")"
+  kill "$W2PID" 2>/dev/null || true
+  wait "$W2PID" 2>/dev/null || true
+else
+  echo "SKIP  watched: no cgroup v2 at /sys/fs/cgroup"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

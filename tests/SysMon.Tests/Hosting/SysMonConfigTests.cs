@@ -31,12 +31,12 @@ public class SysMonConfigTests
     }
 
     [Fact]
-    public void Getenv_is_called_only_with_the_nine_names()
+    public void Getenv_is_called_only_with_the_ten_names()
     {
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(9, SysMonConfig.EnvNames.Length);
+        Assert.Equal(10, SysMonConfig.EnvNames.Length);
     }
 
     [Fact]

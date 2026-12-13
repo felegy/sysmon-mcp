@@ -146,6 +146,28 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
         return CgroupFileParser.Counter(fs.ReadText($"sys/fs/cgroup{path}/{file}"));
     }
 
+    /// <summary>
+    /// The memory files of one watched cgroup (see <see cref="WatchedUsage"/>). The cgroup2 mount is the same one
+    /// <see cref="ContainerReader"/> reads. A cgroup that does not exist (yet) gives <c>Present = false</c>, never an error.
+    /// </summary>
+    public WatchedUsage Watched(WatchedCgroup c)
+    {
+        var dir = c.Path == "/" ? "sys/fs/cgroup" : "sys/fs/cgroup" + c.Path;
+        if (!fs.DirectoryExists(dir)) return WatchedUsage.Absent(c);
+        string? Text(string file) => fs.ReadText($"{dir}/{file}");
+
+        var events = Text("memory.events");
+        var stat = Text("memory.stat");
+        var pressure = Text("memory.pressure");
+        return new WatchedUsage(c.Path, c.Name, true,
+            CgroupFileParser.Counter(Text("memory.current")), CgroupFileParser.Keyed(stat, "anon"), CgroupFileParser.Keyed(stat, "file"),
+            CgroupFileParser.Keyed(stat, "inactive_file"), CgroupFileParser.Counter(Text("memory.high")), CgroupFileParser.Counter(Text("memory.max")),
+            CgroupFileParser.Counter(Text("memory.swap.current")), CgroupFileParser.Counter(Text("memory.swap.max")),
+            events is null ? null : new WatchedEvents(CgroupFileParser.Keyed(events, "high"), CgroupFileParser.Keyed(events, "max"),
+                CgroupFileParser.Keyed(events, "oom"), CgroupFileParser.Keyed(events, "oom_kill")),
+            pressure is null ? null : PsiParser.Parse(pressure));
+    }
+
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
 
     private T? Parse<T>(string path, Func<string, T?> parser)

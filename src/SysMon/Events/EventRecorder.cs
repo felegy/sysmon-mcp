@@ -94,6 +94,7 @@ public sealed class EventRecorder(
         }
 
         return new EventSnapshot(s?.Memory?.AvailablePct, s?.Memory?.SwapFreePct, s?.MemoryPressure?.Some?.Avg10,
-            s?.MemoryPressure?.Full?.Avg10, s?.IoPressure?.Full?.Avg10, s?.CpuPressure?.Some?.Avg10, processes, rows);
+            s?.MemoryPressure?.Full?.Avg10, s?.IoPressure?.Full?.Avg10, s?.CpuPressure?.Some?.Avg10, processes, rows,
+            s?.Watched.Where(w => w.Present).Select(w => new EventWatched(w.Name, w.WorkingSetBytes / (1024.0 * 1024), w.PctOfLimit)).ToList());
     }
 }
