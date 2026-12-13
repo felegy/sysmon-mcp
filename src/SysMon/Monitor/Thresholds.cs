@@ -8,7 +8,8 @@ public sealed record Thresholds(
     double SwapWarnPct = 15,
     double PsiSomeWarn = 20,
     double PsiFullCrit = 10,
-    double IoFullWarn = 10,
+    double IoFullWarn = 20,
+    double IoNote = 10,
     double DiskWarnPct = 10,
     double DiskCritPct = 5,
     double InodeWarnPct = 10,
@@ -38,7 +39,7 @@ public sealed record Thresholds(
         || (IoQueueMin > 0 && queueDepth is { } q && q >= IoQueueMin);
 
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2". A cpu_note, cpu_warn or ram_drop_pp of 0 disables that rule; a band of 0 disables that hysteresis band. Never throws: every bad item
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=20,io_note=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2". An io_note, cpu_note, cpu_warn or ram_drop_pp of 0 disables that rule; a band of 0 disables that hysteresis band. Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)
@@ -48,7 +49,7 @@ public sealed record Thresholds(
         if (string.IsNullOrWhiteSpace(spec)) return (d, errors);
 
         double ramWarn = d.RamWarnPct, ramCrit = d.RamCritPct, swapWarn = d.SwapWarnPct,
-            psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn,
+            psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn, ioNote = d.IoNote,
             diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin, ioQueue = d.IoQueueMin,
             cpuNote = d.CpuNote, cpuWarn = d.CpuWarn, dropPp = d.RamDropPp, dropWindow = d.RamDropWindowS,
             dropHorizon = d.RamDropHorizonS, ramBand = d.RamBand, swapBand = d.SwapBand;
@@ -69,7 +70,7 @@ public sealed record Thresholds(
             var text = item[(eq + 1)..].Trim();
 
             if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"
-                or "io_full_warn" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min" or "cpu_note" or "cpu_warn"
+                or "io_full_warn" or "io_note" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min" or "cpu_note" or "cpu_warn"
                 or "ram_drop_pp" or "ram_drop_window_s" or "ram_drop_horizon_s" or "ram_band" or "swap_band"))
             {
                 errors.Add($"threshold '{key}': unknown key");
@@ -105,6 +106,7 @@ public sealed record Thresholds(
                 case "psi_some_warn": psiSome = value; break;
                 case "psi_full_crit": psiFull = value; break;
                 case "io_full_warn": ioFull = value; break;
+                case "io_note": ioNote = value; break;
                 case "disk_warn": diskWarn = value; break;
                 case "disk_crit": diskCrit = value; break;
                 case "inode_warn": inodeWarn = value; break;
@@ -134,7 +136,7 @@ public sealed record Thresholds(
             diskCrit = d.DiskCritPct;
         }
 
-        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue, cpuNote, cpuWarn,
+        return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, ioNote, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue, cpuNote, cpuWarn,
             dropPp, dropWindow, dropHorizon, ramBand, swapBand), errors);
     }
 

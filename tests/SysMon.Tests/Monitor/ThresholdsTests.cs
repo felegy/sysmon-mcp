@@ -182,7 +182,7 @@ public sealed class ThresholdsTests
     public void New_defaults_match_the_spec()
     {
         var d = Thresholds.Default;
-        Assert.Equal([10, 10, 5, 10], [d.IoFullWarn, d.DiskWarnPct, d.DiskCritPct, d.InodeWarnPct]);
+        Assert.Equal([20, 10, 10, 5, 10], [d.IoFullWarn, d.IoNote, d.DiskWarnPct, d.DiskCritPct, d.InodeWarnPct]);
     }
 
     [Fact]
@@ -191,6 +191,30 @@ public sealed class ThresholdsTests
         var (v, errors) = Thresholds.Parse("io_full_warn=3.5, disk_warn=25,disk_crit=8, inode_warn=0");
         Assert.Empty(errors);
         Assert.Equal([3.5, 25, 8, 0], [v.IoFullWarn, v.DiskWarnPct, v.DiskCritPct, v.InodeWarnPct]);
+    }
+
+    [Fact]
+    public void Parses_io_note_and_zero_disables_it()
+    {
+        var (v, errors) = Thresholds.Parse("io_note=12.5");
+        Assert.Empty(errors);
+        Assert.Equal(12.5, v.IoNote);
+        var (off, offErrors) = Thresholds.Parse("io_note=0");
+        Assert.Empty(offErrors);
+        Assert.Equal(0, off.IoNote);
+    }
+
+    [Theory]
+    [InlineData("io_note=abc")]
+    [InlineData("io_note=NaN")]
+    [InlineData("io_note=-1")]
+    [InlineData("io_note=101")]
+    [InlineData("io_note=")]
+    public void Bad_io_note_keeps_the_default_and_reports(string spec)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Single(errors);
+        Assert.Equal(Thresholds.Default, v);
     }
 
     [Theory]

@@ -125,17 +125,17 @@ public static class HealthAssessor
         if (dropReason is not null) Raise(HealthStatus.Warn, dropReason);
 
         // IO PSI counts waiting tasks, and a task parked in io_uring (terminals, editors, runtimes) counts as stalled even
-        // while every disk is idle. So the PSI condition only raises the warning while a block device is really congested:
-        // queue depth >= io_queue_min (weighted I/O time) or utilisation >= io_busy_min (io_ticks), see
-        // Thresholds.Congested. Utilisation alone is not enough: a parallel device (NVMe) at 30% busy with a queue depth
-        // below 1 is not contended. The avg10 rule needs congestion within the last 10 s; the avg60 hold
-        // needs it within the last 60 s, so it still bridges short idle dips during sustained load. Without disk
-        // data (unreadable diskstats, no eligible device, no window yet) the PSI alone decides, as before. This stays
-        // stateless: the history lives in the sampler. avg60 holds the warning through short dips of avg10 (it clears once avg60 falls
-        // below io_full_warn, plus the calm samples: within about a minute after a short burst, a few minutes after
-        // sustained heavy load, measured about 2.5 minutes after 3 minutes at ~90%), which keeps the status from flapping.
-        // The avg60 rule only keeps a warning that is already in effect (ioWarnActive); it never starts one, otherwise a
-        // decaying avg60 plus a blip of background disk activity would re-arm the warning right after it cleared.
+        // while every disk is idle. So the PSI condition only counts while a block device is really congested: queue depth
+        // >= io_queue_min (weighted I/O time) or utilisation >= io_busy_min (io_ticks), see Thresholds.Congested, judged on
+        // the newest 10 s average ("congested now"). Utilisation alone is not enough: a parallel device (NVMe) at 30% busy
+        // with a queue depth below 1 is not contended. Without disk data (unreadable diskstats, no eligible device, no
+        // window yet) the PSI alone decides. This stays stateless: the history lives in the sampler.
+        // Two levels: avg10 > io_full_warn (default 20) with congestion is a warning; avg10 > io_note (default 10) with
+        // congestion, below the warning, is only a note (ordinary work such as a small docker run reaches ~17 for a few
+        // seconds). The avg60 hold keeps a warning that is already in effect (ioWarnActive) while avg60 > io_full_warn,
+        // but only while the disk is still congested now: once the gate fails the sample is calmer and the usual calm
+        // samples clear the warning, so a decaying avg60 no longer bridges an idle disk. The hold never starts a warning,
+        // otherwise a decaying avg60 plus a blip of background disk activity would re-arm it right after it cleared.
         var ioWithoutDisk = false;
         if (sample.IoPressure?.Full is { } ioFull)
         {
@@ -143,12 +143,13 @@ public static class HealthAssessor
             var psi10 = ioFull.Avg10 > t.IoFullWarn;
             var psi60 = ioFull.Avg60 > t.IoFullWarn;
             var busy = sample.DiskBusy;
-            if (psi10 && (busy is null || t.Congested(busy.Max10, busy.QueueMax10)))
+            var congestedNow = busy is null || t.Congested(busy.Max10, busy.QueueMax10);
+            if (psi10 && congestedNow)
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg10={Up(ioFull.Avg10)} (> {limit})");
                 io = true;
             }
-            else if (ioWarnActive && psi60 && (busy is null || t.Congested(busy.Max60, busy.QueueMax60)))
+            else if (ioWarnActive && psi60 && congestedNow)
             {
                 Raise(HealthStatus.Warn, $"IO PSI full avg60={Up(ioFull.Avg60)} (> {limit}), avg10={Up(ioFull.Avg10)}");
                 io = true;
@@ -171,6 +172,20 @@ public static class HealthAssessor
                 notes.Add($"IO PSI full {label} but no disk congestion in the last {window} s ({string.Join(", ", figures)}): "
                     + "not counted (io_uring waits or a finished load decaying)");
                 ioWithoutDisk = true;
+            }
+
+            if (!io && t.IoNote > 0 && ioFull.Avg10 > t.IoNote && congestedNow)
+            {
+                var text = $"IO PSI full avg10={Up(ioFull.Avg10)} (> {Thresholds.Fmt(t.IoNote)})";
+                if (busy is not null && !t.IoGateOff)
+                {
+                    var figures = new List<string>();
+                    if (t.IoBusyMin > 0) figures.Add($"busy {Down(busy.Max10)}%");
+                    if (t.IoQueueMin > 0 && busy.QueueMax10 is { } q) figures.Add($"queue {Fmt2(q)}");
+                    text += $", disk congested ({string.Join(", ", figures)})";
+                }
+
+                notes.Add(text + ": heavy disk IO");
             }
         }
 

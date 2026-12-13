@@ -21,7 +21,7 @@ public sealed class DiskBusyAssessorTests
     {
         var a = A(Make(ioFull: 90.9, busy: Busy(85)));
         Assert.Equal(HealthStatus.Warn, a.Status);
-        Assert.Contains("IO PSI full avg10=90.9 (> 10)", a.Reasons);
+        Assert.Contains("IO PSI full avg10=90.9 (> 20)", a.Reasons);
         Assert.Contains(HealthAssessor.IoAdvice, a.Reasons);
         Assert.False(a.IoPsiWithoutDiskActivity);
         Assert.Empty(a.Notes);
@@ -105,13 +105,20 @@ public sealed class DiskBusyAssessorTests
     }
 
     [Fact]
-    public void Avg60_hold_with_recent_congestion_keeps_an_active_warning_and_without_it_does_not()
+    public void Avg60_hold_needs_congestion_now_and_without_it_does_not_hold()
     {
-        // busy 30% queue 0.4 now and in the minute, but queue 2.0 some 30 s ago
-        var held = A(Make(ioFull: 4, ioFull60: 60, busy: new DiskBusy(30, 30, 40, 0.4, 0.4, 2.0)), ioActive: true);
+        // busy 30% but queue 1.4 now (the gate holds): avg10 dipped, avg60 high, warning in effect -> held
+        var held = A(Make(ioFull: 4, ioFull60: 60, busy: new DiskBusy(30, 30, 40, 1.4, 1.4, 2.0)), ioActive: true);
         Assert.Equal(HealthStatus.Warn, held.Status);
-        Assert.Contains("IO PSI full avg60=60.0 (> 10), avg10=4.0", held.Reasons);
+        Assert.Contains("IO PSI full avg60=60.0 (> 20), avg10=4.0", held.Reasons);
 
+        // congested 30 s ago (peak queue 2.0) but not now (busy 30%, queue 0.4): the hold no longer applies, silently
+        var idleNow = A(Make(ioFull: 4, ioFull60: 60, busy: new DiskBusy(30, 30, 40, 0.4, 0.4, 2.0)), ioActive: true);
+        Assert.Equal(HealthStatus.Ok, idleNow.Status);
+        Assert.Empty(idleNow.Reasons);
+        Assert.Empty(idleNow.Notes);
+
+        // not congested for a whole minute: not counted, with the 60 s note
         var released = A(Make(ioFull: 4, ioFull60: 60, busy: Load(30, 0.4, 70, 0.9)), ioActive: true);
         Assert.Equal(HealthStatus.Ok, released.Status);
         Assert.True(released.IoPsiWithoutDiskActivity);
@@ -138,27 +145,28 @@ public sealed class DiskBusyAssessorTests
     }
 
     [Fact]
-    public void Avg10_rule_needs_activity_in_the_last_10_seconds_not_just_the_last_minute()
+    public void Avg10_rule_and_the_hold_need_congestion_in_the_last_10_seconds_not_just_the_last_minute()
     {
-        // avg10 high, idle for 10 s, but busy 30 s ago: the avg60 hold carries the warning.
-        var held = A(Make(ioFull: 90, ioFull60: 80, busy: Busy(0, 0, 90)), ioActive: true);
-        Assert.Equal(HealthStatus.Warn, held.Status);
-        Assert.Contains(held.Reasons, r => r.StartsWith("IO PSI full avg60=80.0", StringComparison.Ordinal));
+        // avg10 high, idle for 10 s, but busy 30 s ago: neither the avg10 rule nor the avg60 hold counts it any more.
+        var idle = A(Make(ioFull: 90, ioFull60: 80, busy: Busy(0, 0, 90)), ioActive: true);
+        Assert.Equal(HealthStatus.Ok, idle.Status);
+        Assert.DoesNotContain(idle.Reasons, r => r.StartsWith("IO PSI", StringComparison.Ordinal));
+        Assert.True(idle.IoPsiWithoutDiskActivity);
 
-        // the same without avg60 above the limit: nothing holds it.
+        // the same without avg60 above the limit.
         var ok = A(Make(ioFull: 90, ioFull60: 5, busy: Busy(0, 0, 70)), ioActive: true);
         Assert.Equal(HealthStatus.Ok, ok.Status);
         Assert.True(ok.IoPsiWithoutDiskActivity);
     }
 
     [Fact]
-    public void Avg60_hold_bridges_a_short_idle_dip_during_sustained_load()
+    public void Avg60_hold_does_not_bridge_an_idle_disk_during_sustained_load()
     {
-        // avg10 dipped below the limit, avg60 still high, disk idle now but busy 15 s ago.
+        // avg10 dipped below the limit, avg60 still high, disk idle now but busy 15 s ago: the warning is not held.
         var a = A(Make(ioFull: 4, ioFull60: 60, busy: Busy(0, 0, 90)), ioActive: true);
-        Assert.Equal(HealthStatus.Warn, a.Status);
-        Assert.Contains("IO PSI full avg60=60.0 (> 10), avg10=4.0", a.Reasons);
-        Assert.Contains(HealthAssessor.IoAdvice, a.Reasons);
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.False(a.IoWarning);
     }
 
     [Fact]
@@ -449,15 +457,20 @@ public sealed class DiskBusySamplerTests : IDisposable
         Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
         Assert.False(m.Current.Raw.IoPsiWithoutDiskActivity);
 
-        // The load stops, avg10 dips but avg60 stays high: still held for the next 60 s of history.
+        // The load stops, avg10 dips but avg60 stays high: held only while the 10 s disk average is still congested
+        // (the first second after the stop), then the idle disk ends the hold and the calm samples clear the warning.
         SetIo(4, 60);
-        for (var i = 0; i < 20; i++)
+        Pass(1, 0);
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.Contains(m.Current.Raw.Reasons, r => r.StartsWith("IO PSI full avg60=", StringComparison.Ordinal));
+        for (var i = 0; i < 19; i++)
         {
             Pass(1, 0);
             m.Tick();
         }
-        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
-        Assert.Contains(m.Current.Raw.Reasons, r => r.StartsWith("IO PSI full avg60=", StringComparison.Ordinal));
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.False(m.Current.Raw.IoWarning);
 
         // A minute of idle disks later the old load has left the window: the hold is released.
         for (var i = 0; i < 70; i++)

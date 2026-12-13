@@ -186,6 +186,27 @@ public sealed class HealthMonitorTests
     }
 
     [Fact]
+    public void Io_warning_clears_after_the_calm_samples_once_the_disk_is_idle_despite_a_high_avg60()
+    {
+        static Sample Io(double avg10, double avg60, double busy, double queue) =>
+            Make(ioFull: avg10, ioFull60: avg60, busy: new DiskBusy(busy, busy, 97, queue, queue, 76));
+        var samples = new List<Sample> { Io(37, 30, 97, 76), Io(15, 25, 60, 3) };   // image pull, then gate still holds
+        samples.AddRange(Enumerable.Repeat(Io(15, 25, 3, 0), 6));                   // disk idle, avg60 still 25
+        var (m, changes, _) = Create(Script([.. samples]), calm: 5);
+
+        m.Tick();
+        m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);
+        Assert.True(m.Current.IoWarnActive);                       // held by avg60 while the gate holds
+        for (var i = 0; i < 4; i++) m.Tick();
+        Assert.Equal(HealthStatus.Warn, m.Current!.Effective);     // 4 of the 5 calm samples are being counted
+        Assert.Equal([HealthAssessor.IoAdvice], m.Current.HeldAdvice);
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Equal(2, changes.Count);
+    }
+
+    [Fact]
     public void Avg60_decay_with_a_busy_blip_after_recovery_does_not_re_arm_the_io_warning()
     {
         // The VM trace: load, stop, effective ok, then avg60 still 10.7 while background disk activity blips to ~20%.
@@ -212,7 +233,7 @@ public sealed class HealthMonitorTests
     public void Held_advice_follows_the_last_assessment_that_justified_the_status_and_clears_on_ok()
     {
         var memWarn = Make(availablePct: 15);
-        var ioWarn = Make(ioFull: 12, ioFull60: 30);
+        var ioWarn = Make(ioFull: 25, ioFull60: 30);
         var (m, _, _) = Create(Script(memWarn, ioWarn, ioWarn, Ok(), Ok(), Ok(), Ok(), Ok()), calm: 5);
 
         m.Tick();

@@ -176,11 +176,11 @@ public sealed class HealthServiceTests
     public void Combine_keeps_cause_specific_advice_in_order_after_the_recovering_line()
     {
         var fresh = HealthAssessor.Assess(
-            SampleBuilder.Make(ioFull: 20, disks: [SampleBuilder.Disk("/d", 3)]), Thresholds.Default);
+            SampleBuilder.Make(ioFull: 25, disks: [SampleBuilder.Disk("/d", 3)]), Thresholds.Default);
         var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical);
         Assert.Equal(
         [
-            "IO PSI full avg10=20.0 (> 10)",
+            "IO PSI full avg10=25.0 (> 20)",
             "disk /d available 3.0% (< 5%)",
             HealthAssessor.IoAdvice,
             HealthAssessor.DiskAdvice,
@@ -190,7 +190,7 @@ public sealed class HealthServiceTests
         Assert.Equal(["recovering: status held at warn until 5 calmer samples", HealthAssessor.Advice], held);
     }
 
-    private static Sample IoWarn() => SampleBuilder.Make(ioFull: 12, ioFull60: 30);
+    private static Sample IoWarn() => SampleBuilder.Make(ioFull: 25, ioFull60: 30);
     private static Sample DiskWarn() => SampleBuilder.Make(disks: [SampleBuilder.Disk("/d", 8)]);
     private const string HeldWarn = "recovering: status held at warn until 5 calmer samples";
 
@@ -261,12 +261,12 @@ public sealed class HealthServiceTests
     [Fact]
     public void Combine_adds_held_advice_to_fresh_advice_in_canonical_order_without_duplicates()
     {
-        var fresh = HealthAssessor.Assess(SampleBuilder.Make(ioFull: 12, ioFull60: 30), Thresholds.Default);
+        var fresh = HealthAssessor.Assess(SampleBuilder.Make(ioFull: 25, ioFull60: 30), Thresholds.Default);
         var reasons = HealthReasons.Combine(HealthStatus.Critical, fresh, HealthStatus.Critical,
             [HealthAssessor.IoAdvice, HealthAssessor.Advice]);
         Assert.Equal(
         [
-            "IO PSI full avg10=12.0 (> 10)",
+            "IO PSI full avg10=25.0 (> 20)",
             "recovering: status held at critical until 5 calmer samples",
             HealthAssessor.Advice,
             HealthAssessor.IoAdvice,
