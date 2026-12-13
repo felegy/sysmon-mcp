@@ -30,8 +30,16 @@ public class EarlyOomJournalFollowerTests
 
         public void Exit() => _lines.Writer.TryComplete();
 
-        public async Task<string?> ReadLineAsync(CancellationToken ct) =>
-            await _lines.Reader.WaitToReadAsync(ct).ConfigureAwait(false) && _lines.Reader.TryRead(out var l) ? l : null;
+        private int _reads;
+
+        /// <summary>How many times the loop asked for a line: n means it finished handling the first n-1 lines (no sleeps needed).</summary>
+        public int Reads => Volatile.Read(ref _reads);
+
+        public async Task<string?> ReadLineAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _reads);
+            return await _lines.Reader.WaitToReadAsync(ct).ConfigureAwait(false) && _lines.Reader.TryRead(out var l) ? l : null;
+        }
 
         public void Kill()
         {
@@ -230,12 +238,11 @@ public class EarlyOomJournalFollowerTests
     public async Task Following_with_zero_lines_counts_as_following_after_the_startup_grace()
     {
         var rig = new Rig();
-        rig.Enqueue();
+        var proc = rig.Enqueue();
         var runner = new CountingRunner();
         var reader = new EarlyOomReader(runner, time: rig.Time, follower: rig.Follower);
         rig.Follower.Start();
-        await UntilAsync(() => rig.Starts == 1);
-        await Task.Delay(50, TestContext.Current.CancellationToken); // let the loop mark the child running
+        await UntilAsync(() => proc.Reads >= 1); // the loop marked the child running before its first read
 
         // Within the grace period a silent child is not trusted yet: one-shot read.
         Assert.Equal("read", reader.ReadJournal().Source);
@@ -355,8 +362,7 @@ public class EarlyOomJournalFollowerTests
         var runner = new CountingRunner();
         var reader = new EarlyOomReader(runner, time: rig.Time, follower: rig.Follower);
         rig.Follower.Start();
-        await UntilAsync(() => rig.Starts == 1);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await UntilAsync(() => silent.Reads >= 1);
 
         silent.RaiseNoAccess();
         rig.Time.Advance(TimeSpan.FromSeconds(5)); // past the grace period: it would count as following without the hint

@@ -293,6 +293,29 @@ public class McpHttpServerTests
         DrainTimeout = TimeSpan.FromSeconds(1),
     };
 
+    // For every test that expects success: a loaded runner can stall a request far past 300 ms, and the server then
+    // correctly answers 408 or cuts the stream. Generous deadlines cost nothing when the server answers at once.
+    // The keepalive stays short (the keepalive test needs it; an early comment is harmless elsewhere).
+    private static HttpServerOptions Patient => Fast with
+    {
+        HeaderTimeout = TimeSpan.FromSeconds(30),
+        BodyTimeout = TimeSpan.FromSeconds(30),
+        WriteTimeout = TimeSpan.FromSeconds(10),
+        DrainTimeout = TimeSpan.FromSeconds(10),
+    };
+
+    /// <summary>Sends discover until the server answers <paramref name="status"/> (or 10 s pass), so a test never races a sleep against the server's accept loop.</summary>
+    private static async Task<RawResponse> UntilStatusAsync(HttpHarness h, int status)
+    {
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            if (r.Status == status || DateTime.UtcNow > until) return r;
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+    }
+
     private static readonly string Discover = TestRig.ModernBody("server/discover");
 
     private static string ListenBody(string id = "1") =>
@@ -304,7 +327,7 @@ public class McpHttpServerTests
     [MemberData(nameof(Transports))]
     public async Task Post_modern_discover(bool unix)
     {
-        await using var h = HttpHarness.Start(unix, options: Fast);
+        await using var h = HttpHarness.Start(unix, options: Patient);
         var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
         Assert.Equal(200, r.Status);
         Assert.Equal("application/json", r.Headers["Content-Type"]);
@@ -319,7 +342,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Query_string_is_ignored_for_routing()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var r = await h.SendAsync("POST", "/mcp?x=1", Discover, HttpHarness.Modern("server/discover"));
         Assert.Equal(200, r.Status);
     }
@@ -327,7 +350,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Modern_header_mismatch_is_400_with_the_jsonrpc_error()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("tools/list"));
         Assert.Equal(400, r.Status);
         using var doc = JsonDocument.Parse(r.Body);
@@ -337,7 +360,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Legacy_initialize_over_http()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}";
         var r = await h.SendAsync("POST", "/mcp", body, "Content-Type: application/json");
         Assert.Equal(200, r.Status);
@@ -348,7 +371,7 @@ public class McpHttpServerTests
     [MemberData(nameof(Transports))]
     public async Task Wrong_path_is_404(bool unix)
     {
-        await using var h = HttpHarness.Start(unix, options: Fast);
+        await using var h = HttpHarness.Start(unix, options: Patient);
         Assert.Equal(404, (await h.SendAsync("POST", "/other", Discover, HttpHarness.Modern("server/discover"))).Status);
         Assert.Equal(404, (await h.SendAsync("GET", "/")).Status);
         Assert.Equal(404, (await h.SendAsync("POST", "/mcp/", Discover, HttpHarness.Modern("server/discover"))).Status);
@@ -358,7 +381,7 @@ public class McpHttpServerTests
     [MemberData(nameof(Transports))]
     public async Task Origin_header_is_403(bool unix)
     {
-        await using var h = HttpHarness.Start(unix, options: Fast);
+        await using var h = HttpHarness.Start(unix, options: Patient);
         var r = await h.SendAsync("POST", "/mcp", Discover,
             [.. HttpHarness.Modern("server/discover"), "Origin: http://evil.example"]);
         Assert.Equal(403, r.Status);
@@ -371,7 +394,7 @@ public class McpHttpServerTests
     public async Task Token_is_enforced(bool unix)
     {
         const string token = "s3cr3t-token-value";
-        await using var h = HttpHarness.Start(unix, token: token, options: Fast);
+        await using var h = HttpHarness.Start(unix, token: token, options: Patient);
         var modern = HttpHarness.Modern("server/discover");
 
         var missing = await h.SendAsync("POST", "/mcp", Discover, modern);
@@ -395,7 +418,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Check_order_is_path_then_origin_then_token_then_method()
     {
-        await using var h = HttpHarness.Start(false, token: "t", options: Fast);
+        await using var h = HttpHarness.Start(false, token: "t", options: Patient);
         Assert.Equal(404, (await h.SendAsync("DELETE", "/nope", null, "Origin: x")).Status);
         Assert.Equal(403, (await h.SendAsync("DELETE", "/mcp", null, "Origin: x")).Status);
         Assert.Equal(401, (await h.SendAsync("DELETE", "/mcp")).Status);
@@ -411,7 +434,7 @@ public class McpHttpServerTests
     [InlineData("HEAD")]
     public async Task Other_methods_are_405(string method)
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var r = await h.SendAsync(method, "/mcp");
         Assert.Equal(405, r.Status);
         Assert.Equal("GET, POST", r.Headers["Allow"]);
@@ -420,7 +443,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Wrong_content_type_is_415_and_parameters_are_allowed()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var plain = await h.SendAsync("POST", "/mcp", Discover, "Content-Type: text/plain", "MCP-Protocol-Version: " + TestRig.M, "Mcp-Method: server/discover");
         Assert.Equal(415, plain.Status);
         var charset = await h.SendAsync("POST", "/mcp", Discover, "Content-Type: Application/JSON; charset=utf-8",
@@ -431,7 +454,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Notification_is_202_with_an_empty_body()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var r = await h.SendAsync("POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
             "Content-Type: application/json");
         Assert.Equal(202, r.Status);
@@ -442,7 +465,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Cancel_notification_over_http_is_202()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var r = await h.SendAsync("POST", "/mcp", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}",
             "Content-Type: application/json");
         Assert.Equal(202, r.Status);
@@ -451,7 +474,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Too_large_and_chunked_and_missing_length()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         using (var c = await h.ConnectAsync())
         {
             await c.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n");
@@ -477,7 +500,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Garbage_is_400_and_the_server_keeps_serving()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         using (var c = await h.ConnectAsync())
         {
             await c.SendAsync("\u0001\u0002 nonsense\r\n\r\n");
@@ -490,7 +513,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Expect_100_continue_works_end_to_end()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         using var c = await h.ConnectAsync();
         var head = RawClient.Request("POST", "/mcp", Discover, [.. HttpHarness.Modern("server/discover"), "Expect: 100-continue"]);
         var split = head.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4;
@@ -518,20 +541,20 @@ public class McpHttpServerTests
     {
         await using var h = HttpHarness.Start(false, options: Fast);
         using var c = await h.ConnectAsync();
-        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal("", c.Received);
     }
 
     [Fact]
     public async Task Connection_limit_answers_503_with_retry_after()
     {
-        var options = Fast with { MaxConnections = 2, HeaderTimeout = TimeSpan.FromSeconds(5) };
+        var options = Patient with { MaxConnections = 2, HeaderTimeout = TimeSpan.FromSeconds(30) };
         await using var h = HttpHarness.Start(false, options: options);
         using var a = await h.ConnectAsync();
         using var b = await h.ConnectAsync();
-        await Task.Delay(100, TestContext.Current.CancellationToken); // let the server accept both
 
-        var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+        // The server may not have accepted both idle connections yet: ask until it answers 503 (no sleep to race).
+        var r = await UntilStatusAsync(h, 503);
         Assert.Equal(503, r.Status);
         Assert.Equal("1", r.Headers["Retry-After"]);
     }
@@ -540,21 +563,20 @@ public class McpHttpServerTests
     public async Task Body_budget_answers_503_while_bodies_are_held_and_recovers()
     {
         // Budget = one maximum body: a connection that announces 1,000,000 bytes and sends nothing holds all of it.
-        var options = Fast with { MaxBodyBytesInFlight = 1_000_000, BodyTimeout = TimeSpan.FromSeconds(5) };
+        var options = Patient with { MaxBodyBytesInFlight = 1_000_000, BodyTimeout = TimeSpan.FromSeconds(30) };
         await using var h = HttpHarness.Start(false, options: options);
         using (var holder = await h.ConnectAsync())
         {
             await holder.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n{");
-            await Task.Delay(200, TestContext.Current.CancellationToken); // let the server reserve the body
 
-            var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            // The server may not have reserved the body yet: ask until it answers 503 (no sleep to race).
+            var r = await UntilStatusAsync(h, 503);
             Assert.Equal(503, r.Status);
             Assert.Equal("1", r.Headers["Retry-After"]);
         }
 
         // The holder left mid-body: its bytes are returned and requests are served again.
-        await Task.Delay(200, TestContext.Current.CancellationToken);
-        var ok = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+        var ok = await UntilStatusAsync(h, 200);
         Assert.Equal(200, ok.Status);
     }
 
@@ -562,7 +584,7 @@ public class McpHttpServerTests
     public async Task Listen_stream_does_not_keep_its_body_reserved()
     {
         var body = ListenBody();
-        var options = Fast with { MaxBodyBytesInFlight = 1_000_000 };
+        var options = Patient with { MaxBodyBytesInFlight = 1_000_000 };
         await using var h = HttpHarness.Start(false, options: options);
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("POST", "/mcp", body, HttpHarness.Modern("subscriptions/listen")));
@@ -582,7 +604,7 @@ public class McpHttpServerTests
     public async Task Listen_streams_ack_push_and_completion(bool unix)
     {
         var rig = new TestRig(monitorScript: TestRig.CritThenOk());
-        await using var h = HttpHarness.Start(unix, rig, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        await using var h = HttpHarness.Start(unix, rig, options: Patient with { Keepalive = TimeSpan.FromSeconds(30) });
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody("7"), HttpHarness.Modern("subscriptions/listen")));
 
@@ -608,7 +630,7 @@ public class McpHttpServerTests
         using var done = await c.NextEventAsync(2);
         Assert.Equal(7, done.RootElement.GetProperty("id").GetInt32());
         Assert.Equal("complete", done.RootElement.GetProperty("result").GetProperty("resultType").GetString());
-        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(10)));
         await h.WaitForLogAsync("msg=push kind=resources_updated");
         await h.WaitForLogAsync("reason=shutdown");
     }
@@ -616,7 +638,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Keepalive_comment_is_sent_when_idle()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen")));
         await c.ReadUntilAsync("\n\n:\n\n");
@@ -626,7 +648,7 @@ public class McpHttpServerTests
     [MemberData(nameof(Transports))]
     public async Task Client_disconnect_removes_the_subscription(bool unix)
     {
-        await using var h = HttpHarness.Start(unix, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        await using var h = HttpHarness.Start(unix, options: Patient with { Keepalive = TimeSpan.FromSeconds(30) });
         var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen")));
         using (await c.NextEventAsync(0))
@@ -643,7 +665,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Listen_with_a_full_hub_is_503()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         for (var i = 0; i < 32; i++) Assert.True(h.Hub.TryAdd(SubscriptionKind.LegacyStream, null, out _));
         var r = await h.SendAsync("POST", "/mcp", ListenBody(), HttpHarness.Modern("subscriptions/listen"));
         Assert.Equal(503, r.Status);
@@ -657,7 +679,7 @@ public class McpHttpServerTests
     public async Task Get_stream_starts_with_the_current_status_then_pushes(bool unix)
     {
         var rig = new TestRig(calmRoot: true, monitorScript: TestRig.CritThenOk());
-        await using var h = HttpHarness.Start(unix, rig, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        await using var h = HttpHarness.Start(unix, rig, options: Patient with { Keepalive = TimeSpan.FromSeconds(30) });
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream"));
 
@@ -676,7 +698,7 @@ public class McpHttpServerTests
     public async Task Get_first_event_uses_the_monitors_effective_status_when_there_is_one()
     {
         var rig = new TestRig(calmRoot: true, monitorScript: TestRig.CritThenOk(), ticks: 1);
-        await using var h = HttpHarness.Start(false, rig, options: Fast);
+        await using var h = HttpHarness.Start(false, rig, options: Patient);
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream", "Last-Event-ID: 5"));
         using var first = await c.NextEventAsync(0);
@@ -686,7 +708,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Get_without_event_stream_accept_is_406()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         Assert.Equal(406, (await h.SendAsync("GET", "/mcp")).Status);
         Assert.Equal(406, (await h.SendAsync("GET", "/mcp", null, "Accept: application/json")).Status);
     }
@@ -694,7 +716,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Get_stream_ends_cleanly_on_shutdown_without_a_completion_message()
     {
-        await using var h = HttpHarness.Start(false, options: Fast with { Keepalive = TimeSpan.FromSeconds(30) });
+        await using var h = HttpHarness.Start(false, options: Patient with { Keepalive = TimeSpan.FromSeconds(30) });
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("GET", "/mcp", null, "Accept: text/event-stream"));
         using (await c.NextEventAsync(0))
@@ -702,7 +724,7 @@ public class McpHttpServerTests
         }
 
         await h.StopAsync();
-        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(await c.ReachesEofAsync(TimeSpan.FromSeconds(10)));
         Assert.Single(c.Events());
     }
 
@@ -711,7 +733,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Stop_closes_the_listener_so_new_connections_fail()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var endpoint = h.Endpoint;
         await h.StopAsync();
         await Assert.ThrowsAnyAsync<SocketException>(async () =>
@@ -723,7 +745,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Unix_socket_has_the_requested_mode_and_is_removed_on_dispose()
     {
-        var h = HttpHarness.Start(true, options: Fast, socketMode: 0x180 /* 0600 */);
+        var h = HttpHarness.Start(true, options: Patient, socketMode: 0x180 /* 0600 */);
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(h.SocketPath!));
         await h.DisposeAsync();
         Assert.Equal(UnixFile.Kind.Missing, UnixFile.GetKind(h.SocketPath!));
@@ -752,7 +774,7 @@ public class McpHttpServerTests
             using var rig = new TestRig(calmRoot: true);
             var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
             using var server = new McpHttpServer(new ListenAddress.Unix(path), 0x1B0, null, rig.Server, hub, rig.Health, null,
-                new Log(TextWriter.Null, LogLevel.Error), Fast);
+                new Log(TextWriter.Null, LogLevel.Error), Patient);
             server.Start();
             using var cts = new CancellationTokenSource();
             var run = server.RunAsync(cts.Token);
@@ -816,7 +838,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task A_live_socket_is_not_stolen()
     {
-        await using var first = HttpHarness.Start(true, options: Fast);
+        await using var first = HttpHarness.Start(true, options: Patient);
         using var rig = new TestRig(calmRoot: true);
         var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
         using var second = new McpHttpServer(new ListenAddress.Unix(first.SocketPath!), 0x1B0, null, rig.Server, hub, rig.Health, null,
@@ -829,7 +851,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task A_server_that_did_not_create_the_socket_does_not_delete_it_on_dispose()
     {
-        await using var first = HttpHarness.Start(true, options: Fast);
+        await using var first = HttpHarness.Start(true, options: Patient);
         using var rig = new TestRig(calmRoot: true);
         var hub = new SubscriberHub(new Log(TextWriter.Null, LogLevel.Error));
         var second = new McpHttpServer(new ListenAddress.Unix(first.SocketPath!), 0x1B0, null, rig.Server, hub, rig.Health, null,
@@ -842,7 +864,7 @@ public class McpHttpServerTests
     [Fact]
     public async Task Concurrent_requests_all_succeed()
     {
-        await using var h = HttpHarness.Start(false, options: Fast);
+        await using var h = HttpHarness.Start(false, options: Patient);
         var tasks = Enumerable.Range(0, 30).Select(_ =>
             h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
         var all = await Task.WhenAll(tasks);

@@ -97,11 +97,12 @@ public class HttpRequestReaderTests
 {
     private static readonly HttpReaderOptions Fast = new(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(300));
 
-    // Generous deadlines for tests that are about framing, not timing: a loaded runner must not turn them into 408s.
+    // The default for Read: generous deadlines for tests that are about framing, not timing, so a loaded runner cannot
+    // turn them into 408s. Only the tests that wait for a deadline to fire pass Fast, against input that never arrives.
     private static readonly HttpReaderOptions Patient = new(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
 
     private static Task<HttpReadResult> Read(Stream s, HttpReaderOptions? o = null) =>
-        new HttpRequestReader(s, o ?? Fast).ReadAsync(TestContext.Current.CancellationToken);
+        new HttpRequestReader(s, o ?? Patient).ReadAsync(TestContext.Current.CancellationToken);
 
     [Fact]
     public async Task Parses_a_get_with_lowercase_headers_and_a_query()
@@ -265,7 +266,7 @@ public class HttpRequestReaderTests
         using var held = budget.TryRent(900);
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 200\r\n\r\n");
-        var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        var r = await new HttpRequestReader(s, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.Equal(503, r.ErrorStatus);
         Assert.Equal(100, budget.Available);
     }
@@ -276,7 +277,7 @@ public class HttpRequestReaderTests
         var budget = new ByteBudget(1000);
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
-        var r = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        var r = await new HttpRequestReader(s, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.NotNull(r.Request);
         Assert.Equal(995, budget.Available);
         Assert.Same(r.Lease!.Buffer, System.Runtime.InteropServices.MemoryMarshal.TryGetArray(r.Request.Body, out var seg) ? seg.Array : null);
@@ -298,7 +299,7 @@ public class HttpRequestReaderTests
         var closed = new DuplexStream();
         await closed.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc");
         closed.Complete();
-        var eof = await new HttpRequestReader(closed, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
+        var eof = await new HttpRequestReader(closed, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.Null(eof.Request);
         Assert.Equal(1000, budget.Available);
     }
@@ -306,7 +307,7 @@ public class HttpRequestReaderTests
     [Fact]
     public async Task Silent_connection_is_closed_without_an_error_response()
     {
-        var r = await Read(new DuplexStream());
+        var r = await Read(new DuplexStream(), Fast);
         Assert.Null(r.Request);
         Assert.Equal(0, r.ErrorStatus);
     }
@@ -316,7 +317,7 @@ public class HttpRequestReaderTests
     {
         var s = new DuplexStream();
         await s.FeedAsync("GET /mcp HTTP/1.1\r\nHos");
-        Assert.Equal(408, (await Read(s)).ErrorStatus);
+        Assert.Equal(408, (await Read(s, Fast)).ErrorStatus);
     }
 
     [Fact]
@@ -342,7 +343,7 @@ public class HttpRequestReaderTests
     {
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc");
-        Assert.Equal(408, (await Read(s)).ErrorStatus);
+        Assert.Equal(408, (await Read(s, Fast)).ErrorStatus);
     }
 
     [Fact]
