@@ -39,6 +39,9 @@ public static class HealthPayload
             w.WriteNull("psi_memory");
         }
 
+        PayloadUtil.Number(w, "psi_memory_some_rate_pct", report.PsiRates?.Some, 2);
+        PayloadUtil.Number(w, "psi_memory_full_rate_pct", report.PsiRates?.Full, 2);
+
         if (report.Sample.IoPressure is { } io)
         {
             w.WritePropertyName("psi_io");

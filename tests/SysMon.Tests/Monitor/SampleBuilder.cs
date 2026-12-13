@@ -16,7 +16,7 @@ internal static class SampleBuilder
         bool memory = true, bool psi = true, long? oom = null, DateTimeOffset? at = null,
         double? ioFull = null, double? ioSome = 0, double ioFull60 = 0, IReadOnlyList<DiskMount>? disks = null,
         DiskBusy? busy = null, double? cpuSome10 = null, double cpuSome60 = 0, double? cpuFull10 = null,
-        long? serverRssBytes = null)
+        long? serverRssBytes = null, long? someTotalUs = null, long? fullTotalUs = null)
     {
         MemInfo? mem = null;
         if (memory)
@@ -26,8 +26,12 @@ internal static class SampleBuilder
                 : new MemInfo(1_000_000, (long)Math.Round(availablePct * 10_000), 1_000_000, (long)Math.Round(swapFreePct.Value * 10_000));
         }
 
+        // The memory PSI totals grow like a 100% stall by default (one microsecond per microsecond since T0), so the
+        // short-window rate never clears a condition unless a test sets the totals itself.
+        var elapsedUs = (long)((at ?? T0) - T0).TotalMilliseconds * 1000;
         PsiResource? p = psi
-            ? new PsiResource(some is null ? null : new PsiLine(some.Value, 0, 0, 0), full is null ? null : new PsiLine(full.Value, 0, 0, 0))
+            ? new PsiResource(some is null ? null : new PsiLine(some.Value, 0, 0, someTotalUs ?? elapsedUs),
+                full is null ? null : new PsiLine(full.Value, 0, 0, fullTotalUs ?? elapsedUs))
             : null;
         PsiResource? io = ioFull is null
             ? null

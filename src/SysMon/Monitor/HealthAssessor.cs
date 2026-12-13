@@ -34,8 +34,13 @@ public static class HealthAssessor
     /// The recent fall of RAM available (see <see cref="RamTrend.Span"/>); null if there is too little history. Without it
     /// the fast-drop rule is silent.
     /// </param>
+    /// <param name="psiRates">
+    /// The memory PSI stall rate over the last psi_fast_window_s (see <see cref="PsiTrend.Rates"/>); null if unknown. It can
+    /// only clear a memory PSI condition that the averages would raise, never raise one. Without it the rule is the plain
+    /// avg10 rule.
+    /// </param>
     public static Assessment Assess(Sample sample, Thresholds t, bool ioWarnActive = false,
-        HealthStatus ramActive = HealthStatus.Ok, bool swapWarnActive = false, RamFall? ramSpan = null)
+        HealthStatus ramActive = HealthStatus.Ok, bool swapWarnActive = false, RamFall? ramSpan = null, PsiRates? psiRates = null)
     {
         var status = HealthStatus.Ok;
         var reasons = new List<string>();
@@ -114,10 +119,28 @@ public static class HealthAssessor
             reasons.Add("meminfo unavailable");
         }
 
+        // Memory PSI. avg10 decays slowly after a stall ends (about 40% to 10% in 15 s), so a rule that fires on avg10 only
+        // is dropped for this sample when the stall rate of the last psi_fast_window_s (growth of the total= counter) is
+        // already below that rule's threshold: the stalls have stopped. The rate never raises anything.
         var psi = sample.MemoryPressure;
-        if (psi?.Full is { } full && full.Avg10 > t.PsiFullCrit)
+        var fastWindow = Thresholds.Fmt(t.PsiFastWindowS);
+        bool Decayed(string line, double avg10, double? rate, double limit)
+        {
+            if (rate is not { } r || r >= limit) return false;
+            notes.Add($"memory PSI {line} avg10={Up(avg10)} is still decaying, but the stall rate over the last {fastWindow} s is "
+                + $"{Down(r)}% (< {Thresholds.Fmt(limit)}): not counted");
+            return true;
+        }
+
+        var fullCounted = false;
+        if (psi?.Full is { } full && full.Avg10 > t.PsiFullCrit && !Decayed("full", full.Avg10, psiRates?.Full, t.PsiFullCrit))
+        {
             Raise(HealthStatus.Critical, $"memory PSI full avg10={Up(full.Avg10)} (> {Thresholds.Fmt(t.PsiFullCrit)})");
-        else if (psi?.Some is { } some && some.Avg10 > t.PsiSomeWarn)
+            fullCounted = true;
+        }
+
+        if (!fullCounted && psi?.Some is { } some && some.Avg10 > t.PsiSomeWarn
+            && !Decayed("some", some.Avg10, psiRates?.Some, t.PsiSomeWarn))
             Raise(HealthStatus.Warn, $"memory PSI some avg10={Up(some.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
 
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice.
