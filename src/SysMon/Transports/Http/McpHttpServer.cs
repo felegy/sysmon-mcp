@@ -67,6 +67,9 @@ public sealed class McpHttpServer(
     private Socket? _listener;
     private bool _createdUnixSocket;
 
+    /// <summary>Request body bytes currently reserved from the budget (tests wait on this instead of racing the server).</summary>
+    internal long BodyBytesInFlight => _bodyBudget is { } b ? b.Capacity - b.Available : 0;
+
     /// <summary>The bound endpoint (useful with port 0). Null before <see cref="Start"/>.</summary>
     public EndPoint? LocalEndPoint => _listener?.LocalEndPoint;
 
