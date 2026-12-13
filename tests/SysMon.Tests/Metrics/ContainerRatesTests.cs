@@ -425,6 +425,36 @@ public class ContainerPeaksTests
         Assert.Equal(0.1, d.RootElement.GetProperty("containers")[0].GetProperty("io_write_mib_s").GetDouble());
     }
 
+    [Theory]
+    [InlineData(100L, 10L, 300L, 40L, 15.0)]   // 30 of 200 new periods throttled
+    [InlineData(100L, 10L, 100L, 10L, null)]   // no period elapsed
+    [InlineData(100L, 10L, 200L, 210L, 100.0)] // never above 100
+    [InlineData(100L, 10L, 50L, 5L, null)]     // counters went backwards
+    public void Throttled_pct_is_the_share_of_new_periods_that_were_throttled(long p0, long t0, long p1, long t1, double? expected)
+    {
+        var rate = ContainerRate.Between(
+            ContainerRateTrackerTests.U("a") with { CpuNrPeriods = p0, CpuNrThrottled = t0 },
+            ContainerRateTrackerTests.U("a") with { CpuNrPeriods = p1, CpuNrThrottled = t1 }, TimeSpan.FromSeconds(2))!;
+        Assert.Equal(expected, rate.CpuThrottledPct);
+    }
+
+    [Fact]
+    public void Throttled_pct_is_null_when_a_counter_is_unknown_and_reaches_the_payload()
+    {
+        var known = ContainerRateTrackerTests.U("a") with { CpuNrPeriods = 0, CpuNrThrottled = 0, CpuMaxCores = 1.5, CpuThrottledUsec = 2_500_000 };
+        Assert.Null(ContainerRate.Between(ContainerRateTrackerTests.U("a"), known, TimeSpan.FromSeconds(1))!.CpuThrottledPct);
+        var after = known with { CpuNrPeriods = 20, CpuNrThrottled = 5, CpuThrottledUsec = 3_000_000 };
+        var rate = ContainerRate.Between(known, after, TimeSpan.FromSeconds(2))!;
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.ContainersPayload.Write(
+            w, new ContainerSnapshot(2, [after, ContainerRateTrackerTests.U("b")], null), 10, "memory",
+            new ContainerRates("monitor", 2000, new Dictionary<string, ContainerRate> { ["a"] = rate }))));
+        var rows = d.RootElement.GetProperty("containers").EnumerateArray().ToDictionary(r => r.GetProperty("id").GetString()!);
+        Assert.Equal((25.0, 1.5, 5, 3.0), (rows["a"].GetProperty("cpu_throttled_pct").GetDouble(), rows["a"].GetProperty("cpu_max_cores").GetDouble(),
+            rows["a"].GetProperty("cpu_nr_throttled").GetInt32(), rows["a"].GetProperty("cpu_throttled_s").GetDouble()));
+        foreach (var k in new[] { "cpu_throttled_pct", "cpu_max_cores", "cpu_nr_throttled", "cpu_throttled_s" })
+            Assert.Equal(JsonValueKind.Null, rows["b"].GetProperty(k).ValueKind);
+    }
+
     private static readonly DateTimeOffset T0 = SampleBuilder.T0;
 
     [Fact]

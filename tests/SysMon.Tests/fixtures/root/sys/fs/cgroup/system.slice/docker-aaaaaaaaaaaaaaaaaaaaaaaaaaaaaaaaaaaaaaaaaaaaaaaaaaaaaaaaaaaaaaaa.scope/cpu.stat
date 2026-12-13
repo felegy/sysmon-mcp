@@ -1,4 +1,6 @@
 usage_usec 12345678
 user_usec 10000000
 system_usec 2345678
-nr_periods 0
+nr_periods 200
+nr_throttled 50
+throttled_usec 1500000

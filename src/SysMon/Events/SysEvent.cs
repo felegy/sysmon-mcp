@@ -6,7 +6,7 @@ public sealed record EventProcess(int Pid, string Name, int? Uid, long RssMib, s
 /// <summary>A top-by-memory container of an event snapshot; rates come from the monitor's last two observations.</summary>
 public sealed record EventContainer(
     string Id, string Kind, double? MemoryCurrentMib, double? CpuPct, double? IoReadMibPerSec, double? IoWriteMibPerSec,
-    double? MemoryAnonMib = null, double? MemoryFileMib = null);
+    double? MemoryAnonMib = null, double? MemoryFileMib = null, double? CpuThrottledPct = null);
 
 /// <summary>A watched cgroup in an event snapshot: its working set and the percentage of its limit (null without a limit).</summary>
 public sealed record EventWatched(string Name, double? WorkingSetMib, double? PctOfLimit);

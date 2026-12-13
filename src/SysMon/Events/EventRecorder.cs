@@ -90,7 +90,8 @@ public sealed class EventRecorder(
             foreach (var (row, rate) in containers.Top(TopN, time.GetUtcNow(), TimeSpan.FromSeconds(30)))
                 rows.Add(new EventContainer(row.Id, row.Kind, row.MemoryCurrentBytes is { } m ? m / (1024.0 * 1024) : null,
                     rate?.CpuPct, rate?.ReadMibPerSec, rate?.WriteMibPerSec,
-                    row.MemoryAnonBytes is { } an ? an / (1024.0 * 1024) : null, row.MemoryFileBytes is { } fl ? fl / (1024.0 * 1024) : null));
+                    row.MemoryAnonBytes is { } an ? an / (1024.0 * 1024) : null, row.MemoryFileBytes is { } fl ? fl / (1024.0 * 1024) : null,
+                    rate?.CpuThrottledPct));
         }
 
         return new EventSnapshot(s?.Memory?.AvailablePct, s?.Memory?.SwapFreePct, s?.MemoryPressure?.Some?.Avg10,
