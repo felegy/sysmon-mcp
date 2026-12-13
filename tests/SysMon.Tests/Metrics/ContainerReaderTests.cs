@@ -104,6 +104,30 @@ public class ContainerReaderTests
     }
 
     [Fact]
+    public void Cpu_limit_and_throttling_come_from_cpu_max_and_cpu_stat()
+    {
+        var a = Row("aaaaaaaaaaaa");
+        Assert.Equal((2.0, 200L, 50L, 1500000L), (a.CpuMaxCores, a.CpuNrPeriods, a.CpuNrThrottled, a.CpuThrottledUsec));
+        var b = Row("bbbbbbbbbbbb"); // cpu.stat with usage_usec only, no cpu.max
+        Assert.Equal((((double?)null), ((long?)null), ((long?)null), ((long?)null)), (b.CpuMaxCores, b.CpuNrPeriods, b.CpuNrThrottled, b.CpuThrottledUsec));
+        var c = Row("cccccccccccc"); // "max 100000", no cpu.stat
+        Assert.Equal(((double?)null, (long?)null), (c.CpuMaxCores, c.CpuNrThrottled));
+    }
+
+    [Theory]
+    [InlineData("200000 100000\n", 2.0)]
+    [InlineData("50000 100000", 0.5)]
+    [InlineData("max 100000\n", null)]
+    [InlineData("100000", 1.0)]
+    [InlineData("100000 0", null)]
+    [InlineData("abc def", null)]
+    [InlineData("1 2 3", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void Cpu_max_parses_quota_over_period(string? content, double? expected) =>
+        Assert.Equal(expected, CgroupFileParser.CpuMaxCores(content));
+
+    [Fact]
     public void A_partial_or_garbage_memory_stat_gives_nulls_per_field()
     {
         using var t = new TempCgroup();

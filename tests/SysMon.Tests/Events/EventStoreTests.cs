@@ -307,6 +307,15 @@ public sealed class EventStoreTests : IDisposable
         Assert.Equal((300.5, 1700.5), (c.MemoryAnonMib, c.MemoryFileMib)); // one decimal, like the other numbers
     }
 
+    [Fact]
+    public void Container_throttled_share_round_trips_through_the_file()
+    {
+        var a = Create();
+        Record(a, Status() with { Snapshot = Snapshot() with { TopContainers = [new EventContainer("c1", "container", 2048, 1, 2, 3, CpuThrottledPct: 42.5), new EventContainer("c2", "container", 1, null, null, null)] } });
+        var c = Create().Query(TimeSpan.FromHours(1), null, 1)[0].Snapshot.TopContainers;
+        Assert.Equal((42.5, (double?)null), (c[0].CpuThrottledPct, c[1].CpuThrottledPct));
+    }
+
     private static UnixFileMode Mode(string path) => System.IO.File.GetUnixFileMode(path);
 
     [Fact]

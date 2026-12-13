@@ -140,6 +140,19 @@ public sealed class EventRecorderTests : IDisposable
     }
 
     [Fact]
+    public void The_container_snapshot_carries_the_throttled_share()
+    {
+        var tracker = new ContainerRateTracker();
+        tracker.Observe(T0, [Container("aaaaaaaaaaaa", 2000L << 20, 0) with { CpuNrPeriods = 0, CpuNrThrottled = 0 }, Container("bbbbbbbbbbbb", 10L << 20, 0)]);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        tracker.Observe(_time.GetUtcNow(), [Container("aaaaaaaaaaaa", 2000L << 20, 0) with { CpuNrPeriods = 20, CpuNrThrottled = 5 }, Container("bbbbbbbbbbbb", 10L << 20, 0)]);
+        var recorder = Recorder(() => null, tracker);
+        recorder.OnKill(new EarlyOomKill("2026-12-10T12:15:06+0000", "SIGTERM", 5, "x", null));
+        var c = _store.Query(TimeSpan.FromHours(1), null, 1)[0].Snapshot.TopContainers;
+        Assert.Equal(((double?)25.0, (double?)null), (c[0].CpuThrottledPct, c[1].CpuThrottledPct));
+    }
+
+    [Fact]
     public void Every_effective_change_is_one_event_and_a_steady_status_none()
     {
         var script = new[] { Make(availablePct: 50), Make(availablePct: 5), Make(availablePct: 5), Make(availablePct: 50), Make(availablePct: 50) };

@@ -50,10 +50,14 @@ public static class ContainersPayload
             PayloadUtil.Long(w, "oom_kills", c.OomKills);
             PayloadUtil.Long(w, "pids", c.Pids);
             PayloadUtil.Number(w, "cpu_usage_sec", c.CpuUsageUsec / 1e6);
+            PayloadUtil.Number(w, "cpu_max_cores", c.CpuMaxCores, 2);
+            PayloadUtil.Long(w, "cpu_nr_throttled", c.CpuNrThrottled);
+            PayloadUtil.Number(w, "cpu_throttled_s", c.CpuThrottledUsec / 1e6);
             PayloadUtil.Number(w, "io_read_mib", MiB(c.IoReadBytes));
             PayloadUtil.Number(w, "io_write_mib", MiB(c.IoWriteBytes));
             var rate = RateOf(c);
             PayloadUtil.Number(w, "cpu_pct", rate?.CpuPct);
+            PayloadUtil.Number(w, "cpu_throttled_pct", rate?.CpuThrottledPct);
             PayloadUtil.Number(w, "io_read_mib_s", rate?.ReadMibPerSec, 2);
             PayloadUtil.Number(w, "io_write_mib_s", rate?.WriteMibPerSec, 2);
             w.WriteStartObject("psi");

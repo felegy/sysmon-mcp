@@ -25,6 +25,19 @@ public static class CgroupFileParser
         return null;
     }
 
+    /// <summary>cpu.max "&lt;quota|max&gt; &lt;period&gt;" as cores (quota / period). "max", a zero period or garbage gives null.</summary>
+    public static double? CpuMaxCores(string? content)
+    {
+        if (content is null) return null;
+        var parts = content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 1 or > 2) return null;
+        // a lone quota means the default period of 100000 us (the kernel always prints both)
+        var period = 100000L;
+        if (!long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var quota)) return null;
+        if (parts.Length == 2 && !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out period)) return null;
+        return period > 0 ? (double)quota / period : null;
+    }
+
     /// <summary>Sums rbytes= and wbytes= over all lines of io.stat. A sum is null if lines exist but none carried the field.
     /// Readable but empty content (a cgroup that has done no IO yet) is (0, 0); a missing file (null) is (null, null).</summary>
     public static (long? ReadBytes, long? WriteBytes) IoBytes(string? content)

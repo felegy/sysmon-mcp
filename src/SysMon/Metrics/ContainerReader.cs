@@ -107,7 +107,9 @@ public sealed class ContainerReader(ProcFs fs)
             CgroupFileParser.Keyed(events, "oom"), CgroupFileParser.Keyed(events, "oom_kill"),
             CgroupFileParser.Counter(Text("pids.current")), CgroupFileParser.Keyed(cpuStat, "usage_usec"), read, write,
             Psi("cpu.pressure"), Psi("memory.pressure"), Psi("io.pressure"), MainProcess(path),
-            CgroupFileParser.Keyed(memStat, "anon"), CgroupFileParser.Keyed(memStat, "file"));
+            CgroupFileParser.Keyed(memStat, "anon"), CgroupFileParser.Keyed(memStat, "file"),
+            CgroupFileParser.CpuMaxCores(Text("cpu.max")), CgroupFileParser.Keyed(cpuStat, "nr_periods"),
+            CgroupFileParser.Keyed(cpuStat, "nr_throttled"), CgroupFileParser.Keyed(cpuStat, "throttled_usec"));
     }
 
     // The first PID of the cgroup itself, else of its descendant cgroups: breadth-first, children in ordinal order, at most

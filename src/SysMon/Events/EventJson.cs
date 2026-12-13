@@ -91,6 +91,7 @@ internal static class EventJson
             PayloadUtil.Number(w, "memory_anon_mib", c.MemoryAnonMib);
             PayloadUtil.Number(w, "memory_file_mib", c.MemoryFileMib);
             PayloadUtil.Number(w, "cpu_pct", c.CpuPct);
+            PayloadUtil.Number(w, "cpu_throttled_pct", c.CpuThrottledPct);
             PayloadUtil.Number(w, "io_read_mib_s", c.IoReadMibPerSec);
             PayloadUtil.Number(w, "io_write_mib_s", c.IoWriteMibPerSec);
             w.WriteEndObject();
@@ -161,7 +162,7 @@ internal static class EventJson
                     foreach (var c in tc.EnumerateArray())
                         if (c.ValueKind == JsonValueKind.Object && Str(c, "id") is { } id)
                             conts.Add(new EventContainer(id, Str(c, "kind") ?? "container", Num(c, "memory_current_mib"), Num(c, "cpu_pct"),
-                                Num(c, "io_read_mib_s"), Num(c, "io_write_mib_s"), Num(c, "memory_anon_mib"), Num(c, "memory_file_mib")));
+                                Num(c, "io_read_mib_s"), Num(c, "io_write_mib_s"), Num(c, "memory_anon_mib"), Num(c, "memory_file_mib"), Num(c, "cpu_throttled_pct")));
                 var watched = new List<EventWatched>();
                 if (s.TryGetProperty("watched", out var tw) && tw.ValueKind == JsonValueKind.Array)
                     foreach (var c in tw.EnumerateArray())
