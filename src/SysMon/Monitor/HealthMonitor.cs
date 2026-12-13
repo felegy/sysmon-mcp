@@ -24,6 +24,11 @@ public sealed class HealthMonitor(
     /// <summary>The recent RAM history behind the fast-drop rule; the health tool reads it for its fresh sample.</summary>
     public RamTrend RamTrend => _ramTrend;
 
+    private readonly PsiTrend _psiTrend = new(TimeSpan.FromSeconds(thresholds.PsiFastWindowS));
+
+    /// <summary>The recent memory PSI totals behind the short-window stall rate; the health tool reads it for its fresh sample.</summary>
+    public PsiTrend PsiTrend => _psiTrend;
+
     /// <summary>Latest published snapshot; null before the first successful tick.</summary>
     public HealthSnapshot? Current => _current;
 
@@ -51,9 +56,11 @@ public sealed class HealthMonitor(
                 span = _ramTrend.Span(now, mem.AvailablePct);
                 _ramTrend.Add(now, mem.AvailablePct);
             }
+            var rates = _psiTrend.Rates(now, s.MemoryPressure);
+            _psiTrend.Add(now, s.MemoryPressure);
             var cur = _current;
             var raw = HealthAssessor.Assess(s, thresholds, cur?.IoWarnActive ?? false,
-                cur?.RamActive ?? HealthStatus.Ok, cur?.SwapWarnActive ?? false, span);
+                cur?.RamActive ?? HealthStatus.Ok, cur?.SwapWarnActive ?? false, span, rates);
             peaks.Add(s, raw.Status, span?.DropPp);
             containers?.Observe(s.At);
 

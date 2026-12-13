@@ -16,7 +16,8 @@ public sealed record HealthReport(
     Sample Sample,
     IReadOnlyList<string>? Notes = null,
     bool IoPsiWithoutDiskActivity = false,
-    string? LastKillAt = null);
+    string? LastKillAt = null,
+    PsiRates? PsiRates = null);
 
 /// <summary>Combines a fresh sample with the monitor's state into the payload of the health tool and resource.</summary>
 public sealed class HealthService(
@@ -31,14 +32,15 @@ public sealed class HealthService(
         var sample = sampler.Take(freshDisks: true);
         var current = monitor?.Current;
         RamFall? span = sample.Memory is { } mem ? monitor?.RamTrend.Span(sample.At, mem.AvailablePct) : null;
+        var rates = monitor?.PsiTrend.Rates(sample.At, sample.MemoryPressure);
         var fresh = HealthAssessor.Assess(sample, thresholds, current?.IoWarnActive ?? false,
-            current?.RamActive ?? HealthStatus.Ok, current?.SwapWarnActive ?? false, span);
+            current?.RamActive ?? HealthStatus.Ok, current?.SwapWarnActive ?? false, span, rates);
         var held = monitor?.Current?.Effective;
         var status = held is { } h && h > fresh.Status ? h : fresh.Status;
 
         var reasons = HealthReasons.Combine(status, fresh, held, monitor?.Current?.HeldAdvice);
 
-        return new HealthReport(status, fresh.Status, held, reasons, sample, fresh.Notes, fresh.IoPsiWithoutDiskActivity, LastKillAt());
+        return new HealthReport(status, fresh.Status, held, reasons, sample, fresh.Notes, fresh.IoPsiWithoutDiskActivity, LastKillAt(), rates);
     }
 
     // The follower's newest kill timestamp: a cheap read from memory, null if no follower is wired or alive.

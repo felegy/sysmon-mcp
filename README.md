@@ -48,7 +48,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_io`, `psi_cpu` (host `/proc/pressure/cpu`, `null` if unreadable), `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `server_rss_mib` / `server_rss_peak_mib` (VmRSS and VmHWM of the server process itself, in MiB, `null` if `/proc/self/status` is unreadable; see *the service's own memory* in Deployment), `last_kill_at` (the journal timestamp of the newest earlyoom **or kernel OOM** kill the journal followers know, `null` when no follower is running or none saw a kill; the hooks use it to notice a kill without asking the journal), `sampled_at`. Status counts memory, IO pressure, sustained host CPU pressure and disk space. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_memory_some_rate_pct` / `psi_memory_full_rate_pct` (stall rate of the memory PSI lines over the last `psi_fast_window_s`, in percent of wall time; `null` without enough history, without totals, in `--check`, or with the window off), `psi_io`, `psi_cpu` (host `/proc/pressure/cpu`, `null` if unreadable), `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `server_rss_mib` / `server_rss_peak_mib` (VmRSS and VmHWM of the server process itself, in MiB, `null` if `/proc/self/status` is unreadable; see *the service's own memory* in Deployment), `last_kill_at` (the journal timestamp of the newest earlyoom **or kernel OOM** kill the journal followers know, `null` when no follower is running or none saw a kill; the hooks use it to notice a kill without asking the journal), `sampled_at`. Status counts memory, IO pressure, sustained host CPU pressure and disk space. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
@@ -262,8 +262,8 @@ consequence is that **container names are not available**, only ids. Match a row
 | RAM available < 20% (`ram_warn`) | `warn` |
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
 | RAM available is still above `ram_warn` but has fallen at least `ram_drop_pp` (15) percentage points over the last `ram_drop_window_s` (10) seconds, and at that rate would reach `ram_warn` within `ram_drop_horizon_s` (30) seconds | `warn`, **never `critical`**. Early warning for a fast fall; below `ram_warn` the normal rule applies. `ram_drop_pp=0` disables it. See below |
-| Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
-| Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
+| Memory PSI `full avg10` > 10 (`psi_full_crit`), unless the stall rate has already fallen below it (see *Fast PSI recovery*) | `critical` |
+| Memory PSI `some avg10` > 20 (`psi_some_warn`), same exception | `warn` |
 | IO PSI `full avg10` > 20 (`io_full_warn`), **and** a disk is congested (`io_queue_min` or `io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `full avg60` > 20 only **holds** a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, and only **while a disk is still congested** (the newest 10 s average); it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. Once the disk is calm the warning is no longer held and the usual calm samples clear it, so a long `avg60` tail does not bridge an idle disk. A standalone `--check` has no monitor and sees only the `avg10` rule. `io_full_warn` was 10 before this version (set `io_full_warn=10` to get that threshold back, with the new gated hold) |
 | IO PSI `full avg10` > 10 (`io_note`) and below the warning, **and** a disk is congested | no change of status: a note only, e.g. `IO PSI full avg10=17.1 (> 10), disk congested (busy 55.9%, queue 5.1): heavy disk IO`. Ordinary work such as `docker run hello-world` lands here. `io_note=0` disables it. Not forwarded by the client hooks (they act on `warn`/`critical` only) |
 | Host CPU PSI `some avg60` >= `cpu_warn` (**off by default**, 0; opt in, e.g. `cpu_warn=90`) | `warn`, **never `critical`**. Sustained shortage only: `avg60` keeps a short build burst from flipping the status. The usual 5 calmer samples apply before it clears. Only the `some` line of the host `/proc/pressure/cpu` counts (a host `full` line, if the kernel shows one, is ignored); per-container throttling never raises a warning. A load average of 2.46 on 2 cores with `some avg10=84` used to report `ok` with no hint; it now gets the note below |
@@ -284,6 +284,20 @@ Measured on a 2-vCPU / 7.9 GiB VM at 1 s sampling: free RAM fell from 87% to 20%
 `health` still said `ok` at 41.7% (an IO warning had just cleared) and said `warn` only 10 s later at 19.8%, about 10 s
 before earlyoom (5%) would have acted. In a second run RAM fell from 72% to 13% in 28 s, with only 1 s between `warn`
 and `critical`. With this rule the first `warn` comes about 6 to 7 s into the fall, at about 70% free.
+
+**Fast PSI recovery.** `avg10` decays slowly after the stalls have stopped (about 40% to 10% in 15 s), so a status that only
+follows the averages stays `critical` (and the pre hook keeps denying heavy commands) long after the memory hog is gone.
+Measured: in the sandbox a kernel kill with RAM already 95% free left about 20 s of needless `critical` and 10 hook denies; on
+the VM (v0.5.0 pressure run) the last kill was at 08:58:33 and the status went `critical` to `warn` only at 08:59:04, 31 s later,
+with RAM 89.7% free. The monitor therefore also remembers the `total=` counters (microseconds, monotonic) of `/proc/pressure/memory`
+for `psi_fast_window_s` (default 2) seconds and computes the stall rate, growth of `total` divided by elapsed time, as a percentage.
+It is used **only to clear, never to raise**: when a memory PSI rule would fire on `avg10`, but the rate of that line (`some` for
+`psi_some_warn`, `full` for `psi_full_crit`) is below the rule's threshold, that condition does not count for the sample, and a note says
+so: `memory PSI full avg10=18.2 is still decaying, but the stall rate over the last 2 s is 0.3% (< 10): not counted`. RAM, swap, the fast-fall
+rule, the bands, IO, CPU and disk rules are unchanged, and RAM below `ram_crit` still holds `critical`. The usual 5 calmer samples still
+apply, so the recovery after a kill takes about 5 to 7 s instead of 20 to 30 s. A counter that goes backwards (reset) or a missing total
+leaves the line silent (the plain `avg10` rule applies), as does `psi_fast_window_s=0`. The `health` tool's fresh sample reads the same
+history (read-only), so `health` and the monitor agree; `--check` has no history and uses `avg10` only.
 
 **Band.** Once `warn` (or `critical`) is in effect because RAM is below `ram_warn` (or `ram_crit`), a sample only counts as
 calmer when RAM available is at least the threshold plus `ram_band` (2 pp); likewise swap free against `swap_warn` plus
@@ -440,6 +454,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `ram_drop_pp` | 15 | Fast-fall rule: `warn` when RAM available fell at least this many percentage points over the window and would reach `ram_warn` within the horizon; 0 disables it. Never `critical` |
 | `ram_drop_window_s` | 10 | The window of the fast-fall rule in seconds (1..300) |
 | `ram_drop_horizon_s` | 30 | Warn only if, at the current rate, RAM would reach `ram_warn` within this many seconds (1..3600) |
+| `psi_fast_window_s` | 2 | Window in seconds of the memory PSI stall rate that clears a memory PSI condition `avg10` still shows after the stalls stopped (0..60); 0 disables it |
 | `ram_band` | 2 | Percentage points above `ram_warn`/`ram_crit` that RAM must reach before a RAM warning or critical counts as calmer (0..50); 0 disables the band |
 | `swap_band` | 2 | The same for `swap_warn` (0..50) |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
@@ -449,7 +464,7 @@ allowed). Spaces around items, keys and values are ignored.
 Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
 warning.
 
-- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands) is skipped.
+- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands, 0..60 for `psi_fast_window_s`) is skipped.
 - If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
   `disk_crit` and `disk_warn`.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
@@ -460,7 +475,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,io_note=5,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,io_note=5,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2,psi_fast_window_s=2
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -1241,7 +1256,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1234 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1252 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 72 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
