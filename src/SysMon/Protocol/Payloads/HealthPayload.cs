@@ -140,6 +140,7 @@ public static class HealthPayload
             w.WriteNull("psi_memory");
         }
 
+        PayloadUtil.Number(w, "stall_rate_pct", c.StallRatePct, 2);
         w.WriteEndObject();
     }
 }

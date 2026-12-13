@@ -30,6 +30,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
     private readonly IReadOnlyList<WatchedCgroup> _watched = watched ?? [];
     private readonly Lock _watchedLock = new();
     private readonly Dictionary<string, long> _lastOomKill = [];
+    private readonly Dictionary<string, (DateTimeOffset At, long Total)> _lastFull = [];
     private IReadOnlyList<DiskMount>? _disks;
     private DateTimeOffset _disksAt;
 
@@ -85,7 +86,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
 
     private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy, bool record) =>
         new(now, reader.Memory(), reader.MemoryPressure(), reader.OomKillTotal(), reader.IoPressure(),
-            Disks(now, freshDisks), busy, reader.CpuPressure(), reader.OwnMemory(), Watched(record));
+            Disks(now, freshDisks), busy, reader.CpuPressure(), reader.OwnMemory(), Watched(record, now));
 
     private IReadOnlyList<DiskMount> Disks(DateTimeOffset now, bool fresh)
     {
@@ -101,9 +102,29 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
         }
     }
 
+    // The full-stall rate of a watched cgroup since the monitor's previous observation, from the memory.pressure total=
+    // counter. Like the oom_kill baseline, only the monitor's sample moves it. An interval under half a second (a tool call
+    // right after a tick) or a counter that went backwards is not judged: null, and the assessor then trusts avg10.
+    private double? StallRate(string path, WatchedUsage u, DateTimeOffset now, bool record)
+    {
+        if (u.Psi?.Full?.TotalUs is not { } total)
+        {
+            if (record) _lastFull.Remove(path);
+            return null;
+        }
+        double? rate = null;
+        if (_lastFull.TryGetValue(path, out var before))
+        {
+            var us = (now - before.At).TotalSeconds * 1_000_000;
+            if (us >= 500_000 && total >= before.Total) rate = (total - before.Total) / us * 100;
+        }
+        if (record) _lastFull[path] = (now, total);
+        return rate;
+    }
+
     // Every call reads the files. The oom_kill growth is measured against the monitor's previous observation; only the
     // monitor's own sample (record) moves that baseline, so a tool call between two ticks sees the same growth the next tick will.
-    private List<WatchedUsage> Watched(bool record)
+    private List<WatchedUsage> Watched(bool record, DateTimeOffset now)
     {
         if (_watched.Count == 0) return [];
         var result = new List<WatchedUsage>(_watched.Count);
@@ -122,6 +143,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
                 {
                     _lastOomKill.Remove(c.Path);
                 }
+                u = u with { StallRatePct = StallRate(c.Path, u, now, record) };
                 result.Add(u);
             }
         }

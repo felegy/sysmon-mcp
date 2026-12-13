@@ -9,10 +9,14 @@ public sealed record WatchedEvents(long? High, long? Max, long? Oom, long? OomKi
 /// (and for an unreadable file, which is the same for the assessment: no limit).
 /// </summary>
 /// <param name="OomKillIncrease">Growth of memory.events oom_kill since the monitor's previous observation; 0 on the first.</param>
+/// <param name="StallRatePct">
+/// Memory PSI full stall rate in percent of wall time since the monitor's previous observation (growth of the total= counter);
+/// null if unknown (first observation, interval under half a second, counter missing or reset).
+/// </param>
 public sealed record WatchedUsage(
     string Path, string Name, bool Present, long? CurrentBytes, long? AnonBytes, long? FileBytes, long? InactiveFileBytes,
     long? HighBytes, long? MaxBytes, long? SwapCurrentBytes, long? SwapMaxBytes, WatchedEvents? Events, PsiResource? Psi,
-    long OomKillIncrease = 0)
+    long OomKillIncrease = 0, double? StallRatePct = null)
 {
     public static WatchedUsage Absent(WatchedCgroup c) =>
         new(c.Path, c.Name, false, null, null, null, null, null, null, null, null, null, null);
