@@ -92,7 +92,13 @@ public sealed class ContainerPeaks
         }
     }
 
-    /// <summary>Maxima per id over the window, largest memory peak first (ties by id), at most <paramref name="top"/> rows.</summary>
+    /// <summary>
+    /// Maxima per id over the window: the <paramref name="top"/> largest memory peaks, plus every container with
+    /// <c>OomKills &gt; 0</c> that is not among them (a small container killed at its own limit is never the biggest, but
+    /// is exactly the one that matters). Those extras are capped at <paramref name="top"/> rows, the ones with the most
+    /// kills first, then the most recently seen. The result is sorted by memory peak, largest first (ties by id), so it
+    /// has at most 2 * <paramref name="top"/> rows.
+    /// </summary>
     public IReadOnlyList<ContainerPeak> Summarize(TimeSpan window, DateTimeOffset now, int top)
     {
         var from = Math.DivRem((now - window).ToUnixTimeMilliseconds(), _spanMs, out _);
@@ -119,9 +125,14 @@ public sealed class ContainerPeaks
             }
         }
 
-        return merged.Values
+        var byMemory = merged.Values.OrderByDescending(e => e.Memory).ThenBy(e => e.Id, StringComparer.Ordinal).ToList();
+        var rows = byMemory.Take(top).ToList();
+        rows.AddRange(byMemory.Skip(top).Where(e => e.OomKills > 0)
+            .OrderByDescending(e => e.OomKills).ThenByDescending(e => e.LastSeen).ThenBy(e => e.Id, StringComparer.Ordinal)
+            .Take(top));
+
+        return rows
             .OrderByDescending(e => e.Memory).ThenBy(e => e.Id, StringComparer.Ordinal)
-            .Take(top)
             .Select(e => new ContainerPeak(e.Id, e.Kind, e.Runtime, e.Cpu, e.Memory, e.LastSeen, e.Io, e.OomKills))
             .ToList();
     }
