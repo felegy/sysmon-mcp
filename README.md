@@ -7,7 +7,7 @@ earlyoom) to AI coding agents such as **Claude Code** and **GitHub Copilot CLI**
 when the health status changes. Agents can then reduce parallel work (Docker containers, builds, test suites)
 **before** earlyoom kills it.
 
-It is a single **.NET 10 Native AOT** binary with no runtime dependencies (version 0.4.1, see
+It is a single **.NET 10 Native AOT** binary with no runtime dependencies (version 0.5.0, see
 [`src/SysMon/SysMon.csproj`](src/SysMon/SysMon.csproj)). It runs as a hardened **systemd system service**, so the
 unprivileged agent user cannot stop it or tamper with it.
 
@@ -431,7 +431,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `swap_warn` | 15 | `warn` when swap free is below this |
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
-| `io_full_warn` | 20 | `warn` when IO PSI `full avg10` is above this and a disk is congested; `full avg60` above it keeps such a warning while the disk is still congested (warn only). Changed from 10 in this version; `io_full_warn=10` restores the old limit |
+| `io_full_warn` | 20 | `warn` when IO PSI `full avg10` is above this and a disk is congested; `full avg60` above it keeps such a warning while the disk is still congested (warn only). Changed from 10 in 0.5.0; `io_full_warn=10` restores the old limit |
 | `io_note` | 10 | Add a note (no status change) when IO PSI `full avg10` is above this, below `io_full_warn`, and a disk is congested; 0 disables the note. Not shown for the same sample as an IO warning, so a value at or above `io_full_warn` never shows |
 | `io_busy_min` | 80 | IO PSI counts while a block device is at least this percent busy (utilisation, `io_ticks`); 0 disables this criterion |
 | `io_queue_min` | 1 | IO PSI counts while a block device's average queue depth is at least this (decimals allowed, 0..1000); 0 disables this criterion. Both at 0 turn the IO gate off |
@@ -640,7 +640,7 @@ The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (nex
 do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
 
 Measured on x64 (approximate): binary **4.6 MiB** (4,787,592 bytes, with the hook regex), idle **RSS about 7 MB** (HTTP mode, a few seconds after
-start, no clients). `--version` prints `0.4.1`, plus `+<git commit>` when built in a git checkout. The images and bundles built by CI carry it too; a local `docker build` can pass `--build-arg SOURCE_REVISION=$(git rev-parse HEAD)` (without it the bare version is printed).
+start, no clients). `--version` prints `0.5.0`, plus `+<git commit>` when built in a git checkout. The images and bundles built by CI carry it too; a local `docker build` can pass `--build-arg SOURCE_REVISION=$(git rev-parse HEAD)` (without it the bare version is printed).
 
 ```bash
 dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)
@@ -898,7 +898,7 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 `/usr/local/cloud-config`, which writes the unit and starts the service at every boot:
 
 ```bash
-sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.4.1
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.5.0
 ```
 
 The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp` (persistent), because `/var/lib` is not
