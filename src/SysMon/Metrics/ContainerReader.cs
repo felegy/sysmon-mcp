@@ -97,6 +97,7 @@ public sealed class ContainerReader(ProcFs fs)
         var current = CgroupFileParser.Counter(Text("memory.current"));
         var events = Text("memory.events");
         var cpuStat = Text("cpu.stat");
+        var memStat = Text("memory.stat");
         var (read, write) = CgroupFileParser.IoBytes(Text("io.stat"));
         double? pct = current is { } cur && memTotal is > 0 ? 100.0 * cur / memTotal : null;
 
@@ -105,7 +106,8 @@ public sealed class ContainerReader(ProcFs fs)
             current, CgroupFileParser.Counter(Text("memory.peak")), CgroupFileParser.Counter(Text("memory.max")), pct,
             CgroupFileParser.Keyed(events, "oom"), CgroupFileParser.Keyed(events, "oom_kill"),
             CgroupFileParser.Counter(Text("pids.current")), CgroupFileParser.Keyed(cpuStat, "usage_usec"), read, write,
-            Psi("cpu.pressure"), Psi("memory.pressure"), Psi("io.pressure"), MainProcess(path));
+            Psi("cpu.pressure"), Psi("memory.pressure"), Psi("io.pressure"), MainProcess(path),
+            CgroupFileParser.Keyed(memStat, "anon"), CgroupFileParser.Keyed(memStat, "file"));
     }
 
     // The first PID of the cgroup itself, else of its descendant cgroups: breadth-first, children in ordinal order, at most

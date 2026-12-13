@@ -43,6 +43,11 @@ public sealed class HealthMonitor(
     /// </summary>
     public event Action<HealthChange>? Changed;
 
+    /// <summary>Raised once, on the first successful tick, before <see cref="Changed"/> for that tick (same rules as <see cref="Changed"/>).</summary>
+    public event Action<HealthSnapshot>? FirstSnapshot;
+
+    private bool _first = true;
+
     /// <summary>One sampling step. Never throws: any failure goes to onError and leaves the state unchanged.</summary>
     public void Tick()
     {
@@ -72,10 +77,16 @@ public sealed class HealthMonitor(
                 _heldAdvice = raw.Reasons.Where(HealthAssessor.IsAdvice).ToList();
             var snapshot = new HealthSnapshot(s, raw, effective, now) { HeldAdvice = _heldAdvice };
 
+            if (_first)
+            {
+                _first = false;
+                Raise(FirstSnapshot, snapshot);
+            }
+
             if (changed)
             {
                 peaks.AddTransition(new Transition(snapshot.At, before, snapshot.Effective, raw.Reasons));
-                Raise(new HealthChange(before, snapshot.Effective, snapshot));
+                Raise(Changed, new HealthChange(before, snapshot.Effective, snapshot));
             }
 
             // Kills only happen under pressure: keep the top-process snapshot only while not ok, so an idle host does not
@@ -117,15 +128,14 @@ public sealed class HealthMonitor(
 
     private void TakeProcessSnapshot(DateTimeOffset at) => killIdentifier?.Snapshot(at);
 
-    private void Raise(HealthChange change)
+    private void Raise<T>(Action<T>? handlers, T arg)
     {
-        var handlers = Changed;
         if (handlers is null) return;
         foreach (var handler in handlers.GetInvocationList())
         {
             try
             {
-                ((Action<HealthChange>)handler)(change);
+                ((Action<T>)handler)(arg);
             }
             catch (Exception ex)
             {

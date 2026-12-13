@@ -29,6 +29,29 @@ public sealed class EventRecorder(
         }
     }
 
+    /// <summary>
+    /// The service has its first assessed status: records "start" with the version and that effective status (<c>To</c>).
+    /// Recording at the first sample, not at process start, gives the event a real status; the cost is that a process that
+    /// never gets a sample records no start.
+    /// </summary>
+    public void OnServiceStart(HealthSnapshot first) => RecordService(SysEvent.StartAction, first.Effective.ToWire(), first.Sample);
+
+    /// <summary>A graceful shutdown: records "stop" with the last effective status (null when no sample was ever taken).</summary>
+    public void OnServiceStop(HealthSnapshot? last) => RecordService(SysEvent.StopAction, last?.Effective.ToWire(), last?.Sample);
+
+    private void RecordService(string action, string? status, Sample? sample)
+    {
+        try
+        {
+            store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.ServiceKind, null, status, null, null, Snapshot(sample),
+                Service: new EventService(action, AppInfo.Version)));
+        }
+        catch (Exception)
+        {
+            // an event is best effort
+        }
+    }
+
     /// <summary>Call after <see cref="KillIdentifier.Record"/> so the victim is already identified (a kernel kill carries its own identity).</summary>
     public void OnKill(EarlyOomKill kill)
     {
@@ -66,7 +89,8 @@ public sealed class EventRecorder(
         {
             foreach (var (row, rate) in containers.Top(TopN, time.GetUtcNow(), TimeSpan.FromSeconds(30)))
                 rows.Add(new EventContainer(row.Id, row.Kind, row.MemoryCurrentBytes is { } m ? m / (1024.0 * 1024) : null,
-                    rate?.CpuPct, rate?.ReadMibPerSec, rate?.WriteMibPerSec));
+                    rate?.CpuPct, rate?.ReadMibPerSec, rate?.WriteMibPerSec,
+                    row.MemoryAnonBytes is { } an ? an / (1024.0 * 1024) : null, row.MemoryFileBytes is { } fl ? fl / (1024.0 * 1024) : null));
         }
 
         return new EventSnapshot(s?.Memory?.AvailablePct, s?.Memory?.SwapFreePct, s?.MemoryPressure?.Some?.Avg10,

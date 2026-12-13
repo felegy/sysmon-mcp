@@ -264,6 +264,88 @@ public sealed class EventStoreTests : IDisposable
     }
 
     [Fact]
+    public void Service_events_round_trip_and_the_kind_filter_selects_them()
+    {
+        var a = Create();
+        Record(a, Status("critical"));
+        Record(a, new SysEvent(_time.GetUtcNow(), SysEvent.ServiceKind, null, "critical", null, null, Snapshot(),
+            Service: new EventService("stop", "0.4.0")));
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Record(a, new SysEvent(_time.GetUtcNow(), SysEvent.ServiceKind, null, "ok", null, null, Snapshot(),
+            Service: new EventService("start", "0.4.0")));
+
+        var b = Create();
+        var service = b.Query(TimeSpan.FromHours(1), "service", 10);
+        Assert.Equal(["start", "stop"], service.Select(e => e.Service!.Action));
+        Assert.Equal(("0.4.0", "ok", (string?)null), (service[0].Service!.Version, service[0].To, service[0].From));
+        Assert.Equal(2, b.Query(TimeSpan.FromHours(1), "service", 10).Count);
+        Assert.Single(b.Query(TimeSpan.FromHours(1), "status", 10));
+        Assert.Equal(3, b.Query(TimeSpan.FromHours(1), null, 10).Count);
+    }
+
+    [Fact]
+    public void Files_written_before_the_service_kind_still_parse()
+    {
+        // The exact line shape of version 0.3.x: no "service" key, container rows without the memory split.
+        File.WriteAllText(File_,
+            "{\"at\":\"2026-12-10T11:59:00.000Z\",\"kind\":\"status\",\"from\":\"ok\",\"to\":\"warn\",\"reasons\":[\"r\"],\"kill\":null,"
+            + "\"snapshot\":{\"ram_available_pct\":9.1,\"swap_free_pct\":null,\"psi_memory_some_avg10\":1,\"psi_memory_full_avg10\":0,\"psi_io_full_avg10\":null,\"psi_cpu_some_avg10\":0,"
+            + "\"top_processes\":[],\"top_containers\":[{\"id\":\"eff86e7b774b\",\"kind\":\"container\",\"memory_current_mib\":10.5,\"cpu_pct\":null,\"io_read_mib_s\":null,\"io_write_mib_s\":null}]},\"dropped\":0}\n"
+            + "{\"at\":\"2026-12-10T11:59:30.000Z\",\"kind\":\"service\",\"from\":null,\"to\":\"ok\"}\n"); // a service line without its object is not an event
+        var s = Create();
+        var e = Assert.Single(s.Query(TimeSpan.FromHours(1), null, 10));
+        Assert.Equal(("status", (EventService?)null), (e.Kind, e.Service));
+        Assert.Equal((10.5, (double?)null, (double?)null), (e.Snapshot.TopContainers[0].MemoryCurrentMib, e.Snapshot.TopContainers[0].MemoryAnonMib, e.Snapshot.TopContainers[0].MemoryFileMib));
+    }
+
+    [Fact]
+    public void Container_memory_split_round_trips_through_the_file()
+    {
+        var a = Create();
+        Record(a, Status() with { Snapshot = Snapshot() with { TopContainers = [new EventContainer("c1", "container", 2048, 1, 2, 3, 300.5, 1700.5)] } });
+        var c = Create().Query(TimeSpan.FromHours(1), null, 1)[0].Snapshot.TopContainers[0];
+        Assert.Equal((300.5, 1700.5), (c.MemoryAnonMib, c.MemoryFileMib)); // one decimal, like the other numbers
+    }
+
+    private static UnixFileMode Mode(string path) => System.IO.File.GetUnixFileMode(path);
+
+    [Fact]
+    public void A_new_event_file_is_private_to_its_owner()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix modes");
+        var s = Create();
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(File_)); // created empty by the open check
+        Record(s, Status());
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(File_));
+    }
+
+    [Fact]
+    public void A_wider_existing_file_is_tightened_to_0600_when_opened()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix modes");
+        System.IO.File.WriteAllText(File_, "");
+        System.IO.File.SetUnixFileMode(File_, (UnixFileMode)Convert.ToInt32("666", 8));
+        var s = Create();
+        Assert.True(s.Persistent);
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(File_));
+        Assert.Empty(_warnings);
+    }
+
+    [Fact]
+    public void The_compacted_file_and_its_temp_file_stay_0600_even_over_an_old_wide_temp_file()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Unix modes");
+        var tmp = File_ + ".tmp";
+        System.IO.File.WriteAllText(tmp, "stale");
+        System.IO.File.SetUnixFileMode(tmp, (UnixFileMode)Convert.ToInt32("666", 8)); // Create over it would keep this mode
+        var s = Create(maxBytes: 4096);
+        for (var i = 0; i < 40; i++) Record(s, Status(reason: new string('x', 100)));  // forces a compaction
+        Assert.False(System.IO.File.Exists(tmp));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, Mode(File_));
+        Assert.True(System.IO.File.ReadAllLines(File_).Length < 40, "the file was compacted");
+    }
+
+    [Fact]
     public void HasKill_matches_pid_and_journal_timestamp()
     {
         var s = Create();

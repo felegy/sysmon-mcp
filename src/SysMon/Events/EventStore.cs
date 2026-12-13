@@ -15,6 +15,8 @@ namespace SysMon.Events;
 /// <item>Durability: every event is appended and flushed to the OS (the file is closed after each write); there is no
 /// fsync per line, so a power loss can lose the last few seconds of events, never corrupt the earlier ones (a torn last
 /// line is skipped on load).</item>
+/// <item>Permissions: the file and its compaction temp file are created with mode 0600 whatever the umask; an existing file
+/// that is wider is tightened to 0600 when opened (best effort, one warning if it fails).</item>
 /// <item>Without a usable directory the events live in memory only, with the same bounds (<see cref="Persistent"/> is false).</item>
 /// </list>
 /// Thread-safe (monitor thread, journal follower thread and tool calls). Never throws.
@@ -40,6 +42,7 @@ public sealed class EventStore
     private int _pendingDropped;
     private bool _writable;
     private bool _writeWarned;
+    private bool _modeWarned;
 
     public TimeSpan Retention { get; }
 
@@ -74,8 +77,9 @@ public sealed class EventStore
             _path = Path.Combine(directory, FileName);
             Load();
             // Writable? Opening for append creates the file when it is missing.
-            using (new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read)) { }
+            using (OpenAppend(_path)) { }
             _writable = true;
+            Secure(_path);
             if (_fileBytes != _bytes) Compact(trim: false);
         }
         catch (Exception e)
@@ -138,7 +142,7 @@ public sealed class EventStore
     }
 
     /// <summary>
-    /// Events within <paramref name="window"/> of now, newest first. <paramref name="kind"/> is "status", "kill" or null for all.
+    /// Events within <paramref name="window"/> of now, newest first. <paramref name="kind"/> is "status", "kill", "service" or null for all.
     /// </summary>
     public IReadOnlyList<SysEvent> Query(TimeSpan window, string? kind, int limit)
     {
@@ -176,7 +180,7 @@ public sealed class EventStore
             {
                 try
                 {
-                    using var fs = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read);
+                    using var fs = OpenAppend(_path);
                     fs.Write(line);
                     fs.WriteByte((byte)'\n');
                     fs.Flush();
@@ -219,7 +223,10 @@ public sealed class EventStore
         var tmp = _path + ".tmp";
         try
         {
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var fs = new FileStream(tmp, new FileStreamOptions
+            {
+                Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None, UnixCreateMode = PrivateMode,
+            }))
             {
                 foreach (var (ev, _) in _events)
                 {
@@ -229,6 +236,8 @@ public sealed class EventStore
 
                 fs.Flush(flushToDisk: true);
             }
+
+            Secure(tmp); // an old temp file keeps its mode, and a restrictive umask can only narrow the create mode, never widen
 
             File.Move(tmp, _path, overwrite: true);
             _fileBytes = _bytes;
@@ -283,6 +292,29 @@ public sealed class EventStore
         while (keepFrom > 0 && total + loaded[keepFrom - 1].Item2 <= MaxBytes) total += loaded[--keepFrom].Item2;
         foreach (var item in loaded.Skip(keepFrom)) _events.Add((item.Item1, item.Item2));
         _bytes = total;
+    }
+
+    /// <summary>Owner read/write only: the history names processes and containers.</summary>
+    private const UnixFileMode PrivateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+    private static FileStream OpenAppend(string path) => new(path, new FileStreamOptions
+    {
+        Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.Read, UnixCreateMode = PrivateMode,
+    });
+
+    /// <summary>Tightens a file that is wider than 0600 (best effort; warns once when that fails).</summary>
+    private void Secure(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            if (File.GetUnixFileMode(path) != PrivateMode) File.SetUnixFileMode(path, PrivateMode);
+        }
+        catch (Exception ex)
+        {
+            if (!_modeWarned) Warn("could not restrict the event file to its owner (mode 0600)", $"{path}: {ex.Message}");
+            _modeWarned = true;
+        }
     }
 
     private void Warn(string message, string detail)

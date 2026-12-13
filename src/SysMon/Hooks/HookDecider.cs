@@ -26,13 +26,24 @@ public static class HookDecider
         ? tool == "Bash"
         : tool.Equals("bash", StringComparison.OrdinalIgnoreCase) || tool.Equals("shell", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Whether the command runs something heavy. The command line is cut into its simple commands
+    /// (<see cref="ShellCommandSegments"/>); the default pattern must match at the start of one (so
+    /// <c>echo docker is great</c> and <c>git commit -m "make it work"</c> are not heavy, <c>cd x &amp;&amp; docker build .</c>
+    /// and <c>sudo -E docker run x</c> are). A user pattern (<c>SYSMON_HOOK_HEAVY</c>) is applied unanchored to each
+    /// command with its wrappers stripped.
+    /// </summary>
     public static bool IsHeavy(Regex heavy, string? command)
     {
         if (string.IsNullOrEmpty(command)) return false;
         if (command.Length > MaxMatchChars) command = command[..MaxMatchChars];
         try
         {
-            return heavy.IsMatch(command);
+            var isDefault = heavy.ToString() == HookSettings.DefaultHeavy;
+            var matcher = isDefault ? HookSettings.AnchoredDefault : heavy;
+            foreach (var segment in ShellCommandSegments.Commands(command))
+                if (matcher.IsMatch(isDefault ? ShellCommandSegments.ProgramBasename(segment) : segment)) return true;
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {

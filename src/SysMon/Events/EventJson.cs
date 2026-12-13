@@ -50,6 +50,15 @@ internal static class EventJson
             w.WriteEndObject();
         }
 
+        if (e.Service is not { } sv) w.WriteNull("service");
+        else
+        {
+            w.WriteStartObject("service");
+            w.WriteString("action", sv.Action);
+            w.WriteString("version", sv.Version);
+            w.WriteEndObject();
+        }
+
         var s = e.Snapshot;
         w.WriteStartObject("snapshot");
         PayloadUtil.Number(w, "ram_available_pct", s.RamAvailablePct);
@@ -79,6 +88,8 @@ internal static class EventJson
             w.WriteString("id", c.Id);
             w.WriteString("kind", c.Kind);
             PayloadUtil.Number(w, "memory_current_mib", c.MemoryCurrentMib);
+            PayloadUtil.Number(w, "memory_anon_mib", c.MemoryAnonMib);
+            PayloadUtil.Number(w, "memory_file_mib", c.MemoryFileMib);
             PayloadUtil.Number(w, "cpu_pct", c.CpuPct);
             PayloadUtil.Number(w, "io_read_mib_s", c.IoReadMibPerSec);
             PayloadUtil.Number(w, "io_write_mib_s", c.IoWriteMibPerSec);
@@ -103,7 +114,7 @@ internal static class EventJson
                 || !DateTimeOffset.TryParse(atText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at))
                 return null;
             var kind = Str(r, "kind");
-            if (kind is not (SysEvent.StatusKind or SysEvent.KillKind)) return null;
+            if (kind is not (SysEvent.StatusKind or SysEvent.KillKind or SysEvent.ServiceKind)) return null;
 
             IReadOnlyList<string>? reasons = null;
             if (r.TryGetProperty("reasons", out var rs) && rs.ValueKind == JsonValueKind.Array)
@@ -121,6 +132,11 @@ internal static class EventJson
 
             if (kind == SysEvent.KillKind && kill is null) return null;
 
+            EventService? service = null;
+            if (r.TryGetProperty("service", out var sv) && sv.ValueKind == JsonValueKind.Object && Str(sv, "action") is { } action)
+                service = new EventService(action, Str(sv, "version"));
+            if (kind == SysEvent.ServiceKind && service is null) return null;
+
             var snapshot = EventSnapshot.Empty;
             if (r.TryGetProperty("snapshot", out var s) && s.ValueKind == JsonValueKind.Object)
             {
@@ -134,13 +150,13 @@ internal static class EventJson
                     foreach (var c in tc.EnumerateArray())
                         if (c.ValueKind == JsonValueKind.Object && Str(c, "id") is { } id)
                             conts.Add(new EventContainer(id, Str(c, "kind") ?? "container", Num(c, "memory_current_mib"), Num(c, "cpu_pct"),
-                                Num(c, "io_read_mib_s"), Num(c, "io_write_mib_s")));
+                                Num(c, "io_read_mib_s"), Num(c, "io_write_mib_s"), Num(c, "memory_anon_mib"), Num(c, "memory_file_mib")));
                 snapshot = new EventSnapshot(Num(s, "ram_available_pct"), Num(s, "swap_free_pct"), Num(s, "psi_memory_some_avg10"),
                     Num(s, "psi_memory_full_avg10"), Num(s, "psi_io_full_avg10"), Num(s, "psi_cpu_some_avg10"), procs, conts);
             }
 
             var dropped = (int)Math.Clamp(Int(r, "dropped") ?? 0, 0, int.MaxValue);
-            return new SysEvent(at, kind!, Str(r, "from"), Str(r, "to"), reasons, kill, snapshot, dropped);
+            return new SysEvent(at, kind!, Str(r, "from"), Str(r, "to"), reasons, kill, snapshot, dropped, service);
         }
         catch (Exception)
         {
