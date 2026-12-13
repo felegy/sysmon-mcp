@@ -16,6 +16,8 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
 {
     public static readonly TimeSpan DefaultDiskRefresh = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan BusyFreshFor = TimeSpan.FromSeconds(3);
+    /// <summary>How long a tool call may reuse the monitor's last measured stall rate of a watched cgroup (a few monitor ticks).</summary>
+    public static readonly TimeSpan StallRateFreshFor = TimeSpan.FromSeconds(5);
     /// <summary>The standalone sample window (no fresh monitor observation): long enough to dilute a short burst.</summary>
     public static readonly TimeSpan BusyWindow = TimeSpan.FromSeconds(2);
 
@@ -31,6 +33,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
     private readonly Lock _watchedLock = new();
     private readonly Dictionary<string, long> _lastOomKill = [];
     private readonly Dictionary<string, (DateTimeOffset At, long Total)> _lastFull = [];
+    private readonly Dictionary<string, (DateTimeOffset At, double Rate)> _lastRate = [];
     private IReadOnlyList<DiskMount>? _disks;
     private DateTimeOffset _disksAt;
 
@@ -103,22 +106,34 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
     }
 
     // The full-stall rate of a watched cgroup since the monitor's previous observation, from the memory.pressure total=
-    // counter. Like the oom_kill baseline, only the monitor's sample moves it. An interval under half a second (a tool call
-    // right after a tick) or a counter that went backwards is not judged: null, and the assessor then trusts avg10.
+    // counter. Only the monitor's sample (record) measures it and moves the baseline; it caches the rate it measured. A tool
+    // call (record: false) never computes one: it returns that cached monitor rate if it is at most StallRateFreshFor old,
+    // like the host rule, which reads the monitor's PsiTrend. So a tool call and the monitor agree on whether a stall is
+    // over, however short the interval since the last tick. Null (the assessor then trusts avg10) when the monitor has no
+    // rate yet, the cache is stale, the total is missing or went backwards, or the monitor's interval was under half a
+    // second. The rate is capped at 100 (timing jitter between the two reads can push it over).
     private double? StallRate(string path, WatchedUsage u, DateTimeOffset now, bool record)
     {
+        if (!record)
+        {
+            return _lastRate.TryGetValue(path, out var cached) && now >= cached.At && now - cached.At <= StallRateFreshFor
+                ? cached.Rate : null;
+        }
         if (u.Psi?.Full?.TotalUs is not { } total)
         {
-            if (record) _lastFull.Remove(path);
+            _lastFull.Remove(path);
+            _lastRate.Remove(path);
             return null;
         }
         double? rate = null;
         if (_lastFull.TryGetValue(path, out var before))
         {
             var us = (now - before.At).TotalSeconds * 1_000_000;
-            if (us >= 500_000 && total >= before.Total) rate = (total - before.Total) / us * 100;
+            if (us >= 500_000 && total >= before.Total) rate = Math.Min(100, (total - before.Total) / us * 100);
+            else if (us >= 500_000) _lastRate.Remove(path); // counter went backwards: forget the old rate
         }
-        if (record) _lastFull[path] = (now, total);
+        _lastFull[path] = (now, total);
+        if (rate is { } r) _lastRate[path] = (now, r);
         return rate;
     }
 
