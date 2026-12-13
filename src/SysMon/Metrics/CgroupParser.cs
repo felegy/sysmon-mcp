@@ -26,6 +26,9 @@ public static class CgroupParser
         return chosen is null ? null : new CgroupInfo(chosen, FindContainerId(chosen));
     }
 
+    /// <summary>The container id (<see cref="Parse"/> rules: 12 chars, or "build:&lt;buildid&gt;") of a cgroup path, or null.</summary>
+    public static string? ContainerIdOf(string? path) => string.IsNullOrEmpty(path) ? null : FindContainerId(path);
+
     // "hierarchy-id:controllers:path"; the path may itself contain ':' so split only twice.
     private static string? PathOf(ReadOnlySpan<char> line)
     {

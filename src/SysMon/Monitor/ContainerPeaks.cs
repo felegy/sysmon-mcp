@@ -1,9 +1,14 @@
 namespace SysMon.Monitor;
 
 /// <param name="IoMibPerSecMax">The largest read+write MiB/s the monitor observed; null if no rate was ever known.</param>
-/// <param name="MemoryPeakBytes">The largest observed memory.current (not the kernel memory.peak).</param>
+/// <param name="MemoryPeakBytes">
+/// The largest memory: the larger of the sampled memory.current and the cgroup's own memory.peak where that is new
+/// information (see <see cref="ContainerWatcher"/>), so a short allocation between two samples still shows.
+/// </param>
+/// <param name="OomKills">Kernel OOM kills of a process of this container in the window (from the kernel journal).</param>
 public sealed record ContainerPeak(
-    string Id, string Kind, string Runtime, double? CpuPctMax, long MemoryPeakBytes, DateTimeOffset LastSeen, double? IoMibPerSecMax = null);
+    string Id, string Kind, string Runtime, double? CpuPctMax, long MemoryPeakBytes, DateTimeOffset LastSeen, double? IoMibPerSecMax = null,
+    int OomKills = 0);
 
 /// <summary>
 /// Per-container maxima over the peaks window, kept in time buckets (10 s each, one hour) instead of per-sample lists,
@@ -25,6 +30,7 @@ public sealed class ContainerPeaks
         public long Memory;
         public double? Cpu;
         public double? Io;
+        public int OomKills;
         public DateTimeOffset LastSeen;
     }
 
@@ -46,7 +52,11 @@ public sealed class ContainerPeaks
         _buckets = new Bucket[count];
     }
 
-    public void Record(DateTimeOffset at, string id, string kind, string runtime, long? memoryBytes, double? cpuPct, double? ioMibPerSec = null)
+    /// <summary>Counts one kernel OOM kill in a container (it may already be gone); <paramref name="memoryBytes"/> is its last known peak.</summary>
+    public void RecordOomKill(DateTimeOffset at, string id, string kind, string runtime, long? memoryBytes) =>
+        Record(at, id, kind, runtime, memoryBytes, null, null, oomKills: 1);
+
+    public void Record(DateTimeOffset at, string id, string kind, string runtime, long? memoryBytes, double? cpuPct, double? ioMibPerSec = null, int oomKills = 0)
     {
         var stamp = Math.DivRem(at.ToUnixTimeMilliseconds(), _spanMs, out _);
         var mem = memoryBytes ?? 0;
@@ -77,6 +87,7 @@ public sealed class ContainerPeaks
             if (mem > e.Memory) e.Memory = mem;
             if (cpuPct is { } c && (e.Cpu is null || c > e.Cpu)) e.Cpu = c;
             if (ioMibPerSec is { } io && double.IsFinite(io) && (e.Io is null || io > e.Io)) e.Io = io;
+            e.OomKills += oomKills;
             if (at > e.LastSeen) e.LastSeen = at;
         }
     }
@@ -96,12 +107,13 @@ public sealed class ContainerPeaks
                 {
                     if (!merged.TryGetValue(e.Id, out var m))
                     {
-                        merged[e.Id] = new Entry(e.Id, e.Kind, e.Runtime) { Memory = e.Memory, Cpu = e.Cpu, Io = e.Io, LastSeen = e.LastSeen };
+                        merged[e.Id] = new Entry(e.Id, e.Kind, e.Runtime) { Memory = e.Memory, Cpu = e.Cpu, Io = e.Io, OomKills = e.OomKills, LastSeen = e.LastSeen };
                         continue;
                     }
                     if (e.Memory > m.Memory) m.Memory = e.Memory;
                     if (e.Cpu is { } c && (m.Cpu is null || c > m.Cpu)) m.Cpu = c;
                     if (e.Io is { } io && (m.Io is null || io > m.Io)) m.Io = io;
+                    m.OomKills += e.OomKills;
                     if (e.LastSeen > m.LastSeen) m.LastSeen = e.LastSeen;
                 }
             }
@@ -110,7 +122,7 @@ public sealed class ContainerPeaks
         return merged.Values
             .OrderByDescending(e => e.Memory).ThenBy(e => e.Id, StringComparer.Ordinal)
             .Take(top)
-            .Select(e => new ContainerPeak(e.Id, e.Kind, e.Runtime, e.Cpu, e.Memory, e.LastSeen, e.Io))
+            .Select(e => new ContainerPeak(e.Id, e.Kind, e.Runtime, e.Cpu, e.Memory, e.LastSeen, e.Io, e.OomKills))
             .ToList();
     }
 }

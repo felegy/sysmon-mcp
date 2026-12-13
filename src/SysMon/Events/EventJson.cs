@@ -30,6 +30,7 @@ internal static class EventJson
         {
             w.WriteStartObject("kill");
             w.WriteString("at", k.At);
+            w.WriteString("killer", k.Killer);
             w.WriteString("signal", k.Signal);
             w.WriteNumber("pid", k.Pid);
             w.WriteString("name", k.Name);
@@ -42,6 +43,10 @@ internal static class EventJson
             w.WriteString("unit", k.Unit);
             w.WriteString("container_id", k.ContainerId);
             w.WriteString("identified_by", k.IdentifiedBy);
+            w.WriteString("constraint", k.Constraint);
+            w.WriteString("memcg", k.Memcg);
+            PayloadUtil.Long(w, "memory_max_mib", k.MemoryMaxMib);
+            PayloadUtil.Long(w, "oom_score_adj", k.OomScoreAdj);
             w.WriteEndObject();
         }
 
@@ -109,7 +114,9 @@ internal static class EventJson
             {
                 if (Int(k, "pid") is not { } pid || Str(k, "name") is not { } name || Str(k, "signal") is not { } signal) return null;
                 kill = new EventKill(Str(k, "at"), signal, (int)pid, name, Int(k, "rss_mib"), (int?)Int(k, "uid"), Str(k, "user"),
-                    (int?)Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"), Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"));
+                    (int?)Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"), Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"),
+                    Str(k, "killer") is { Length: > 0 } killer ? killer : "earlyoom", Str(k, "constraint"), Str(k, "memcg"),
+                    Int(k, "memory_max_mib"), (int?)Int(k, "oom_score_adj"));
             }
 
             if (kind == SysEvent.KillKind && kill is null) return null;

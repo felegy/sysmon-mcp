@@ -127,12 +127,30 @@ public static class HookDecider
             if (!TryParseAt(k.At, out var at)) continue;
             if (now - at > KillWindow || (lastReported is { } last && at <= last)) continue;
             if (sb.Length > 0) sb.Append(' ');
-            sb.Append(CultureInfo.InvariantCulture,
-                $"earlyoom killed {k.Name} ({Identity(k)}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
+            sb.Append(k.Killer == EarlyOomKill.KernelKiller
+                ? KernelKillText(k)
+                : $"earlyoom killed {k.Name} ({Identity(k)}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
             if (newest is null || at > newest) newest = at;
         }
 
         return sb.Length == 0 ? (null, null) : (sb.ToString(), newest);
+    }
+
+    /// <summary>
+    /// The explanation of a kernel OOM kill. A memcg kill (the victim's cgroup hit its own limit) says so and names the
+    /// limit when known; a container gets the <c>--memory</c> advice, another cgroup the MemoryMax one. Any other kernel kill
+    /// (global or unknown constraint) reads like an earlyoom kill: the machine ran out of memory.
+    /// </summary>
+    internal static string KernelKillText(EarlyOomKill k)
+    {
+        var who = $"{k.Name} ({Identity(k)})";
+        if (k.Constraint != "memcg")
+            return $"the kernel OOM killer killed {who} at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.";
+        var container = k.Identity?.ContainerId is { Length: > 0 };
+        var limit = k.MemoryMaxMib is { } max ? FormattableString.Invariant($" ({max} MiB)") : "";
+        return container
+            ? $"the kernel killed {who} because its container hit its memory limit{limit}; this is not a bug in the code: raise the container's --memory or reduce what runs in it."
+            : $"the kernel killed {who} because its cgroup hit its memory limit{limit}; this is not a bug in the code: raise the limit (MemoryMax) or reduce what runs in it.";
     }
 
     /// <summary>

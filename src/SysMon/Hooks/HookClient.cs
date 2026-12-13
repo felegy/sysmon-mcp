@@ -61,7 +61,10 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
                 int? uid = Int(k, "uid");
                 var identity = new KillIdentity(uid, Str(k, "user"), Int(k, "ppid"), Str(k, "parent"), Str(k, "cgroup"),
                     Str(k, "unit"), Str(k, "container_id"), Str(k, "identified_by"));
-                kills.Add(new EarlyOomKill(at, signal, pid, name, rss, uid, identity));
+                // Servers before the kernel kills have no killer field: those are all earlyoom kills.
+                var killer = Str(k, "killer") == EarlyOomKill.KernelKiller ? EarlyOomKill.KernelKiller : EarlyOomKill.EarlyOomKiller;
+                kills.Add(new EarlyOomKill(at, signal, pid, name, rss, uid, identity, killer, Str(k, "constraint"), Str(k, "memcg"),
+                    Long(k, "memory_max_mib"), Int(k, "oom_score_adj")));
             }
             catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException)
             {

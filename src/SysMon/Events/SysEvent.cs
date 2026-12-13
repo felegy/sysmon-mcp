@@ -16,10 +16,14 @@ public sealed record EventSnapshot(
     public static EventSnapshot Empty { get; } = new(null, null, null, null, null, null, [], []);
 }
 
-/// <summary>An earlyoom kill as the <c>earlyoom</c> tool renders it (<c>At</c> is the journal timestamp).</summary>
+/// <summary>
+/// An OOM kill as the <c>earlyoom</c> tool renders it (<c>At</c> is the journal timestamp). <c>Killer</c> is "earlyoom" or
+/// "kernel"; the last four fields are only set for kernel kills.
+/// </summary>
 public sealed record EventKill(
     string? At, string Signal, int Pid, string Name, long? RssMib, int? Uid, string? User, int? Ppid, string? Parent,
-    string? Cgroup, string? Unit, string? ContainerId, string? IdentifiedBy);
+    string? Cgroup, string? Unit, string? ContainerId, string? IdentifiedBy, string Killer = "earlyoom",
+    string? Constraint = null, string? Memcg = null, long? MemoryMaxMib = null, int? OomScoreAdj = null);
 
 /// <summary>
 /// One recorded event. <see cref="Kind"/> is "status" (<see cref="From"/>, <see cref="To"/>, <see cref="Reasons"/> set) or

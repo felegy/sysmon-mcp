@@ -2,9 +2,19 @@ using System.Globalization;
 
 namespace SysMon.Metrics;
 
-/// <summary>One earlyoom kill. <c>At</c> is the journal's ISO timestamp as written (null when the line has none).</summary>
+/// <summary>
+/// One OOM kill as the <c>earlyoom</c> tool lists it. <c>At</c> is the journal's ISO timestamp as written (null when the
+/// line has none). <c>Killer</c> is "earlyoom" (parsed from its log) or "kernel" (the kernel OOM killer, see
+/// <see cref="KernelOomKill"/>; then <c>Signal</c> is SIGKILL, <c>Constraint</c> is memcg, global or null, <c>Memcg</c> the
+/// cgroup that hit its limit and <c>MemoryMaxMib</c> its limit when known).
+/// </summary>
 public sealed record EarlyOomKill(string? At, string Signal, int Pid, string Name, long? RssMib, int? Uid = null,
-    KillIdentity? Identity = null);
+    KillIdentity? Identity = null, string Killer = EarlyOomKill.EarlyOomKiller, string? Constraint = null,
+    string? Memcg = null, long? MemoryMaxMib = null, int? OomScoreAdj = null)
+{
+    public const string EarlyOomKiller = "earlyoom";
+    public const string KernelKiller = "kernel";
+}
 
 /// <summary>Parses <c>journalctl -u earlyoom -o short-iso</c> output. Static and never throws.</summary>
 public static class EarlyOomLogParser
@@ -102,6 +112,9 @@ public static class EarlyOomLogParser
         if (i == s || string.CompareOrdinal(line, i, " MiB", 0, 4) != 0) return null;
         return long.TryParse(line.AsSpan(s, i - s), NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null;
     }
+
+    /// <summary>The leading short-iso timestamp as written, or null when the line has none.</summary>
+    internal static string? TimestampOf(string line) => Timestamp(line);
 
     private static string? Timestamp(string line)
     {
