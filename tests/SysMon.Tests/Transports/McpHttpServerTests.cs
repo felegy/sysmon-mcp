@@ -246,6 +246,17 @@ internal sealed class HttpHarness : IAsyncDisposable
         return await c.ReadResponseAsync();
     }
 
+    /// <summary>Waits (up to 30 s) until the server holds exactly <paramref name="bytes"/> of request bodies.</summary>
+    public async Task WaitForBodyBytesInFlightAsync(long bytes)
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (Server.BodyBytesInFlight != bytes)
+        {
+            Assert.True(DateTime.UtcNow < until, $"body bytes in flight stayed {Server.BodyBytesInFlight}, expected {bytes}");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+    }
+
     public async Task StopAsync()
     {
         await _stop.CancelAsync();
@@ -569,14 +580,17 @@ public class McpHttpServerTests
         {
             await holder.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n{");
 
-            // The server may not have reserved the body yet: ask until it answers 503 (no sleep to race).
-            var r = await UntilStatusAsync(h, 503);
+            // Wait until the server has reserved the holder's body, with no other request in flight: a poll sent earlier
+            // could take its few bytes first, and the holder's 1,000,000 would then be the request that is rejected.
+            await h.WaitForBodyBytesInFlightAsync(1_000_000);
+            var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
             Assert.Equal(503, r.Status);
             Assert.Equal("1", r.Headers["Retry-After"]);
         }
 
         // The holder left mid-body: its bytes are returned and requests are served again.
-        var ok = await UntilStatusAsync(h, 200);
+        await h.WaitForBodyBytesInFlightAsync(0);
+        var ok = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
         Assert.Equal(200, ok.Status);
     }
 
