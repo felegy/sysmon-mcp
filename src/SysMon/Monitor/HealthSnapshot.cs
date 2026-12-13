@@ -18,6 +18,9 @@ public sealed record HealthSnapshot(Sample Sample, Assessment Raw, HealthStatus 
     /// </summary>
     public HealthStatus RamActive => Raw.RamLevel < Effective ? Raw.RamLevel : Effective;
 
+    /// <summary>The watched-cgroup level in effect, capped by the effective status like <see cref="RamActive"/>.</summary>
+    public HealthStatus SliceActive => Raw.SliceLevel < Effective ? Raw.SliceLevel : Effective;
+
     /// <summary>A swap warning (breached or band-held) is in effect.</summary>
     public bool SwapWarnActive => Effective >= HealthStatus.Warn && Raw.SwapWarning;
 

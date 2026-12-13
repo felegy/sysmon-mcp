@@ -40,7 +40,7 @@ public sealed class ServerHost : IDisposable
 
         var procFs = new ProcFs(procRoot);
         var reader = new MetricsReader(procFs, diskExclusion: config.DiskExclude);
-        var sampler = new Sampler(reader, TimeProvider.System);
+        var sampler = new Sampler(reader, TimeProvider.System, watched: config.Watched);
         var interval = TimeSpan.FromMilliseconds(config.IntervalMs);
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 

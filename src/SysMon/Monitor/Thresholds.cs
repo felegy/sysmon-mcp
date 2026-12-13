@@ -22,7 +22,10 @@ public sealed record Thresholds(
     double RamDropHorizonS = 30,
     double RamBand = 2,
     double SwapBand = 2,
-    double PsiFastWindowS = 2)
+    double PsiFastWindowS = 2,
+    double SliceWarnPct = 90,
+    double SliceCritPct = 95,
+    double SliceBand = 2)
 {
     public static Thresholds Default { get; } = new();
 
@@ -40,7 +43,7 @@ public sealed record Thresholds(
         || (IoQueueMin > 0 && queueDepth is { } q && q >= IoQueueMin);
 
     /// <summary>
-    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=20,io_note=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2,psi_fast_window_s=2". An io_note, cpu_note, cpu_warn or ram_drop_pp of 0 disables that rule; a band of 0 disables that hysteresis band; a psi_fast_window_s of 0 disables the short-window memory PSI check. Never throws: every bad item
+    /// Parses "ram_warn=20,ram_crit=10,swap_warn=15,psi_some_warn=20,psi_full_crit=10,io_full_warn=20,io_note=10,disk_warn=10,disk_crit=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2,psi_fast_window_s=2,slice_warn=90,slice_crit=95,slice_band=2". An io_note, cpu_note, cpu_warn or ram_drop_pp of 0 disables that rule; a band of 0 disables that hysteresis band; a psi_fast_window_s of 0 disables the short-window memory PSI check; slice_* rules apply to the cgroups of SYSMON_WATCH_CGROUPS (slice_band 0 disables that band). Never throws: every bad item
     /// adds an error and keeps that key's default.
     /// </summary>
     public static (Thresholds Value, IReadOnlyList<string> Errors) Parse(string? spec)
@@ -53,7 +56,8 @@ public sealed record Thresholds(
             psiSome = d.PsiSomeWarn, psiFull = d.PsiFullCrit, ioFull = d.IoFullWarn, ioNote = d.IoNote,
             diskWarn = d.DiskWarnPct, diskCrit = d.DiskCritPct, inodeWarn = d.InodeWarnPct, ioBusy = d.IoBusyMin, ioQueue = d.IoQueueMin,
             cpuNote = d.CpuNote, cpuWarn = d.CpuWarn, dropPp = d.RamDropPp, dropWindow = d.RamDropWindowS,
-            dropHorizon = d.RamDropHorizonS, ramBand = d.RamBand, swapBand = d.SwapBand, psiFast = d.PsiFastWindowS;
+            dropHorizon = d.RamDropHorizonS, ramBand = d.RamBand, swapBand = d.SwapBand, psiFast = d.PsiFastWindowS,
+            sliceWarn = d.SliceWarnPct, sliceCrit = d.SliceCritPct, sliceBand = d.SliceBand;
 
         foreach (var raw in spec.Split(','))
         {
@@ -72,7 +76,8 @@ public sealed record Thresholds(
 
             if (key is not ("ram_warn" or "ram_crit" or "swap_warn" or "psi_some_warn" or "psi_full_crit"
                 or "io_full_warn" or "io_note" or "disk_warn" or "disk_crit" or "inode_warn" or "io_busy_min" or "io_queue_min" or "cpu_note" or "cpu_warn"
-                or "ram_drop_pp" or "ram_drop_window_s" or "ram_drop_horizon_s" or "ram_band" or "swap_band" or "psi_fast_window_s"))
+                or "ram_drop_pp" or "ram_drop_window_s" or "ram_drop_horizon_s" or "ram_band" or "swap_band" or "psi_fast_window_s"
+                or "slice_warn" or "slice_crit" or "slice_band"))
             {
                 errors.Add($"threshold '{key}': unknown key");
                 continue;
@@ -90,7 +95,7 @@ public sealed record Thresholds(
                 "io_queue_min" => (0, 1000),
                 "ram_drop_window_s" => (1, 300),
                 "ram_drop_horizon_s" => (1, 3600),
-                "ram_band" or "swap_band" => (0, 50),
+                "ram_band" or "swap_band" or "slice_band" => (0, 50),
                 "psi_fast_window_s" => (0, 60),
                 _ => (0, 100),
             };
@@ -121,6 +126,9 @@ public sealed record Thresholds(
                 case "ram_drop_horizon_s": dropHorizon = value; break;
                 case "ram_band": ramBand = value; break;
                 case "swap_band": swapBand = value; break;
+                case "slice_warn": sliceWarn = value; break;
+                case "slice_crit": sliceCrit = value; break;
+                case "slice_band": sliceBand = value; break;
                 default: psiFast = value; break;
             }
         }
@@ -139,8 +147,15 @@ public sealed record Thresholds(
             diskCrit = d.DiskCritPct;
         }
 
+        if (sliceWarn >= 100 || sliceWarn > sliceCrit)
+        {
+            errors.Add($"threshold slice_warn ({Fmt(sliceWarn)}) must be below 100 and not above slice_crit ({Fmt(sliceCrit)}); slice thresholds reset to defaults");
+            sliceWarn = d.SliceWarnPct;
+            sliceCrit = d.SliceCritPct;
+        }
+
         return (new Thresholds(ramWarn, ramCrit, swapWarn, psiSome, psiFull, ioFull, ioNote, diskWarn, diskCrit, inodeWarn, ioBusy, ioQueue, cpuNote, cpuWarn,
-            dropPp, dropWindow, dropHorizon, ramBand, swapBand, psiFast), errors);
+            dropPp, dropWindow, dropHorizon, ramBand, swapBand, psiFast, sliceWarn, sliceCrit, sliceBand), errors);
     }
 
     internal static string Fmt(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);

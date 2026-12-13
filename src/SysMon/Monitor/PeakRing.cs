@@ -27,6 +27,9 @@ public sealed class PeakRing
     /// <summary>Per-container maxima; filled by the <see cref="ContainerWatcher"/>, summarised with the same window.</summary>
     public ContainerPeaks Containers { get; } = new();
 
+    /// <summary>Per watched-cgroup maxima; filled by <see cref="Add"/>, summarised with the same window.</summary>
+    public WatchedPeaks Watched { get; } = new();
+
     private readonly Lock _lock = new();
     private readonly PeakSample[] _samples;
     private readonly Transition?[] _transitions;
@@ -81,6 +84,7 @@ public sealed class PeakRing
             sample.CpuPressure?.Some?.Avg10,
             ramDropPp,
             sample.Server?.RssBytes);
+        Watched.Record(sample.At, sample.Watched);
         lock (_lock)
         {
             _samples[_sampleNext] = entry;
@@ -171,6 +175,7 @@ public sealed class PeakRing
             minDocker,
             maxCpu,
             maxDrop,
-            maxServerRss / (1024.0 * 1024.0));
+            maxServerRss / (1024.0 * 1024.0),
+            Watched.Summarize(window, now));
     }
 }

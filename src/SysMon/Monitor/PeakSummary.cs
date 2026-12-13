@@ -18,4 +18,5 @@ public sealed record PeakSummary(
     double? MinDockerDataAvailablePct = null,
     double? MaxPsiCpuSomeAvg10 = null,
     double? MaxRamDropPp = null,
-    double? MaxServerRssMib = null);
+    double? MaxServerRssMib = null,
+    IReadOnlyList<WatchedPeak>? Watched = null);

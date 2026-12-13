@@ -8,12 +8,18 @@ public sealed record EventContainer(
     string Id, string Kind, double? MemoryCurrentMib, double? CpuPct, double? IoReadMibPerSec, double? IoWriteMibPerSec,
     double? MemoryAnonMib = null, double? MemoryFileMib = null);
 
+/// <summary>A watched cgroup in an event snapshot: its working set and the percentage of its limit (null without a limit).</summary>
+public sealed record EventWatched(string Name, double? WorkingSetMib, double? PctOfLimit);
+
 /// <summary>The state of the host when an event happened. Every scalar is null when it was not known.</summary>
 public sealed record EventSnapshot(
     double? RamAvailablePct, double? SwapFreePct, double? PsiMemorySomeAvg10, double? PsiMemoryFullAvg10,
     double? PsiIoFullAvg10, double? PsiCpuSomeAvg10, IReadOnlyList<EventProcess> TopProcesses,
-    IReadOnlyList<EventContainer> TopContainers)
+    IReadOnlyList<EventContainer> TopContainers, IReadOnlyList<EventWatched>? Watched = null)
 {
+    /// <summary>The watched cgroups (SYSMON_WATCH_CGROUPS) that exist; empty if none are configured.</summary>
+    public IReadOnlyList<EventWatched> Watched { get; init; } = Watched ?? [];
+
     public static EventSnapshot Empty { get; } = new(null, null, null, null, null, null, [], []);
 }
 

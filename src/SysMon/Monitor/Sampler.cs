@@ -11,7 +11,8 @@ namespace SysMon.Monitor;
 /// 2 s apart (weaker burst filtering than the running monitor). Thread-safe: the monitor thread
 /// and tool calls share one instance.
 /// </summary>
-public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null, Action<TimeSpan>? sleep = null)
+public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null, Action<TimeSpan>? sleep = null,
+    IReadOnlyList<WatchedCgroup>? watched = null)
 {
     public static readonly TimeSpan DefaultDiskRefresh = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan BusyFreshFor = TimeSpan.FromSeconds(3);
@@ -26,6 +27,9 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
     private readonly Lock _lock = new();
     private readonly Lock _busyLock = new();
     private readonly DiskBusyTracker _busy = new();
+    private readonly IReadOnlyList<WatchedCgroup> _watched = watched ?? [];
+    private readonly Lock _watchedLock = new();
+    private readonly Dictionary<string, long> _lastOomKill = [];
     private IReadOnlyList<DiskMount>? _disks;
     private DateTimeOffset _disksAt;
 
@@ -48,7 +52,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
                 busy = _busy.Observe(reader.DiskIo(now));
             }
         }
-        return Build(now, freshDisks: false, busy);
+        return Build(now, freshDisks: false, busy, record: true);
     }
 
     /// <summary>A tool call's sample.</summary>
@@ -65,7 +69,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
                 now = time.GetUtcNow();
             }
         }
-        return Build(now, freshDisks, busy);
+        return Build(now, freshDisks, busy, record: false);
     }
 
     private DiskBusy? MeasureBusy(DateTimeOffset now)
@@ -79,9 +83,9 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
         return _busy.Combine(at, measured, DiskIoSnapshot.Deepest(first, second), (at - now).TotalSeconds);
     }
 
-    private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy) =>
+    private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy, bool record) =>
         new(now, reader.Memory(), reader.MemoryPressure(), reader.OomKillTotal(), reader.IoPressure(),
-            Disks(now, freshDisks), busy, reader.CpuPressure(), reader.OwnMemory());
+            Disks(now, freshDisks), busy, reader.CpuPressure(), reader.OwnMemory(), Watched(record));
 
     private IReadOnlyList<DiskMount> Disks(DateTimeOffset now, bool fresh)
     {
@@ -95,5 +99,32 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
             }
             return _disks;
         }
+    }
+
+    // Every call reads the files. The oom_kill growth is measured against the monitor's previous observation; only the
+    // monitor's own sample (record) moves that baseline, so a tool call between two ticks sees the same growth the next tick will.
+    private List<WatchedUsage> Watched(bool record)
+    {
+        if (_watched.Count == 0) return [];
+        var result = new List<WatchedUsage>(_watched.Count);
+        lock (_watchedLock)
+        {
+            foreach (var c in _watched)
+            {
+                var u = reader.Watched(c);
+                if (u.Events?.OomKill is { } kills)
+                {
+                    var increase = _lastOomKill.TryGetValue(c.Path, out var before) && kills > before ? kills - before : 0;
+                    if (record) _lastOomKill[c.Path] = kills;
+                    u = u with { OomKillIncrease = increase };
+                }
+                else if (record)
+                {
+                    _lastOomKill.Remove(c.Path);
+                }
+                result.Add(u);
+            }
+        }
+        return result;
     }
 }
