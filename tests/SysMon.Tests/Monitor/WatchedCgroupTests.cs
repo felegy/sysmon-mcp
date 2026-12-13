@@ -357,9 +357,9 @@ public sealed class WatchedCgroupTests
         Assert.Null(s.Take().Watched[0].StallRatePct); // first observation: no baseline
         time.Advance(TimeSpan.FromSeconds(2));
         r.Slice(User, 100, full10: 50, fullTotalUs: 1_500_000); // 0.5 s stalled in 2 s = 25%
-        Assert.Equal(25, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3);
-        Assert.Equal(25, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3); // unchanged by the tool call
-        Assert.Equal(25, s.Take().Watched[0].StallRatePct!.Value, 3);
+        Assert.Null(s.Take(freshDisks: false).Watched[0].StallRatePct); // a tool call never measures: no monitor rate yet
+        Assert.Equal(25, s.Take().Watched[0].StallRatePct!.Value, 3); // the tool call did not move the baseline
+        Assert.Equal(25, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3); // now it reuses the monitor's rate
         time.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(0, s.Take().Watched[0].StallRatePct!.Value, 3); // the stalls stopped
         time.Advance(TimeSpan.FromMilliseconds(100));
@@ -367,6 +367,38 @@ public sealed class WatchedCgroupTests
         time.Advance(TimeSpan.FromSeconds(1));
         r.Slice(User, 100, full10: 50, fullTotalUs: 5); // counter went backwards
         Assert.Null(s.Take().Watched[0].StallRatePct);
+    }
+
+    [Fact]
+    public void A_tool_call_uses_the_monitors_last_stall_rate_while_it_is_fresh()
+    {
+        using var r = new CgRoot();
+        var time = new ManualTimeProvider(T0);
+        r.Slice(User, 100, full10: 12.8, fullTotalUs: 1_000_000);
+        var s = r.Sampler(time, User);
+        Assert.Null(s.Take(freshDisks: false).Watched[0].StallRatePct); // no monitor rate yet: avg10 decides
+        s.Take();
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(s.Take(freshDisks: false).Watched[0].StallRatePct); // the monitor has only a baseline
+        time.Advance(TimeSpan.FromSeconds(1));
+        s.Take(); // the stall is over: rate 0
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3); // interval < 0.5 s, still the monitor's rate
+        time.Advance(TimeSpan.FromSeconds(6));
+        Assert.Null(s.Take(freshDisks: false).Watched[0].StallRatePct); // stale: back to avg10
+    }
+
+    [Fact]
+    public void The_stall_rate_is_capped_at_100()
+    {
+        using var r = new CgRoot();
+        var time = new ManualTimeProvider(T0);
+        r.Slice(User, 100, full10: 50, fullTotalUs: 0);
+        var s = r.Sampler(time, User);
+        s.Take();
+        time.Advance(TimeSpan.FromSeconds(2));
+        r.Slice(User, 100, full10: 50, fullTotalUs: 2_005_000); // jitter: 100.25%
+        Assert.Equal(100, s.Take().Watched[0].StallRatePct!.Value, 3);
     }
 
     [Fact]

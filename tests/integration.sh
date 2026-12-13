@@ -84,15 +84,39 @@ start_server() { # NAME LISTEN TOKEN [THRESHOLDS]
   PIDS+=("$LAST_PID")
 }
 
-wait_ready() { # NAME PID
-  local i
+# Waits until the server answers at $URL. The failure detail is the tail of LOG (the server's own stderr; default
+# $TMP/NAME.log). Returns 3, without reporting, if the server died because its port was taken and RETRY_OK is 1.
+wait_ready() { # NAME PID [LOG] [RETRY_OK]
+  local i name=$1 pid=$2 log=${3:-$TMP/$1.log} retry_ok=${4:-0}
   for i in $(seq 1 100); do
-    kill -0 "$2" 2>/dev/null || { bad "$1: server started" "$(tail -3 "$TMP/$1.log")"; return 1; }
+    if ! kill -0 "$pid" 2>/dev/null; then
+      if [[ $retry_ok == 1 ]] && grep -qi 'address already in use' "$log" 2>/dev/null; then return 3; fi
+      bad "$name: server started" "$(tail -3 "$log" 2>/dev/null)"
+      return 1
+    fi
     curl -s -o /dev/null --max-time 1 "${CURL[@]}" "$URL" && return 0
     sleep 0.1
   done
-  bad "$1: server started" "not ready after 10 s"
+  bad "$name: server started" "not ready after 10 s: $(tail -3 "$log" 2>/dev/null)"
   return 1
+}
+
+# A free_port is only a guess: another process can take the port before the server binds it. start_ready picks a port
+# into the variable PORTVAR, runs STARTFN PORT (it starts the server in the background, logs to $TMP/NAME.log and sets
+# LAST_PID) and waits for it; if the server died with "address already in use" it tries again with a new port, up to
+# 3 times. Sets URL for 127.0.0.1:PORT; returns wait_ready's status.
+start_ready() { # NAME PORTVAR STARTFN
+  local name=$1 var=$2 fn=$3 try port rc
+  for try in 1 2 3; do
+    port=$(free_port)
+    printf -v "$var" %s "$port"
+    URL="http://127.0.0.1:$port/mcp"
+    "$fn" "$port"
+    rc=0
+    wait_ready "$name" "$LAST_PID" "$TMP/$name.log" $((try < 3 ? 1 : 0)) || rc=$?
+    ((rc == 3)) || return "$rc"
+    echo "      $name: port $port was taken, retrying" >&2
+  done
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -208,12 +232,11 @@ stop_and_check() { # NAME PID [SOCKET]
 # ---------------------------------------------------------------------------------------------------------------
 # 1. TCP, no token (includes the 17 s keepalive check)
 # ---------------------------------------------------------------------------------------------------------------
-PORT=$(free_port)
-URL="http://127.0.0.1:$PORT/mcp"; CURL=(); AUTH=(); TOKEN=
+CURL=(); AUTH=(); TOKEN=
 # Pinned so that the status stays ok: warn/critical only below 1% free RAM or disk, never on swap, PSI, IO or inodes.
 PINNED=ram_warn=1,ram_crit=0,swap_warn=0,psi_some_warn=100,psi_full_crit=100,io_full_warn=100,disk_warn=1,disk_crit=0,inode_warn=0
-start_server tcp "tcp://127.0.0.1:$PORT" "" "$PINNED"
-if wait_ready tcp "$LAST_PID"; then
+start_tcp() { start_server tcp "tcp://127.0.0.1:$1" "" "$PINNED"; }
+if start_ready tcp PORT start_tcp; then
   http_suite tcp 15
   stop_and_check tcp "$LAST_PID"
 fi
@@ -235,10 +258,9 @@ fi
 # 3. TCP with a random bearer token (the token is never printed)
 # ---------------------------------------------------------------------------------------------------------------
 TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
-PORT=$(free_port)
-URL="http://127.0.0.1:$PORT/mcp"; CURL=(); AUTH=(-H "Authorization: Bearer $TOKEN")
-start_server token "tcp://127.0.0.1:$PORT" "$TOKEN"
-if wait_ready token "$LAST_PID"; then
+CURL=(); AUTH=(-H "Authorization: Bearer $TOKEN")
+start_token() { start_server token "tcp://127.0.0.1:$1" "$TOKEN"; }
+if start_ready token PORT start_token; then
   http_suite token 0
   stop_and_check token "$LAST_PID"
 fi
@@ -278,15 +300,18 @@ if [[ -s $TMP/stdio.log ]] && ! grep -q '^{' "$TMP/stdio.log"; then ok "stdio: l
 # 5. sd_notify: READY=1 arrives on NOTIFY_SOCKET once the HTTP listener is up (needs socat)
 # ---------------------------------------------------------------------------------------------------------------
 if command -v socat >/dev/null; then
-  PORT=$(free_port)
   socat -u "UNIX-RECV:$TMP/notify" - >"$TMP/notify.out" 2>/dev/null &
   PIDS+=("$!")
   for _ in $(seq 1 50); do [[ -S $TMP/notify ]] && break; sleep 0.1; done
-  env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE -u SYSMON_TOKEN NOTIFY_SOCKET="$TMP/notify" \
-    "$BIN" --http "tcp://127.0.0.1:$PORT" >"$TMP/notify-server.out" 2>"$TMP/notify-server.log" &
-  NPID=$!
-  PIDS+=("$NPID")
-  for _ in $(seq 1 100); do grep -q 'READY=1' "$TMP/notify.out" && break; sleep 0.1; done
+  for try in 1 2 3; do # a taken port (see start_ready) shows as "address already in use" in the server's log
+    PORT=$(free_port)
+    env -u SYSMON_THRESHOLDS -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE -u SYSMON_TOKEN NOTIFY_SOCKET="$TMP/notify" \
+      "$BIN" --http "tcp://127.0.0.1:$PORT" >"$TMP/notify-server.out" 2>"$TMP/notify-server.log" &
+    NPID=$!
+    PIDS+=("$NPID")
+    for _ in $(seq 1 100); do grep -q 'READY=1' "$TMP/notify.out" && break; kill -0 "$NPID" 2>/dev/null || break; sleep 0.1; done
+    grep -qi 'address already in use' "$TMP/notify-server.log" || break
+  done
   if grep -q 'READY=1' "$TMP/notify.out"; then ok "sd_notify: READY=1 received on NOTIFY_SOCKET"; else bad "sd_notify: READY=1 received on NOTIFY_SOCKET" "$(cat "$TMP/notify.out") $(tail -3 "$TMP/notify-server.log")"; fi
   kill -TERM "$NPID" 2>/dev/null || true
   for _ in $(seq 1 50); do grep -q 'STOPPING=1' "$TMP/notify.out" && break; sleep 0.1; done
@@ -298,13 +323,12 @@ fi
 # ---------------------------------------------------------------------------------------------------------------
 # 6. Client hooks: --hook against a server with forced thresholds (critical at once), then with the server stopped
 # ---------------------------------------------------------------------------------------------------------------
-HPORT=$(free_port)
 CURL=()
 AUTH=()
-URL="http://127.0.0.1:$HPORT/mcp"
-start_server hook "tcp://127.0.0.1:$HPORT" "" "ram_warn=99,ram_crit=98"
+start_hook() { start_server hook "tcp://127.0.0.1:$1" "" "ram_warn=99,ram_crit=98"; }
+start_ready hook HPORT start_hook && HOOK_UP=1 || HOOK_UP=0
 HPID=$LAST_PID
-if wait_ready hook "$HPID"; then
+if ((HOOK_UP)); then
   mkdir -p -m 700 "$TMP/xdg"
   hook() { # CLIENT EVENT STDIN: stdout in $HOOK_OUT, exit code in $HOOK_RC
     HOOK_RC=0
@@ -341,11 +365,10 @@ if wait_ready hook "$HPID"; then
   # output is empty and the hook is fast. Thresholds are loosened so the host's own load does not matter.
   kill "$HPID" 2>/dev/null || true
   wait "$HPID" 2>/dev/null || true
-  OPORT=$(free_port)
-  start_server hookok "tcp://127.0.0.1:$OPORT" "" "ram_warn=2,ram_crit=1,swap_warn=1,psi_some_warn=100,psi_full_crit=100,io_full_warn=100,disk_warn=2,disk_crit=1,inode_warn=1"
+  start_hookok() { start_server hookok "tcp://127.0.0.1:$1" "" "ram_warn=2,ram_crit=1,swap_warn=1,psi_some_warn=100,psi_full_crit=100,io_full_warn=100,disk_warn=2,disk_crit=1,inode_warn=1"; }
+  start_ready hookok OPORT start_hookok && HOOKOK_UP=1 || HOOKOK_UP=0
   OKPID=$LAST_PID
-  URL="http://127.0.0.1:$OPORT/mcp"
-  if wait_ready hookok "$OKPID"; then
+  if ((HOOKOK_UP)); then
     sleep 1
     hook() { # CLIENT EVENT STDIN, against the ok server
       HOOK_RC=0
@@ -424,11 +447,15 @@ gc_hammer() { # PORT SECONDS: top_memory_processes calls back to back; prints th
 
 vm_mib() { awk -v k="$1:" '$1 == k { print int($2 / 1024) }' "/proc/$2/status"; }
 
-GAPORT=$(free_port); GBPORT=$(free_port)
-CURL=(); AUTH=(); URL="http://127.0.0.1:$GAPORT/mcp"
-gc_start gc-a "$GAPORT"; GAPID=$LAST_PID
-gc_start gc-b "$GBPORT" DOTNET_GCgen0size=8000000; GBPID=$LAST_PID
-if wait_ready gc-a "$GAPID" && { URL="http://127.0.0.1:$GBPORT/mcp"; wait_ready gc-b "$GBPID"; }; then
+CURL=(); AUTH=()
+start_gc_a() { gc_start gc-a "$1"; }
+start_gc_b() { gc_start gc-b "$1" DOTNET_GCgen0size=8000000; }
+GA_UP=0; GB_UP=0
+start_ready gc-a GAPORT start_gc_a || GA_UP=$?
+GAPID=$LAST_PID
+start_ready gc-b GBPORT start_gc_b || GB_UP=$?
+GBPID=$LAST_PID
+if ((GA_UP == 0 && GB_UP == 0)); then
   gc_hammer "$GAPORT" "$GC_SECONDS" >"$TMP/gc-a.calls" &
   HAMMER_A=$!
   gc_hammer "$GBPORT" "$GC_SECONDS" >"$TMP/gc-b.calls" &
@@ -460,11 +487,14 @@ wait "$GAPID" "$GBPID" 2>/dev/null || true
 # Watched cgroups (SYSMON_WATCH_CGROUPS): health.watched is [] by default; with the cgroup2 root watched it reports the
 # root present. Skipped without cgroup v2.
 # ---------------------------------------------------------------------------------------------------------------
-WPORT=$(free_port)
-URL="http://127.0.0.1:$WPORT/mcp"; CURL=(); AUTH=()
-env -u SYSMON_WATCH_CGROUPS -u SYSMON_LOG_LEVEL SYSMON_LISTEN="tcp://127.0.0.1:$WPORT" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w1.out" 2>"$TMP/w1.log" &
-W1PID=$!; PIDS+=("$W1PID")
-if wait_ready "watched cgroups default" "$W1PID"; then
+CURL=(); AUTH=()
+start_w1() {
+  env -u SYSMON_WATCH_CGROUPS -u SYSMON_LOG_LEVEL SYSMON_LISTEN="tcp://127.0.0.1:$1" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w1.out" 2>"$TMP/w1.log" &
+  LAST_PID=$!; PIDS+=("$LAST_PID")
+}
+start_ready w1 WPORT start_w1 && W1_UP=1 || W1_UP=0
+W1PID=$LAST_PID
+if ((W1_UP)); then
   mpost tools/call '{"name":"health","arguments":{}}' health
   expect "watched: health.watched is an empty array by default" 200 '.result.structuredContent.watched == []'
   mpost tools/call '{"name":"peaks","arguments":{}}' peaks
@@ -474,11 +504,13 @@ kill "$W1PID" 2>/dev/null || true
 wait "$W1PID" 2>/dev/null || true
 
 if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
-  WPORT=$(free_port)
-  URL="http://127.0.0.1:$WPORT/mcp"
-  env -u SYSMON_LOG_LEVEL SYSMON_WATCH_CGROUPS="/,/no.such.slice/x,foo.service" SYSMON_LISTEN="tcp://127.0.0.1:$WPORT" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w2.out" 2>"$TMP/w2.log" &
-  W2PID=$!; PIDS+=("$W2PID")
-  if wait_ready "watched cgroups root" "$W2PID"; then
+  start_w2() {
+    env -u SYSMON_LOG_LEVEL SYSMON_WATCH_CGROUPS="/,/no.such.slice/x,foo.service" SYSMON_LISTEN="tcp://127.0.0.1:$1" SYSMON_INTERVAL_MS=200 "$BIN" >"$TMP/w2.out" 2>"$TMP/w2.log" &
+    LAST_PID=$!; PIDS+=("$LAST_PID")
+  }
+  start_ready w2 WPORT start_w2 && W2_UP=1 || W2_UP=0
+  W2PID=$LAST_PID
+  if ((W2_UP)); then
     mpost tools/call '{"name":"health","arguments":{}}' health
     expect "watched: the cgroup2 root is present, a missing path is not, a bad item is dropped" 200 \
       '.result.structuredContent.watched | (length == 2) and (.[0].cgroup == "/") and (.[0].present == true) and (.[1].present == false) and (.[1].working_set_mib == null)'
