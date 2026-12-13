@@ -78,7 +78,7 @@ public sealed class CheckCommandTests
             Assert.Equal(0, CheckCommand.Run(root, null, o, new StringWriter()));
             using var d = JsonDocument.Parse(o.ToString());
             Assert.Equal("warn", d.RootElement.GetProperty("status").GetString());
-            Assert.Contains(d.RootElement.GetProperty("reasons").EnumerateArray(), r => r.GetString() == "IO PSI full avg10=40.0 (> 10)");
+            Assert.Contains(d.RootElement.GetProperty("reasons").EnumerateArray(), r => r.GetString() == "IO PSI full avg10=40.0 (> 20)");
             Assert.Equal(40.0, d.RootElement.GetProperty("psi_io").GetProperty("full").GetProperty("avg10").GetDouble());
         }
         finally

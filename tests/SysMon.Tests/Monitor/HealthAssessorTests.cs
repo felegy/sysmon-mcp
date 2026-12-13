@@ -185,8 +185,9 @@ public sealed class HealthAssessorTests
     }
 
     [Theory]
-    [InlineData(10.0, HealthStatus.Ok)]
-    [InlineData(10.04, HealthStatus.Warn)]
+    [InlineData(20.0, HealthStatus.Ok)]
+    [InlineData(20.04, HealthStatus.Warn)]
+    [InlineData(10.04, HealthStatus.Ok)]
     [InlineData(4.4, HealthStatus.Ok)]
     [InlineData(99.0, HealthStatus.Warn)]
     public void Io_full_boundary_is_strictly_greater_and_never_critical(double full, HealthStatus expected) =>
@@ -195,8 +196,8 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Io_reason_rounds_up_and_carries_io_advice_only()
     {
-        var a = A(Make(ioFull: 10.04));
-        Assert.Equal(["IO PSI full avg10=10.1 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        var a = A(Make(ioFull: 20.04));
+        Assert.Equal(["IO PSI full avg10=20.1 (> 20)", HealthAssessor.IoAdvice], a.Reasons);
         Assert.Equal("reduce parallel disk-heavy work (image pulls, layer extraction, builds)", HealthAssessor.IoAdvice);
     }
 
@@ -211,16 +212,16 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Io_avg60_alone_holds_an_active_warning_with_its_own_reason()
     {
-        var a = A(Make(ioFull: 6.15, ioFull60: 10.95), ioActive: true);
+        var a = A(Make(ioFull: 6.15, ioFull60: 20.95), ioActive: true);
         Assert.Equal(HealthStatus.Warn, a.Status);
-        Assert.Equal(["IO PSI full avg60=11.0 (> 10), avg10=6.2", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.Equal(["IO PSI full avg60=21.0 (> 20), avg10=6.2", HealthAssessor.IoAdvice], a.Reasons);
         Assert.True(a.IoWarning);
     }
 
     [Fact]
     public void Io_avg60_alone_never_starts_a_warning()
     {
-        var a = A(Make(ioFull: 3.2, ioFull60: 10.7));
+        var a = A(Make(ioFull: 3.2, ioFull60: 20.7));
         Assert.Equal(HealthStatus.Ok, a.Status);
         Assert.Empty(a.Reasons);
         Assert.Empty(a.Notes);
@@ -233,8 +234,8 @@ public sealed class HealthAssessorTests
     {
         foreach (var active in new[] { false, true })
         {
-            var a = A(Make(ioFull: 12.25, ioFull60: 30), ioActive: active);
-            Assert.Equal(["IO PSI full avg10=12.3 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+            var a = A(Make(ioFull: 22.25, ioFull60: 30), ioActive: active);
+            Assert.Equal(["IO PSI full avg10=22.3 (> 20)", HealthAssessor.IoAdvice], a.Reasons);
         }
     }
 
@@ -258,14 +259,14 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Io_avg10_wins_the_reason_when_both_are_high()
     {
-        var a = A(Make(ioFull: 12.25, ioFull60: 30));
-        Assert.Equal(["IO PSI full avg10=12.3 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        var a = A(Make(ioFull: 22.25, ioFull60: 30));
+        Assert.Equal(["IO PSI full avg10=22.3 (> 20)", HealthAssessor.IoAdvice], a.Reasons);
     }
 
     [Theory]
-    [InlineData(5, 10, HealthStatus.Ok)]
-    [InlineData(10, 10, HealthStatus.Ok)]
-    [InlineData(10, 10.01, HealthStatus.Warn)]
+    [InlineData(5, 20, HealthStatus.Ok)]
+    [InlineData(20, 20, HealthStatus.Ok)]
+    [InlineData(20, 20.01, HealthStatus.Warn)]
     [InlineData(0, 0, HealthStatus.Ok)]
     public void Io_avg60_boundary_is_strictly_greater(double avg10, double avg60, HealthStatus expected)
     {
@@ -286,6 +287,117 @@ public sealed class HealthAssessorTests
     {
         var t = Thresholds.Default with { IoFullWarn = 2 };
         Assert.Equal(HealthStatus.Warn, A(Make(ioFull: 4.4), t).Status);
+    }
+
+    private static SysMon.Monitor.DiskBusy Disk3(double busy, double queue) => new(busy, busy, busy, queue, queue, queue);
+
+    [Fact]
+    public void Io_note_hello_world_spike_is_a_note_only()
+    {
+        // docker run hello-world: avg10 17.1, short queue
+        var a = A(Make(ioFull: 17.05, busy: Disk3(55.95, 5.1)));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.False(a.IoWarning);
+        Assert.False(a.IoPsiWithoutDiskActivity);
+        Assert.Equal("IO PSI full avg10=17.1 (> 10), disk congested (busy 55.9%, queue 5.1): heavy disk IO", Assert.Single(a.Notes));
+    }
+
+    [Fact]
+    public void Io_note_via_queue_alone_and_without_disk_data()
+    {
+        Assert.Single(A(Make(ioFull: 17, busy: Disk3(2, 1))).Notes);
+        var noDisk = A(Make(ioFull: 17, busy: null));
+        Assert.Equal(HealthStatus.Ok, noDisk.Status);
+        Assert.Equal("IO PSI full avg10=17.0 (> 10): heavy disk IO", Assert.Single(noDisk.Notes));
+    }
+
+    [Fact]
+    public void Io_note_needs_the_gate_and_is_strictly_greater()
+    {
+        Assert.Empty(A(Make(ioFull: 17, busy: Disk3(3, 0))).Notes);
+        Assert.Empty(A(Make(ioFull: 10, busy: Disk3(97, 76))).Notes);
+        Assert.Single(A(Make(ioFull: 10.01, busy: Disk3(97, 76))).Notes);
+    }
+
+    [Fact]
+    public void Io_image_pull_warns_without_a_duplicate_note()
+    {
+        var a = A(Make(ioFull: 37, busy: Disk3(97, 76)));
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(["IO PSI full avg10=37.0 (> 20)", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.True(a.IoWarning);
+        Assert.Empty(a.Notes);
+    }
+
+    [Fact]
+    public void Io_note_zero_disables_the_note()
+    {
+        var t = Thresholds.Default with { IoNote = 0 };
+        var a = A(Make(ioFull: 17, busy: Disk3(97, 76)), t);
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Notes);
+        Assert.Equal(HealthStatus.Warn, A(Make(ioFull: 37, busy: Disk3(97, 76)), t).Status);
+    }
+
+    [Fact]
+    public void Io_note_at_or_above_the_warn_limit_never_shows_with_a_warning()
+    {
+        var t = Thresholds.Default with { IoNote = 30 };
+        var a = A(Make(ioFull: 37, busy: Disk3(97, 76)), t);
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Empty(a.Notes);
+        Assert.Empty(A(Make(ioFull: 25, busy: Disk3(97, 76)), t).Notes);
+    }
+
+    [Fact]
+    public void Io_avg60_hold_is_dropped_once_the_disk_is_calm_now()
+    {
+        // avg10 15, avg60 25 after a warning, disk idle now (busy 3, queue 0): no hold, and no note either
+        var a = A(Make(ioFull: 15, ioFull60: 25, busy: new SysMon.Monitor.DiskBusy(3, 3, 90, 0, 0, 5)), ioActive: true);
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.False(a.IoWarning);
+        Assert.Empty(a.Reasons);
+        Assert.Empty(a.Notes);
+    }
+
+    [Fact]
+    public void Io_avg60_hold_continues_while_the_gate_still_holds_and_keeps_io_advice()
+    {
+        var a = A(Make(ioFull: 12, ioFull60: 25, busy: Disk3(40, 2)), ioActive: true);
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(["IO PSI full avg60=25.0 (> 20), avg10=12.0", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.True(a.IoWarning);
+        // the held sample is a warning already: the note is not repeated
+        Assert.Empty(a.Notes);
+        // never started by the hold
+        Assert.Equal(HealthStatus.Ok, A(Make(ioFull: 12, ioFull60: 25, busy: Disk3(40, 2)), ioActive: false).Status);
+    }
+
+    [Fact]
+    public void Io_full_warn_10_restores_the_old_warn_threshold()
+    {
+        var t = Thresholds.Default with { IoFullWarn = 10 };
+        var a = A(Make(ioFull: 17.05, busy: Disk3(55.95, 5.1)), t);
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal(["IO PSI full avg10=17.1 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.Empty(a.Notes);
+    }
+
+    [Fact]
+    public void Io_note_does_not_hold_the_status_and_clears_with_the_next_calm_sample()
+    {
+        var m = new HealthMonitor(
+            new Queue<Sample>([Make(ioFull: 17, busy: Disk3(55, 5)), Make(ioFull: 2, busy: Disk3(1, 0))]).Dequeue,
+            Thresholds.Default, new PeakRing(10), new ManualTimeProvider(T0));
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Single(m.Current.Raw.Notes);
+        Assert.Empty(m.Current.HeldAdvice);
+        Assert.False(m.Current.IoWarnActive);
+        m.Tick();
+        Assert.Equal(HealthStatus.Ok, m.Current!.Effective);
+        Assert.Empty(m.Current.Raw.Notes);
     }
 
     [Theory]
@@ -370,12 +482,12 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Advice_lines_come_one_per_category_in_memory_io_disk_order()
     {
-        var a = A(Make(availablePct: 15, ioFull: 20, disks: [Disk("/d", 3), Disk("/e", 50, 1)]));
+        var a = A(Make(availablePct: 15, ioFull: 25, disks: [Disk("/d", 3), Disk("/e", 50, 1)]));
         Assert.Equal(HealthStatus.Critical, a.Status);
         Assert.Equal(
         [
             "RAM available 15.0% (< 20%)",
-            "IO PSI full avg10=20.0 (> 10)",
+            "IO PSI full avg10=25.0 (> 20)",
             "disk /d available 3.0% (< 5%)",
             "disk /e inodes free 1.0% (< 10%)",
             HealthAssessor.Advice,
@@ -387,7 +499,7 @@ public sealed class HealthAssessorTests
     [Fact]
     public void Only_the_raised_categories_get_advice()
     {
-        var io = A(Make(ioFull: 20));
+        var io = A(Make(ioFull: 25));
         Assert.DoesNotContain(HealthAssessor.Advice, io.Reasons);
         Assert.DoesNotContain(HealthAssessor.DiskAdvice, io.Reasons);
         var mem = A(Make(availablePct: 15, ioFull: 1, disks: [Disk("/d", 90)]));
@@ -398,7 +510,7 @@ public sealed class HealthAssessorTests
     public void Missing_meminfo_alone_earns_no_memory_advice_but_io_still_does()
     {
         var a = A(Make(memory: false, ioFull: 30));
-        Assert.Equal(["meminfo unavailable", "IO PSI full avg10=30.0 (> 10)", HealthAssessor.IoAdvice], a.Reasons);
+        Assert.Equal(["meminfo unavailable", "IO PSI full avg10=30.0 (> 20)", HealthAssessor.IoAdvice], a.Reasons);
     }
 
     [Theory]
