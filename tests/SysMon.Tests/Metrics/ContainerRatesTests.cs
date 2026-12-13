@@ -445,6 +445,68 @@ public class ContainerPeaksTests
         Assert.Equal(T0.AddSeconds(40), rows[1].LastSeen);
     }
 
+    private static void Big(ContainerPeaks p, int n, long baseMem = 1000)
+    {
+        for (var i = 0; i < n; i++) p.Record(T0, $"big{i:00}", "container", "docker", baseMem + i, null);
+    }
+
+    [Fact]
+    public void An_oom_killed_small_container_is_listed_beyond_top()
+    {
+        var p = new ContainerPeaks();
+        Big(p, 12);
+        p.Record(T0, "small", "container", "docker", 200, null);
+        p.RecordOomKill(T0.AddSeconds(1), "small", "container", "docker", 200);
+        var rows = p.Summarize(TimeSpan.FromMinutes(1), T0.AddSeconds(5), 10);
+        Assert.Equal(11, rows.Count);
+        var small = Assert.Single(rows, r => r.Id == "small");
+        Assert.Equal(1, small.OomKills);
+        Assert.Equal(200, small.MemoryPeakBytes);
+        Assert.Equal("small", rows[^1].Id); // sorted by memory peak
+    }
+
+    [Fact]
+    public void Without_oom_rows_the_result_is_the_plain_top()
+    {
+        var p = new ContainerPeaks();
+        Big(p, 15);
+        var rows = p.Summarize(TimeSpan.FromMinutes(1), T0, 10);
+        Assert.Equal(Enumerable.Range(5, 10).Reverse().Select(i => $"big{i:00}"), rows.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void An_oom_row_already_in_top_is_not_duplicated()
+    {
+        var p = new ContainerPeaks();
+        Big(p, 12);
+        p.RecordOomKill(T0, "big11", "container", "docker", 1011);
+        var rows = p.Summarize(TimeSpan.FromMinutes(1), T0, 10);
+        Assert.Equal(10, rows.Count);
+        Assert.Equal(1, Assert.Single(rows, r => r.Id == "big11").OomKills);
+    }
+
+    [Fact]
+    public void Oom_extras_are_capped_at_top_most_kills_first()
+    {
+        var p = new ContainerPeaks();
+        Big(p, 3, 1000);
+        for (var i = 0; i < 5; i++)
+            for (var k = 0; k <= i; k++) p.RecordOomKill(T0, $"oom{i}", "container", "docker", 10 + i);
+        var rows = p.Summarize(TimeSpan.FromMinutes(1), T0, 3);
+        Assert.Equal(6, rows.Count);
+        Assert.Equal(["big02", "big01", "big00", "oom4", "oom3", "oom2"], rows.Select(r => r.Id));
+    }
+
+    [Fact]
+    public void An_oom_row_older_than_the_window_is_dropped()
+    {
+        var p = new ContainerPeaks();
+        Big(p, 12);
+        p.RecordOomKill(T0, "small", "container", "docker", 200);
+        var rows = p.Summarize(TimeSpan.FromMinutes(1), T0.AddMinutes(10), 10);
+        Assert.DoesNotContain(rows, r => r.Id == "small");
+    }
+
     [Fact]
     public void Top_limits_the_rows()
     {
