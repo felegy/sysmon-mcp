@@ -34,6 +34,7 @@ public static class PeaksPayload
             PayloadUtil.Number(w, "cpu_pct_max", c.CpuPctMax);
             PayloadUtil.Number(w, "io_mib_s_max", c.IoMibPerSecMax, 2);
             PayloadUtil.Number(w, "memory_peak_mib", c.MemoryPeakBytes / (1024.0 * 1024));
+            w.WriteNumber("oom_kills", c.OomKills);
             w.WriteString("last_seen", PayloadUtil.Iso(c.LastSeen));
             w.WriteEndObject();
         }

@@ -18,6 +18,7 @@ public sealed class ServerHost : IDisposable
     private readonly Log _log;
     private readonly SystemdNotifier _notifier;
     private readonly EarlyOomJournalFollower _follower;
+    private readonly KernelOomFollower _kernelFollower;
     private readonly EventStore _events;
     private readonly EventRecorder _recorder;
     private int _stopping;
@@ -31,7 +32,7 @@ public sealed class ServerHost : IDisposable
     public SubscriberHub Hub { get; }
 
     public ServerHost(SysMonConfig config, Log log, string procRoot = "/", SystemdNotifier? notifier = null,
-        Func<IJournalProcess?>? journalStarter = null)
+        Func<IJournalProcess?>? journalStarter = null, Func<IJournalProcess?>? kernelJournalStarter = null)
     {
         _config = config;
         _log = log;
@@ -44,10 +45,12 @@ public sealed class ServerHost : IDisposable
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 
         var identifier = new KillIdentifier(reader, TimeProvider.System);
+        var limits = new CgroupLimitCache();
+        var describer = new KernelKillDescriber(reader, limits);
         _events = new EventStore(config.StateDir, TimeProvider.System, (msg, detail) => log.Warn(msg, ("detail", detail)));
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
-            containers: new ContainerWatcher(reader, interval, peaks.Containers),
+            containers: new ContainerWatcher(reader, interval, peaks.Containers, limits),
             killIdentifier: identifier);
         EventRecorder? recorder = null; // assigned below; the follower only calls back after Start()
         _follower = new EarlyOomJournalFollower(journalStarter ?? JournalctlProcess.Start, TimeProvider.System,
@@ -58,9 +61,25 @@ public sealed class ServerHost : IDisposable
                 identifier.Record(kill);
                 recorder?.OnKill(kill);
             });
+        // A test that fakes only the earlyoom journal must not start a real kernel journalctl either.
+        _kernelFollower = new KernelOomFollower(kernelJournalStarter ?? (journalStarter is null ? JournalctlProcess.StartKernel : () => null),
+            TimeProvider.System,
+            onRestart: (reason, wait) => log.Warn("kernel journal follower restarting",
+                ("reason", reason), ("retry_in_s", (long)wait.TotalSeconds)),
+            onKill: kill =>
+            {
+                var described = describer.Describe(kill);
+                recorder?.OnKill(described);
+                if (described is { Constraint: "memcg", Identity.ContainerId: { } id } && CgroupParser.Identify(described.Memcg ?? "") is { } c)
+                {
+                    var peak = limits.Get(described.Memcg!)?.PeakBytes;
+                    peaks.Containers.RecordOomKill(TimeProvider.System.GetUtcNow(), c.Id, "container", c.Runtime, peak);
+                }
+            });
         _recorder = recorder = new EventRecorder(_events, reader, () => Monitor.Current?.Sample, Monitor.Containers?.Tracker, identifier, TimeProvider.System);
-        Health = new HealthService(sampler, config.Thresholds, Monitor, () => _follower.LastKillAt);
-        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier), Health, Monitor, TimeProvider.System, events: _events);
+        Health = new HealthService(sampler, config.Thresholds, Monitor, () => NewestKill(_follower.LastKillAt, _kernelFollower.LastKillAt));
+        var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier,
+            new KernelOomReader(new CommandRunner(), procFs, TimeProvider.System, _kernelFollower), describer), Health, Monitor, TimeProvider.System, events: _events);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;
@@ -85,6 +104,7 @@ public sealed class ServerHost : IDisposable
         foreach (var warning in _config.Warnings) _log.Warn("configuration", ("detail", warning));
 
         _follower.Start();
+        _kernelFollower.Start();
         using var monitorStop = new CancellationTokenSource();
         var monitorTask = Monitor.RunAsync(TimeSpan.FromMilliseconds(_config.IntervalMs), monitorStop.Token);
 
@@ -130,6 +150,7 @@ public sealed class ServerHost : IDisposable
 
             // Step 3b: kill the journalctl follower child.
             await _follower.StopAsync(MonitorStopWait).ConfigureAwait(false);
+            await _kernelFollower.StopAsync(MonitorStopWait).ConfigureAwait(false);
 
             // Step 4: close the listener and remove the Unix socket file.
             http?.Dispose();
@@ -140,7 +161,21 @@ public sealed class ServerHost : IDisposable
         return exit;
     }
 
-    public void Dispose() => _follower.Dispose();
+    public void Dispose()
+    {
+        _follower.Dispose();
+        _kernelFollower.Dispose();
+    }
+
+    /// <summary>The later of two journal timestamps; the one that parses when only one does.</summary>
+    internal static string? NewestKill(string? a, string? b)
+    {
+        if (a is null || b is null) return a ?? b;
+        var pa = Hooks.HookDecider.TryParseAt(a, out var ta);
+        var pb = Hooks.HookDecider.TryParseAt(b, out var tb);
+        if (pa && pb) return tb > ta ? b : a;
+        return pb ? b : a;
+    }
 
     /// <summary>STOPPING=1 goes out once, when the shutdown begins (signal, stdin EOF or a failed start).</summary>
     private void NotifyStopping()

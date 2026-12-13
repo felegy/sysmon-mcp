@@ -2,7 +2,11 @@ using System.Diagnostics;
 
 namespace SysMon.Metrics;
 
-/// <summary>The real <c>journalctl -u earlyoom -n 50 -f --no-pager -o short-iso</c> child (no shell, scrubbed environment).</summary>
+/// <summary>
+/// The real <c>journalctl ... -f --no-pager -o short-iso</c> child (no shell, scrubbed environment): <see cref="Start"/>
+/// follows the earlyoom unit (<c>-u earlyoom -n 50</c>), <see cref="StartKernel"/> the kernel messages of this boot
+/// (<c>-k -n 200</c>).
+/// </summary>
 public sealed class JournalctlProcess : IJournalProcess
 {
     private readonly Process _proc;
@@ -15,11 +19,16 @@ public sealed class JournalctlProcess : IJournalProcess
 
     public event Action? NoAccessDetected;
 
-    /// <summary>Starts the child. Throws when it cannot be started (journalctl missing, no permission to exec).</summary>
-    public static IJournalProcess? Start()
+    /// <summary>Starts the earlyoom child. Throws when it cannot be started (journalctl missing, no permission to exec).</summary>
+    public static IJournalProcess? Start() => Start(["-u", "earlyoom", "-n", "50", "-f", "--no-pager", "-o", "short-iso"]);
+
+    /// <summary>Starts the kernel child (the last 200 kernel messages of this boot, then new ones).</summary>
+    public static IJournalProcess? StartKernel() => Start(["-k", "-n", "200", "-f", "--no-pager", "-o", "short-iso"]);
+
+    private static JournalctlProcess? Start(string[] args)
     {
         var psi = new ProcessStartInfo("journalctl") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in (string[])["-u", "earlyoom", "-n", "50", "-f", "--no-pager", "-o", "short-iso"]) psi.ArgumentList.Add(a);
+        foreach (var a in args) psi.ArgumentList.Add(a);
         CommandRunner.ScrubEnvironment(psi.Environment);
 
         var proc = Process.Start(psi);

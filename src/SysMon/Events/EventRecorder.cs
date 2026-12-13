@@ -4,7 +4,7 @@ using SysMon.Monitor;
 namespace SysMon.Events;
 
 /// <summary>
-/// Turns a health status change (<see cref="OnStatusChange"/>, monitor thread) or a new earlyoom kill (<see cref="OnKill"/>,
+/// Turns a health status change (<see cref="OnStatusChange"/>, monitor thread) or a new OOM kill, earlyoom's or the kernel's (<see cref="OnKill"/>,
 /// journal follower thread) into a stored event with a snapshot of the host. The snapshot reuses what the monitor already
 /// has (the last sample, the container rates of its last two observations); only the top-process scan reads /proc, and only
 /// when an event is actually recorded. Never reads a command line or environment. Never throws.
@@ -29,16 +29,17 @@ public sealed class EventRecorder(
         }
     }
 
-    /// <summary>Call after <see cref="KillIdentifier.Record"/> so the victim is already identified.</summary>
+    /// <summary>Call after <see cref="KillIdentifier.Record"/> so the victim is already identified (a kernel kill carries its own identity).</summary>
     public void OnKill(EarlyOomKill kill)
     {
         try
         {
             if (store.HasKill(kill.Pid, kill.At)) return;
-            var id = identifier?.Resolve(kill);
+            var id = kill.Identity ?? identifier?.Resolve(kill);
             store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.KillKind, null, null, null,
                 new EventKill(kill.At, kill.Signal, kill.Pid, kill.Name, kill.RssMib, id?.Uid ?? kill.Uid, id?.User, id?.Ppid,
-                    id?.Parent, id?.Cgroup, id?.Unit, id?.ContainerId, id?.IdentifiedBy),
+                    id?.Parent, id?.Cgroup, id?.Unit, id?.ContainerId, id?.IdentifiedBy, kill.Killer, kill.Constraint, kill.Memcg,
+                    kill.MemoryMaxMib, kill.OomScoreAdj),
                 Snapshot(latestSample())));
         }
         catch (Exception)

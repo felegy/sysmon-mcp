@@ -126,6 +126,23 @@ public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclu
         return ticks.Count == 0 ? null : new DiskIoSnapshot(at, ticks, weighted);
     }
 
+    /// <summary>
+    /// memory.max of a cgroup (absolute path such as <c>/system.slice/docker-&lt;id&gt;.scope</c>) in bytes; null when the cgroup
+    /// is gone, has no limit ("max") or the path is not a plain cgroup path.
+    /// </summary>
+    public long? CgroupMemoryMax(string? path) => CgroupCounter(path, "memory.max");
+
+    /// <summary>memory.peak of a cgroup (kernel 5.19 and later) in bytes; null when unavailable. See <see cref="CgroupMemoryMax"/>.</summary>
+    public long? CgroupMemoryPeak(string? path) => CgroupCounter(path, "memory.peak");
+
+    private long? CgroupCounter(string? path, string file)
+    {
+        if (string.IsNullOrEmpty(path) || path[0] != '/' || path.Contains('\0')) return null;
+        foreach (var range in path.AsSpan().Split('/'))
+            if (path.AsSpan()[range] is "." or "..") return null;
+        return CgroupFileParser.Counter(fs.ReadText($"sys/fs/cgroup{path}/{file}"));
+    }
+
     public long? OomKillTotal() => Parse("proc/vmstat", VmStatParser.ParseOomKill);
 
     private T? Parse<T>(string path, Func<string, T?> parser)
