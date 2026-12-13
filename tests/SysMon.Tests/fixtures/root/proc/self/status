@@ -1,0 +1,6 @@
+Name:	sysmon-mcp
+VmPeak:	  300000 kB
+VmSize:	  250000 kB
+VmHWM:	   20480 kB
+VmRSS:	   18432 kB
+Threads:	12

@@ -390,6 +390,73 @@ if wait_ready hook "$HPID"; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
+# GC budget (issue #57): top_memory_processes in a loop must not let the resident set grow with the garbage. The binary
+# bakes a 4 MiB gen0 budget cap (System.GC.Gen0MaxBudget); on the VM the GC otherwise picks a budget of about 135 MiB.
+# Run A uses no GC variable at all (what a unit or a manual run gets). Run B emulates such a host by forcing a 128 MiB
+# gen0 budget with DOTNET_GCgen0size (hex, no 0x): without the baked cap this run reaches about 142 MiB. Both run at
+# the same time. Measured: about 18 MiB (A) and 18 MiB (B); the limit has a wide margin and still catches the 142 MiB.
+# ---------------------------------------------------------------------------------------------------------------
+echo
+echo "== GC budget =="
+GC_SECONDS=20
+GC_LIMIT_MIB=40
+
+gc_start() { # NAME PORT [ENV=VALUE...]: the server, with the suite's usual settings plus the given variables
+  local name=$1 port=$2; shift 2
+  env -u SYSMON_LOG_LEVEL -u SYSMON_SOCKET_MODE -u DOTNET_GCgen0size -u DOTNET_GCgen0MaxBudget -u DOTNET_GCHeapHardLimit \
+    -u DOTNET_GCConserveMemory -u DOTNET_gcConcurrent "$@" \
+    SYSMON_THRESHOLDS= SYSMON_LISTEN="tcp://127.0.0.1:$port" SYSMON_INTERVAL_MS=200 \
+    "$BIN" >"$TMP/$name.out" 2>"$TMP/$name.log" &
+  LAST_PID=$!
+  PIDS+=("$LAST_PID")
+}
+
+gc_hammer() { # PORT SECONDS: top_memory_processes calls back to back; prints the number of calls
+  local body n=0 end=$((SECONDS + $2))
+  body=$(modern_body tools/call '{"name":"top_memory_processes","arguments":{}}')
+  while ((SECONDS < end)); do
+    curl -s -o /dev/null --max-time 5 -H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" \
+      -H 'Mcp-Method: tools/call' -H 'Mcp-Name: top_memory_processes' --data-binary "$body" "http://127.0.0.1:$1/mcp" || true
+    n=$((n + 1))
+  done
+  echo "$n"
+}
+
+vm_mib() { awk -v k="$1:" '$1 == k { print int($2 / 1024) }' "/proc/$2/status"; }
+
+GAPORT=$(free_port); GBPORT=$(free_port)
+CURL=(); AUTH=(); URL="http://127.0.0.1:$GAPORT/mcp"
+gc_start gc-a "$GAPORT"; GAPID=$LAST_PID
+gc_start gc-b "$GBPORT" DOTNET_GCgen0size=8000000; GBPID=$LAST_PID
+if wait_ready gc-a "$GAPID" && { URL="http://127.0.0.1:$GBPORT/mcp"; wait_ready gc-b "$GBPID"; }; then
+  gc_hammer "$GAPORT" "$GC_SECONDS" >"$TMP/gc-a.calls" &
+  HAMMER_A=$!
+  gc_hammer "$GBPORT" "$GC_SECONDS" >"$TMP/gc-b.calls" &
+  HAMMER_B=$!
+  wait "$HAMMER_A" "$HAMMER_B" || true
+  for run in a b; do
+    pid=GAPID; [[ $run == b ]] && pid=GBPID
+    rss=$(vm_mib VmRSS "${!pid}"); hwm=$(vm_mib VmHWM "${!pid}")
+    echo "      gc run $run: ${GC_SECONDS} s, $(<"$TMP/gc-$run.calls") calls, VmRSS ${rss:-?} MiB, VmHWM ${hwm:-?} MiB (limit $GC_LIMIT_MIB MiB)"
+    if [[ -n $rss && -n $hwm ]] && ((hwm < GC_LIMIT_MIB)); then
+      ok "gc budget: run $run (top_memory_processes loop) keeps VmHWM under $GC_LIMIT_MIB MiB"
+    else
+      bad "gc budget: run $run (top_memory_processes loop) keeps VmHWM under $GC_LIMIT_MIB MiB" "VmRSS=${rss:-?} VmHWM=${hwm:-?} MiB"
+    fi
+  done
+  # The health tool reports the same figure (server_rss_peak_mib is VmHWM, so it cannot be below the hwm read above).
+  URL="http://127.0.0.1:$GAPORT/mcp"
+  mpost tools/call '{"name":"health","arguments":{}}' health
+  expect "gc budget: health reports server_rss_mib and server_rss_peak_mib" 200 \
+    '.result.structuredContent | (.server_rss_mib > 0) and (.server_rss_peak_mib >= .server_rss_mib) and (.server_rss_peak_mib < 40)'
+  mpost tools/call '{"name":"peaks","arguments":{"window_s":60}}' peaks
+  expect "gc budget: peaks reports max_server_rss_mib" 200 '.result.structuredContent.max_server_rss_mib > 0'
+fi
+# Wait for these two only: earlier background jobs (the sd_notify listener, other servers) live until the cleanup trap.
+for p in "$GAPID" "$GBPID"; do kill "$p" 2>/dev/null || true; done
+wait "$GAPID" "$GBPID" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

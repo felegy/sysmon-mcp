@@ -122,6 +122,21 @@ public sealed class HealthServiceTests
     }
 
     [Fact]
+    public void Health_payload_reports_the_server_own_memory_or_null()
+    {
+        var sample = SampleBuilder.Make() with { Server = new ServerMemory(18L << 20, 21L << 20) };
+        var report = new HealthReport(HealthStatus.Ok, HealthStatus.Ok, null, [], sample);
+        using var d = JsonDocument.Parse(JsonOut.Write(w => SysMon.Protocol.Payloads.HealthPayload.Write(w, report)));
+        Assert.Equal(18.0, d.RootElement.GetProperty("server_rss_mib").GetDouble());
+        Assert.Equal(21.0, d.RootElement.GetProperty("server_rss_peak_mib").GetDouble());
+
+        using var rig = new TestRig(calmRoot: true);
+        using var none = HealthJson(rig);
+        Assert.Equal(JsonValueKind.Null, none.RootElement.GetProperty("server_rss_mib").ValueKind);
+        Assert.Equal(JsonValueKind.Null, none.RootElement.GetProperty("server_rss_peak_mib").ValueKind);
+    }
+
+    [Fact]
     public void Health_payload_lists_only_visible_disks_in_compact_form()
     {
         using var rig = new TestRig();

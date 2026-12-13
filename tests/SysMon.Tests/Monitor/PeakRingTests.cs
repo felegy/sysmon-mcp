@@ -26,6 +26,18 @@ public sealed class PeakRingTests
     }
 
     [Fact]
+    public void Tracks_the_largest_server_rss_in_the_window()
+    {
+        var ring = new PeakRing(10);
+        ring.Add(Make(at: At(0), serverRssBytes: 50L << 20), HealthStatus.Ok);
+        ring.Add(Make(at: At(10), serverRssBytes: 30L << 20), HealthStatus.Ok);
+        ring.Add(Make(at: At(11)), HealthStatus.Ok);
+        Assert.Equal(50, ring.Summarize(Hour, At(11)).MaxServerRssMib!.Value, 6);
+        Assert.Equal(30, ring.Summarize(TimeSpan.FromSeconds(5), At(11)).MaxServerRssMib!.Value, 6);
+        Assert.Null(new PeakRing(10).Summarize(Hour, At(11)).MaxServerRssMib);
+    }
+
+    [Fact]
     public void Aggregates_min_max_and_worst()
     {
         var ring = new PeakRing(10);

@@ -21,6 +21,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!--
+      GC budget (issue #57). Without it the GC sizes gen0 from the CPU cache size, and on some VMs that is about 135 MiB, so
+      a few requests grow the resident set to 140+ MiB of garbage before the first collection. Capping the budget at 4 MiB
+      (decimal bytes; embedded in the Native AOT binary, honored without any DOTNET_ variable) keeps the process near 18 MiB.
+      Measured: System.GC.Gen0MaxBudget works (also over a 128 MiB DOTNET_GCgen0size); System.GC.Gen0Size, ConserveMemory
+      and non-concurrent GC do not limit it, and a HeapHardLimit would work but can throw OutOfMemory in a burst.
+    -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Platform compatibility analyzer (CA1416): the only supported OS is Linux -->
     <SupportedPlatform Remove="@(SupportedPlatform)" />
     <SupportedPlatform Include="Linux" />

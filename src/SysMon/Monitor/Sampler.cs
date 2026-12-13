@@ -81,7 +81,7 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
 
     private Sample Build(DateTimeOffset now, bool freshDisks, DiskBusy? busy) =>
         new(now, reader.Memory(), reader.MemoryPressure(), reader.OomKillTotal(), reader.IoPressure(),
-            Disks(now, freshDisks), busy, reader.CpuPressure());
+            Disks(now, freshDisks), busy, reader.CpuPressure(), reader.OwnMemory());
 
     private IReadOnlyList<DiskMount> Disks(DateTimeOffset now, bool fresh)
     {

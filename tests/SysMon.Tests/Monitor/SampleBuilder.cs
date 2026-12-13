@@ -15,7 +15,8 @@ internal static class SampleBuilder
         double availablePct = 50, double? swapFreePct = 100, double? some = 0, double? full = 0,
         bool memory = true, bool psi = true, long? oom = null, DateTimeOffset? at = null,
         double? ioFull = null, double? ioSome = 0, double ioFull60 = 0, IReadOnlyList<DiskMount>? disks = null,
-        DiskBusy? busy = null, double? cpuSome10 = null, double cpuSome60 = 0, double? cpuFull10 = null)
+        DiskBusy? busy = null, double? cpuSome10 = null, double cpuSome60 = 0, double? cpuFull10 = null,
+        long? serverRssBytes = null)
     {
         MemInfo? mem = null;
         if (memory)
@@ -34,7 +35,8 @@ internal static class SampleBuilder
         PsiResource? cpu = cpuSome10 is null
             ? null
             : new PsiResource(new PsiLine(cpuSome10.Value, cpuSome60, 0, 0), cpuFull10 is null ? null : new PsiLine(cpuFull10.Value, cpuFull10.Value, 0, 0));
-        return new Sample(at ?? T0, mem, p, oom, io, disks ?? [], busy, cpu);
+        return new Sample(at ?? T0, mem, p, oom, io, disks ?? [], busy, cpu,
+            serverRssBytes is { } rss ? new ServerMemory(rss, rss) : null);
     }
 
     /// <summary>A visible disk with the given free percentages (inodes null like btrfs unless given).</summary>
