@@ -13,6 +13,7 @@ public static class PeaksPayload
         PayloadUtil.Number(w, "min_ram_available_pct", s.MinRamAvailablePct);
         PayloadUtil.Number(w, "min_ram_available_mib", s.MinRamAvailableMib, 0);
         PayloadUtil.Number(w, "min_swap_free_pct", s.MinSwapFreePct);
+        PayloadUtil.Number(w, "max_ram_drop_pp", s.MaxRamDropPp);
         PayloadUtil.Number(w, "max_psi_some_avg10", s.MaxPsiSomeAvg10);
         PayloadUtil.Number(w, "max_psi_full_avg10", s.MaxPsiFullAvg10);
         PayloadUtil.Number(w, "max_psi_io_full_avg10", s.MaxPsiIoFullAvg10);

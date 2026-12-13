@@ -55,7 +55,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `load` | none | 1/5/15 minute load averages, CPU count |
   | `top_memory_processes` | `n` (default 10, clamped to 1..50) | pid, name, rss_mib, cgroup, container_id (the 12-char container id, or `build:<buildid>` for a BuildKit RUN step; both equal the `id` in the `containers` tool; `null` otherwise) |
   | `earlyoom` | none | `active` (the unit state from `systemctl is-active earlyoom`; if systemctl gives no state, `active` when an `earlyoom` process is visible in `/proc`, else `unknown`), `kernel_oom_kill_total` (the kernel's lifetime counter), `journal` (where the log fields came from: `following` = the server's long-lived `journalctl -f` child, answered at once; `read` = a one-shot `journalctl` read, used while the follower is down; `unreadable` = neither could read the journal (including journalctl's "not seeing messages from other users and the system" or "insufficient permissions" notices, which it prints instead of failing), so empty `recent_log`/`kills` do not mean there were no kills), `recent_log` (last 10 journal lines, without the `time host unit[pid]:` prefix), `kills_in_log` and `kills` (earlyoom kills parsed from the last 50 journal lines, oldest first, at most 20: `at`, `signal`, `pid`, `name`, `rss_mib`, and who it was: `uid`, `user`, `ppid`, `parent` (the parent's process name), `cgroup`, `unit` (the systemd unit, e.g. `docker-<id>.scope`, `session-3.scope`, `claude-rc.service`), `container_id` (matches the `containers` tool) and `identified_by`, all `null` when unknown; see [Identifying killed processes](#identifying-killed-processes); older kills are not covered, use `kernel_oom_kill_total` for the total) |
-  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), max host CPU PSI some (`max_psi_cpu_some_avg10`, `null` without data), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; the minimum over all non-excluded disks, see [Disk exclusion](#disk-exclusion); `null` without data), the lowest `avail_pct` of the disk that holds the Docker data (`min_docker_data_avail_pct`, the mount with `docker_data: true`; `null` without such a mount), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `io_mib_s_max` (the largest read+write MiB/s the monitor saw for that container in the window; `null` if no rate was ever known), `last_seen`, `id`, `kind`, `runtime`) in the window |
+  | `peaks` | `window_s` (default 300, clamped to 1..3600) | Min free RAM / swap, the largest fall of free RAM over `ram_drop_window_s` (`max_ram_drop_pp`, `null` without enough history), max memory PSI, max IO PSI full (`max_psi_io_full_avg10`), max host CPU PSI some (`max_psi_cpu_some_avg10`, `null` without data), the lowest disk `avail_pct` and its mount (`min_disk_avail_pct`, `min_disk_mount`; the minimum over all non-excluded disks, see [Disk exclusion](#disk-exclusion); `null` without data), the lowest `avail_pct` of the disk that holds the Docker data (`min_docker_data_avail_pct`, the mount with `docker_data: true`; `null` without such a mount), kernel OOM kills, status transitions and `containers` (the top 10 containers or daemons by `memory_peak_mib`, the largest observed `memory.current` in the window, with `cpu_pct_max`, `io_mib_s_max` (the largest read+write MiB/s the monitor saw for that container in the window; `null` if no rate was ever known), `last_seen`, `id`, `kind`, `runtime`) in the window |
   | `disk` | none | `mounts` (sorted by mount point): free space and inodes of the **writable real filesystems** (rw ext2/3/4, xfs, btrfs, f2fs, zfs, vfat, exfat; one row per device: bind mounts of the same device count once, shown at its first visible mount with root `/`, else its shortest visible mount point; read-only and virtual filesystems such as `/`, tmpfs, overlay are skipped). Per mount: `mount`, `fs_type`, `visible`, `size_mib`, `avail_mib` (what an unprivileged user can use), `avail_pct`, `inodes_total`, `inodes_free_pct` (`null` where the filesystem reports 0 inodes, e.g. btrfs), `bind_mounts` (number of other rw mount points of the same device), `docker_data` (`true` if `/var/lib/docker` or a path under it is on this device), `excluded` (`true` if the mount point matches the [disk exclusion](#disk-exclusion) list: it is listed here, but `health` and `peaks` ignore it), `error`. `visible: false` means the service cannot see that filesystem (hidden by an overmount such as `ProtectHome=yes`): the numbers are then `null`. Writability is read from `/proc/1/mountinfo` (the host namespace; `ProtectSystem=strict` makes the service's own view read-only), falling back to `/proc/self/mountinfo`. `health` uses this data (visible, non-excluded disks only) |
   | `containers` | `limit` (default 20, clamped to 1..50), `sort` (`memory` default, `cpu` or `io`; another value is a tool error) | Per-container resource usage from **cgroup v2 files only** (no Docker socket): `cgroup_version`, `containers_total` (before `limit`), `rate_window_ms` and `rate_source` (see *Containers* below), `containers` (sorted by `sort`, largest first, unknown last, ties by id; the `docker.service` row takes part in the sort and the limit) and `note`. Per row: `id` (the 12-char container id, the unit name for a daemon row, or `build:<buildid>` for a build row), `kind` (`container`, `daemon` or `build`), `runtime` (`docker`, `containerd`, `podman`, `crio`, `kubernetes`), `cgroup`, `memory_current_mib`, `memory_peak_mib` (`null` on kernels without `memory.peak`), `memory_max_mib` (`null` = unlimited), `memory_pct_of_host`, `oom_events`, `oom_kills`, `pids`, `cpu_usage_sec` (cumulative CPU time), `io_read_mib` / `io_write_mib` (cumulative, summed over all devices), `cpu_pct` (100 = one full core), `io_read_mib_s` / `io_write_mib_s` (`null` for a container with no earlier observation or a counter that went backwards), `psi` (`cpu`/`memory`/`io`, each `some_avg10` and `full_avg10`, or `null`) and `main_process` (the `comm` of the first process; never the command line). Every value is `null` when its file is missing. See *Containers* below |
   | `events` | `window_s` (default 86400, at most the retention of 172800), `kind` (`status`, `kill` or `all` (default); another value is a tool error), `limit` (default 50, clamped to 1..500) | The [event history](#event-history): `persistent` (written to the state directory, so it survives restarts; `false` = memory only), `retention_s`, `events` (newest first: `at`, `kind`, for a status change `from`/`to`/`reasons`, for a kill the `kill` object as in the `earlyoom` tool, a `snapshot` of the host and `dropped`) and `dropped_total` |
@@ -212,6 +212,7 @@ consequence is that **container names are not available**, only ids. Match a row
 | RAM available < 10% (`ram_crit`) | `critical` |
 | RAM available < 20% (`ram_warn`) | `warn` |
 | Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
+| RAM available is still above `ram_warn` but has fallen at least `ram_drop_pp` (15) percentage points over the last `ram_drop_window_s` (10) seconds, and at that rate would reach `ram_warn` within `ram_drop_horizon_s` (30) seconds | `warn`, **never `critical`**. Early warning for a fast fall; below `ram_warn` the normal rule applies. `ram_drop_pp=0` disables it. See below |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`) | `warn` |
 | IO PSI `full avg10` > 10 or `full avg60` > 10 (`io_full_warn`), **and** a disk is congested (`io_queue_min` or `io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `avg10` alone starts an IO warning. `avg60` only holds a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, so it does not flap; it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. A standalone `--check` has no monitor and sees only the `avg10` rule. The hold clears once `avg60` falls below `io_full_warn` (plus the usual calm samples): within about a minute after a short burst, a few minutes after sustained heavy load (measured: about 2.5 minutes after 3 minutes at ~90% IO PSI) |
@@ -220,12 +221,33 @@ consequence is that **container names are not available**, only ids. Match a row
 | A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
 
+**Fast RAM fall.** Reason: `RAM available 41.7% falling 2.3 pp/s (−23 pp in 10 s), reaches 20% in ~10 s`, with its own advice
+(`RAM is falling fast: reduce parallel containers/jobs and do not start memory-heavy work until it levels off`) in the
+memory position of the advice order; a status held by this rule keeps that advice. The monitor remembers (time, RAM %) of the last
+`ram_drop_window_s` seconds and compares the current sample with the oldest one that is at most the window old; the
+rate is the drop over that real age (timestamps, not sample counts, so `SYSMON_INTERVAL_MS` can be anything; with
+less than half the window of history the rule is silent). While the rule fires the sample is not calmer, so the 5-calmer-samples
+hysteresis keeps the warning through the fall, and an IO warning clearing in the middle of it does not give `ok`.
+A slow rise in usage (a build taking 90% to 78% in 20 s, 0.6 pp/s) does not fire. `peaks` reports the largest drop seen as
+`max_ram_drop_pp` (over `ram_drop_window_s`).
+Measured on a 2-vCPU / 7.9 GiB VM at 1 s sampling: free RAM fell from 87% to 20% in 29 s (about 2.3 pp/s, 180 MiB/s).
+`health` still said `ok` at 41.7% (an IO warning had just cleared) and said `warn` only 10 s later at 19.8%, about 10 s
+before earlyoom (5%) would have acted. In a second run RAM fell from 72% to 13% in 28 s, with only 1 s between `warn`
+and `critical`. With this rule the first `warn` comes about 6 to 7 s into the fall, at about 70% free.
+
+**Band.** Once `warn` (or `critical`) is in effect because RAM is below `ram_warn` (or `ram_crit`), a sample only counts as
+calmer when RAM available is at least the threshold plus `ram_band` (2 pp); likewise swap free against `swap_warn` plus
+`swap_band` (2 pp). Inside the band the raw status stays honest (`ok` or `warn`) and a note says so, but the status is held
+and the calm count does not advance. This stops flapping around a threshold (measured in a sandbox: 19.9% warn, 21.0% ok for one second,
+then warn again, which gave the hook's warn context twice). A band of 0 restores the old behaviour. The band never starts a warning and no
+other rule has one.
+
 **CPU pressure.** Host CPU PSI `some avg10` >= 50 (`cpu_note`) adds a note to `notes` and never changes the status, for
 example `CPU PSI some avg10=84.0 (>= 50): runnable tasks are waiting for CPU`. By default CPU is **a note only**. If you opt in
 with `cpu_warn` (for example `SYSMON_THRESHOLDS=cpu_warn=90`), a sustained shortage, `some avg60` >= `cpu_warn`, gives `warn` with the reason `CPU PSI some avg60=72.3 (>= 90)` (with `cpu_warn=90`) and the advice `reduce parallel CPU-heavy
 work (make -j, test workers, parallel builds)`. CPU can only ever reach `warn`, even at 100%, so the client hooks (which
 deny only at `critical`) never deny because of CPU; at most a CPU warn adds context text. The CPU advice joins the
-other advice lines in the order memory, IO, disk, CPU, and a status held by a CPU warning carries the CPU advice. Setting
+other advice lines in the order memory, RAM fall, IO, disk, CPU, and a status held by a CPU warning carries the CPU advice. Setting
 a key to 0 disables that rule (`cpu_warn` is 0 by default).
 
 Why `cpu_warn` is off by default. Measured on a 2-vCPU VM running `dotnet build` and `dotnet test` in a container: host
@@ -355,6 +377,11 @@ allowed). Spaces around items, keys and values are ignored.
 | `io_queue_min` | 1 | IO PSI counts while a block device's average queue depth is at least this (decimals allowed, 0..1000); 0 disables this criterion. Both at 0 turn the IO gate off |
 | `cpu_note` | 50 | Add a note when host CPU PSI `some avg10` is at or above this; 0 disables the note. Never changes the status |
 | `cpu_warn` | 0 (off) | Opt-in: `warn` when host CPU PSI `some avg60` is at or above this; 0 disables the rule (the default, see [CPU pressure](#health-assessment)). Never `critical` |
+| `ram_drop_pp` | 15 | Fast-fall rule: `warn` when RAM available fell at least this many percentage points over the window and would reach `ram_warn` within the horizon; 0 disables it. Never `critical` |
+| `ram_drop_window_s` | 10 | The window of the fast-fall rule in seconds (1..300) |
+| `ram_drop_horizon_s` | 30 | Warn only if, at the current rate, RAM would reach `ram_warn` within this many seconds (1..3600) |
+| `ram_band` | 2 | Percentage points above `ram_warn`/`ram_crit` that RAM must reach before a RAM warning or critical counts as calmer (0..50); 0 disables the band |
+| `swap_band` | 2 | The same for `swap_warn` (0..50) |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
 | `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
@@ -362,7 +389,7 @@ allowed). Spaces around items, keys and values are ignored.
 Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
 warning.
 
-- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`) is skipped.
+- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands) is skipped.
 - If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
   `disk_crit` and `disk_warn`.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
@@ -373,7 +400,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -1049,8 +1076,8 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1121 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
-| `bash tests/integration.sh [binary]` | 65 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `dotnet test` | 1154 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
+| `bash tests/integration.sh [binary]` | 68 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout

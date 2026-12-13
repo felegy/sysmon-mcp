@@ -12,4 +12,23 @@ public sealed record Assessment(
 
     /// <summary>A CPU PSI reason is among <see cref="Reasons"/>.</summary>
     public bool CpuWarning { get; init; }
+
+    /// <summary>
+    /// The RAM level this assessment stands for: the RAM threshold it breached, or the level the band still holds
+    /// (RAM below threshold + band while that level is in effect). Fed back through
+    /// <see cref="HealthSnapshot.RamActive"/>.
+    /// </summary>
+    public HealthStatus RamLevel { get; init; }
+
+    /// <summary>Like <see cref="RamLevel"/> for swap: true if swap free is below swap_warn, or inside the band while that warning is in effect.</summary>
+    public bool SwapWarning { get; init; }
+
+    /// <summary>
+    /// The status this sample does not count as calmer than, although <see cref="Status"/> is lower: the band above a
+    /// RAM or swap threshold that is in effect. The hysteresis steps with <see cref="Held"/>, not with <see cref="Status"/>.
+    /// </summary>
+    public HealthStatus Hold { get; init; }
+
+    /// <summary>The status the hysteresis should see: the raw status, or the band hold if that is worse.</summary>
+    public HealthStatus Held => Hold > Status ? Hold : Status;
 }
