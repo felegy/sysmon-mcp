@@ -557,10 +557,15 @@ public sealed class HookCommandTests : IDisposable
         return (code, o.ToString(), e.ToString());
     }
 
-    private static Dictionary<string, string> Env(string listen, string? token = null, int timeoutMs = 300, int? earlyOomMs = null)
+    // Tests that expect a successful call get a generous budget (finishes as soon as the fake answers, so it costs no
+    // time): a loaded runner can stall a run far past 300 ms, and the hook then correctly fails open. Only the tests
+    // for the timeout path pass a short budget, against a server that never answers.
+    private const int PatientMs = 10_000;
+
+    private static Dictionary<string, string> Env(string listen, string? token = null, int timeoutMs = PatientMs, int earlyOomMs = PatientMs)
     {
         var env = new Dictionary<string, string> { ["SYSMON_LISTEN"] = listen, ["SYSMON_HOOK_TIMEOUT_MS"] = timeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture) };
-        if (earlyOomMs is { } e) env["SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"] = e.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        env["SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"] = earlyOomMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (token is not null) env["SYSMON_TOKEN"] = token;
         return env;
     }
@@ -704,10 +709,13 @@ public sealed class HookCommandTests : IDisposable
     [Fact]
     public async Task Post_calls_earlyoom_for_a_newer_last_kill_at_even_with_ok_health_and_explains_the_identity_once()
     {
+        // One fixed kill time for every reply: a real server reports the same last kill until another one happens. Taking
+        // the clock per request made the second health look like a newer kill whenever a second boundary passed in between.
         var at = KillAt(10);
+        var health = $$"""{"status":"ok","reasons":[],"last_kill_at":"{{at}}"}""";
         using var server = new FakeHookServer((tool, _) => tool == "earlyoom"
             ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGTERM","pid":4978,"name":"bash","rss_mib":1661,"uid":0,"user":"root","ppid":900,"parent":"containerd-shim","cgroup":null,"unit":null,"container_id":"eff86e7b774b","identified_by":"live"}]}""")
-            : FakeHookServer.Ok(HealthWithKill(10)));
+            : FakeHookServer.Ok(health));
         var first = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
         Assert.Equal(["health", "earlyoom"], ToolsOf(server));
         Assert.Contains("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b)", first.Out);
@@ -741,19 +749,18 @@ public sealed class HookCommandTests : IDisposable
     [Fact]
     public async Task A_slow_earlyoom_keeps_the_copilot_warn_context_and_exits_0()
     {
-        // The server would answer after 5 s; the earlyoom budget is 300 ms. The reply is awaited, not slept on a pool
-        // thread, so a busy runner cannot hold the client's timeout continuation hostage.
+        // The server never answers the earlyoom call (a gate that is never opened, not a sleep that races the budget);
+        // the earlyoom budget is 300 ms and health gets a generous one. The wait is async, not a blocked pool thread,
+        // so a busy runner cannot hold the client's timeout continuation hostage.
+        var never = new TaskCompletionSource<string>();
         using var server = new FakeHookServer(async (tool, _) =>
-        {
-            if (tool != "earlyoom") return FakeHookServer.Ok(WarnHealth);
-            await Task.Delay(TimeSpan.FromSeconds(5));
-            return EarlyOomReply(5);
-        });
+            tool == "earlyoom" ? await never.Task : FakeHookServer.Ok(WarnHealth));
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen, timeoutMs: 1000, earlyOomMs: 300));
+        var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen, earlyOomMs: 300));
         Assert.Equal(0, r.Code);
-        // Well before the server answers (5 s), with ~2.7 s of slack over the 300 ms budget for a slow runner.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), watch.Elapsed.ToString());
+        // The server never answers, so only the 300 ms budget ends the call; 8 s is ample slack for a slow runner and
+        // still proves the hook did not wait for the (10 s) health budget or hang.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), watch.Elapsed.ToString());
         using var doc = JsonDocument.Parse(r.Out);
         var ctx = doc.RootElement.GetProperty("additionalContext").GetString()!;
         Assert.Contains("host health is warn", ctx);
@@ -888,7 +895,8 @@ public sealed class HookCommandTests : IDisposable
         Assert.Equal(0, code);
         Assert.Equal("", o.ToString());
         Assert.Contains("timed out", e.ToString());
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(4), watch.Elapsed.ToString());
+        // The stdin deadline is 1 s in the product; 8 s allows a stalled runner but still proves it did not hang.
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), watch.Elapsed.ToString());
     }
 
     [Fact]

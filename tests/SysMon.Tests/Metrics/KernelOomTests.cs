@@ -150,8 +150,16 @@ public class KernelOomFollowerTests
 
         public void Exit() => _lines.Writer.TryComplete();
 
-        public async Task<string?> ReadLineAsync(CancellationToken ct) =>
-            await _lines.Reader.WaitToReadAsync(ct).ConfigureAwait(false) && _lines.Reader.TryRead(out var l) ? l : null;
+        private int _reads;
+
+        /// <summary>How many times the loop asked for a line: n means it finished handling the first n-1 lines (no sleeps needed).</summary>
+        public int Reads => Volatile.Read(ref _reads);
+
+        public async Task<string?> ReadLineAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _reads);
+            return await _lines.Reader.WaitToReadAsync(ct).ConfigureAwait(false) && _lines.Reader.TryRead(out var l) ? l : null;
+        }
 
         public void Kill()
         {
@@ -243,8 +251,7 @@ public class KernelOomFollowerTests
         var proc = rig.Enqueue();
         rig.Follower.Start();
         proc.Emit(Fresh(KernelLines.MemcgKilled));
-        await UntilAsync(() => rig.Starts == 1);
-        await Task.Delay(100, TestContext.Current.CancellationToken); // the loop has read the line and is holding it for its partner
+        await UntilAsync(() => proc.Reads >= 2); // the loop has handled the line and is holding it for its partner
         Assert.True(rig.Follower.TryGetKills(out var early));
         Assert.Empty(early);
         rig.Time.Advance(KernelOomJoiner.MaxWait);
@@ -281,8 +288,7 @@ public class KernelOomFollowerTests
         var rig = new Rig();
         var proc = rig.Enqueue();
         rig.Follower.Start();
-        await UntilAsync(() => rig.Starts == 1);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await UntilAsync(() => proc.Reads >= 1);
         proc.RaiseNoAccess();
         rig.Time.Advance(TimeSpan.FromSeconds(5));
         await UntilAsync(() => rig.Delays.Count == 1);
@@ -297,8 +303,7 @@ public class KernelOomFollowerTests
         var rig = new Rig();
         var proc = rig.Enqueue();
         rig.Follower.Start();
-        await UntilAsync(() => rig.Starts == 1);
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await UntilAsync(() => proc.Reads >= 1);
         Assert.False(rig.Follower.TryGetKills(out _));
         rig.Time.Advance(JournalChildLoop.StartupGrace);
         Assert.True(rig.Follower.TryGetKills(out var none));
