@@ -82,6 +82,64 @@ public sealed class EventRecorderTests : IDisposable
     }
 
     [Fact]
+    public void A_restart_reads_stop_then_start_and_the_start_carries_the_status_then_known()
+    {
+        var recorder = Recorder(() => null);
+        // First run: ok -> critical, then a graceful stop while critical.
+        var script = new[] { Make(availablePct: 50), Make(availablePct: 5) };
+        var i = 0;
+        var m1 = new HealthMonitor(() => script[Math.Min(i++, 1)], Thresholds.Default, new PeakRing(10), _time);
+        m1.FirstSnapshot += recorder.OnServiceStart;
+        m1.Changed += recorder.OnStatusChange;
+        m1.Tick();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        m1.Tick();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        recorder.OnServiceStop(m1.Current);
+
+        // The restarted service finds the host fine: its first sample is ok.
+        _time.Advance(TimeSpan.FromSeconds(3));
+        var m2 = new HealthMonitor(() => Make(availablePct: 50), Thresholds.Default, new PeakRing(10), _time);
+        m2.FirstSnapshot += recorder.OnServiceStart;
+        m2.Changed += recorder.OnStatusChange;
+        m2.Tick();
+        m2.Tick();   // only the first sample is a start
+
+        var events = _store.Query(TimeSpan.FromHours(1), null, 20).Reverse().ToList();
+        Assert.Equal(
+            [("service", "start", "ok"), ("status", null, "critical"), ("service", "stop", "critical"), ("service", "start", "ok")],
+            events.Select(e => (e.Kind, e.Service?.Action, e.To)));
+        Assert.All(events.Where(e => e.Kind == "service"), e => Assert.Equal(AppInfo.Version, e.Service!.Version));
+        Assert.Equal(["service", "service", "service"], _store.Query(TimeSpan.FromHours(1), "service", 20).Select(e => e.Kind));
+    }
+
+    [Fact]
+    public void A_stop_without_any_sample_has_no_status_and_service_events_obey_the_rate_limit()
+    {
+        var recorder = Recorder(() => null);
+        recorder.OnServiceStop(null);
+        var e = Assert.Single(_store.Query(TimeSpan.FromHours(1), "service", 5));
+        Assert.Equal(("stop", (string?)null), (e.Service!.Action, e.To));
+
+        for (var n = 0; n < EventStore.MaxPerMinute + 5; n++) recorder.OnServiceStop(null);
+        Assert.Equal(EventStore.MaxPerMinute, _store.Count);
+        Assert.Equal(6, _store.DroppedTotal); // 66 stops in all, 60 recorded
+    }
+
+    [Fact]
+    public void The_container_snapshot_carries_the_anon_and_file_split()
+    {
+        var tracker = new ContainerRateTracker();
+        var row = Container("aaaaaaaaaaaa", 2000L << 20, 0) with { MemoryAnonBytes = 300L << 20, MemoryFileBytes = 1700L << 20 };
+        tracker.Observe(T0, [row, Container("bbbbbbbbbbbb", 10L << 20, 0)]);
+        var recorder = Recorder(() => null, tracker);
+        recorder.OnKill(new EarlyOomKill("2026-12-10T12:15:06+0000", "SIGTERM", 5, "x", null));
+        var c = _store.Query(TimeSpan.FromHours(1), null, 1)[0].Snapshot.TopContainers;
+        Assert.Equal((300.0, 1700.0), (c[0].MemoryAnonMib, c[0].MemoryFileMib));
+        Assert.Equal(((double?)null, (double?)null), (c[1].MemoryAnonMib, c[1].MemoryFileMib));
+    }
+
+    [Fact]
     public void Every_effective_change_is_one_event_and_a_steady_status_none()
     {
         var script = new[] { Make(availablePct: 50), Make(availablePct: 5), Make(availablePct: 5), Make(availablePct: 50), Make(availablePct: 50) };

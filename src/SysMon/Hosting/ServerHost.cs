@@ -83,6 +83,7 @@ public sealed class ServerHost : IDisposable
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;
+        Monitor.FirstSnapshot += _recorder.OnServiceStart;
         Monitor.Changed += _recorder.OnStatusChange;
     }
 
@@ -147,6 +148,9 @@ public sealed class ServerHost : IDisposable
             {
                 _log.Warn("monitor did not stop in time");
             }
+
+            // Step 3a: the service stop event, with the last effective status (a graceful shutdown only).
+            _recorder.OnServiceStop(Monitor.Current);
 
             // Step 3b: kill the journalctl follower child.
             await _follower.StopAsync(MonitorStopWait).ConfigureAwait(false);

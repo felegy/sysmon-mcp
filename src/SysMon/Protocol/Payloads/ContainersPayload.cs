@@ -41,6 +41,8 @@ public static class ContainersPayload
             w.WriteString("runtime", c.Runtime);
             w.WriteString("cgroup", c.Cgroup);
             PayloadUtil.Number(w, "memory_current_mib", MiB(c.MemoryCurrentBytes));
+            PayloadUtil.Number(w, "memory_anon_mib", MiB(c.MemoryAnonBytes));
+            PayloadUtil.Number(w, "memory_file_mib", MiB(c.MemoryFileBytes));
             PayloadUtil.Number(w, "memory_peak_mib", MiB(c.MemoryPeakBytes));
             PayloadUtil.Number(w, "memory_max_mib", MiB(c.MemoryMaxBytes));
             PayloadUtil.Number(w, "memory_pct_of_host", c.MemoryPctOfHost);

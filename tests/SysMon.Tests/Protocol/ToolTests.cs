@@ -279,6 +279,10 @@ public sealed class ToolTests : IDisposable
         var a = rows[0];
         Assert.Equal("container", a.GetProperty("kind").GetString());
         Assert.Equal(1536.0, a.GetProperty("memory_current_mib").GetDouble());
+        Assert.Equal(1024.0, a.GetProperty("memory_anon_mib").GetDouble());
+        Assert.Equal(512.0, a.GetProperty("memory_file_mib").GetDouble());
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("memory_anon_mib").ValueKind);   // no memory.stat
+        Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("memory_file_mib").ValueKind);
         Assert.Equal(2048.0, a.GetProperty("memory_peak_mib").GetDouble());
         Assert.Equal(JsonValueKind.Null, a.GetProperty("memory_max_mib").ValueKind);
         Assert.Equal(9.7, a.GetProperty("memory_pct_of_host").GetDouble());

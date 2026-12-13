@@ -6,8 +6,13 @@ namespace SysMon.Hooks;
 /// <summary>Hook tuning from the environment. Only the named variables are read; nothing is enumerated.</summary>
 public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, int EarlyOomTimeoutMs)
 {
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
+
     public const string DefaultHeavy =
         @"\b(docker|podman|buildah|nerdctl|make|ninja|cargo|go (build|test)|dotnet (build|test|publish)|npm (ci|install|test|run)|pnpm|yarn|pytest|mvn|gradle)\b";
+
+    /// <summary>The default pattern anchored at the start of a command; the default is only ever matched in command position.</summary>
+    public static readonly Regex AnchoredDefault = new("^(?:" + DefaultHeavy + ")", RegexOptions.CultureInvariant, MatchTimeout);
 
     /// <summary>
     /// The deadline for the health call. It is normally 8-24 ms, but under heavy memory pressure the service answered
@@ -18,8 +23,6 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
     /// <summary>The earlyoom tool reads the journal (about 0.4 s), so it gets its own, longer deadline.</summary>
     public const int DefaultEarlyOomTimeoutMs = 2000;
     public const int DefaultRepeatSeconds = 120;
-
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
 
     public static HookSettings Load(Func<string, string?> getenv)
     {

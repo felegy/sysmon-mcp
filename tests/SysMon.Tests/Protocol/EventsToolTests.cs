@@ -82,6 +82,23 @@ public sealed class EventsToolTests : IDisposable
     }
 
     [Fact]
+    public void The_service_kind_filters_service_events()
+    {
+        Add("status");
+        _store.Record(() => new SysEvent(_time.GetUtcNow(), SysEvent.ServiceKind, null, "ok", null, null, EventSnapshot.Empty,
+            Service: new EventService("start", "9.9.9")));
+        Add("kill");
+        var events = Call("{\"kind\":\"service\"}").GetProperty("events");
+        var e = Assert.Single(events.EnumerateArray());
+        Assert.Equal("service", e.GetProperty("kind").GetString());
+        Assert.Equal("start", e.GetProperty("service").GetProperty("action").GetString());
+        Assert.Equal("9.9.9", e.GetProperty("service").GetProperty("version").GetString());
+        Assert.Equal("ok", e.GetProperty("to").GetString());
+        Assert.Equal(JsonValueKind.Null, Call("{\"kind\":\"status\"}").GetProperty("events")[0].GetProperty("service").ValueKind);
+        Assert.Equal(3, Call("{}").GetProperty("events").GetArrayLength());
+    }
+
+    [Fact]
     public void Bad_arguments_are_tool_errors()
     {
         Assert.Contains("kind", Call("{\"kind\":\"other\"}", true).GetProperty("content")[0].GetProperty("text").GetString());

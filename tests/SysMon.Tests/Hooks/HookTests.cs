@@ -78,6 +78,103 @@ public class HookHeavyTests
     public void Default_regex(string command, bool heavy) =>
         Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
 
+    [Theory]
+    [InlineData("echo docker is great", false)]
+    [InlineData("git commit -m \"make it work\"", false)]
+    [InlineData("git commit -m 'a; docker build .'", false)]
+    [InlineData("echo \"x && docker ps\"", false)]
+    [InlineData("grep -r \"npm install\" .", false)]
+    [InlineData("echo hi # docker run x", false)]
+    [InlineData("cd x && docker build .", true)]
+    [InlineData("cd x; make", true)]
+    [InlineData("false || cargo build", true)]
+    [InlineData("sudo -E docker run x", true)]
+    [InlineData("sudo -u root -H make", true)]
+    [InlineData("FOO=1 make -j8", true)]
+    [InlineData("FOO=1 BAR=\"a b\" make -j8", true)]
+    [InlineData("env A=1 -i dotnet build", true)]
+    [InlineData("time dotnet test", true)]
+    [InlineData("nice -n 10 cargo build", true)]
+    [InlineData("ionice -c 3 nice make", true)]
+    [InlineData("timeout 30m go test ./...", true)]
+    [InlineData("nohup npm ci &", true)]
+    [InlineData("exec docker run x", true)]
+    [InlineData("command docker ps", true)]
+    [InlineData("ls | xargs docker rm", true)]
+    [InlineData("ls | xargs -n 1 -P 4 make", true)]
+    [InlineData("echo $(docker ps -q)", true)]
+    [InlineData("echo \"$(docker ps -q)\"", true)]
+    [InlineData("echo `make -n`", true)]
+    [InlineData("(cd x && make)", true)]
+    [InlineData("echo hi\ndocker build .\necho done", true)]
+    [InlineData("echo hi\r\nls\r\ngit status", false)]
+    [InlineData("#!/bin/bash\nset -e\n# docker is nice\necho start\nif true; then\n  make -j4\nfi", true)]
+    [InlineData("#!/bin/bash\nset -e\n# docker is nice\necho start\nif true; then\n  echo make\nfi", false)]
+    [InlineData("bash -c 'cd x && make'", true)]
+    [InlineData("bash -c 'echo make'", false)]
+    [InlineData("/usr/bin/docker ps", true)]
+    [InlineData("~/.cargo/bin/cargo build", true)]
+    [InlineData("./node_modules/.bin/yarn install", true)]
+    [InlineData("\"/usr/bin/docker\" ps", true)]
+    [InlineData("/usr/bin/sudo docker run x", true)]
+    [InlineData("/opt/dockerish/tool run", false)]
+    [InlineData("cat /usr/bin/docker", false)]
+    [InlineData("ls ./make", false)]
+    [InlineData("echo \"unterminated docker", false)]
+    [InlineData("echo ((( docker", true)] // a subshell opens: docker is a command
+    [InlineData("sudo", false)]
+    [InlineData("sudo -u", false)]
+    [InlineData("a=b", false)]
+    public void Default_regex_matches_only_in_command_position(string command, bool heavy) =>
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
+
+    [Fact]
+    public void A_custom_pattern_is_applied_to_each_normalized_command_unanchored()
+    {
+        var zip = HookSettings.CompileHeavy("zip");
+        Assert.True(HookDecider.IsHeavy(zip, "cd x && sudo -E zip -r a b"));
+        Assert.True(HookDecider.IsHeavy(zip, "echo zip"));           // unanchored: any place within a command
+        Assert.False(HookDecider.IsHeavy(zip, "docker run x"));
+        var docker = HookSettings.CompileHeavy("^docker\\b");
+        Assert.True(HookDecider.IsHeavy(docker, "FOO=1 sudo docker run x"));   // ^ is the start of the normalized command
+        Assert.False(HookDecider.IsHeavy(docker, "echo docker"));
+    }
+
+    [Fact]
+    public void Segments_are_cut_outside_quotes_and_wrappers_removed()
+    {
+        Assert.Equal(["echo a", "docker ps", "x y"], ShellCommandSegments.Commands("echo a; sudo -E docker ps | FOO=1 x y"));
+        Assert.Equal(["echo 'a;b' \"c|d\""], ShellCommandSegments.Commands("echo 'a;b' \"c|d\""));
+        Assert.Equal(["echo \"", "docker ps", "\""], ShellCommandSegments.Commands("echo \"$(docker ps)\""));
+    }
+
+    [Fact]
+    public void Long_and_hostile_input_stays_fast_and_never_throws()
+    {
+        var heavy = HookSettings.CompileHeavy(null);
+        var inputs = new[]
+        {
+            new string('(', 100_000), new string('"', 100_000), new string('`', 50_000), string.Concat(Enumerable.Repeat("$(", 50_000)),
+            string.Concat(Enumerable.Repeat("a=b ", 50_000)), string.Concat(Enumerable.Repeat("sudo ", 50_000)) + "docker",
+            string.Concat(Enumerable.Repeat("echo \"$(", 20_000)), new string(';', 100_000), string.Concat(Enumerable.Repeat("bash -c '", 5000)),
+            new string('\\', 100_001), string.Concat(Enumerable.Repeat("docker\n", 20_000)),
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var input in inputs) _ = HookDecider.IsHeavy(heavy, input);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), watch.Elapsed.ToString());
+    }
+
+    [Theory]
+    [InlineData(HookClientKind.Claude, "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo docker is great\"}}", false)]
+    [InlineData(HookClientKind.Claude, "{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd /w && docker build .\"}}", true)]
+    [InlineData(HookClientKind.Copilot, "{\"toolName\":\"bash\",\"toolArgs\":\"{\\\"command\\\":\\\"echo docker is great\\\"}\"}", false)]
+    [InlineData(HookClientKind.Copilot, "{\"toolName\":\"bash\",\"toolArgs\":{\"command\":\"sudo docker run x\"}}", true)]
+    public void Client_inputs_reach_the_command_check(HookClientKind client, string json, bool heavy)
+    {
+        var input = HookInput.Parse(client, System.Text.Encoding.UTF8.GetBytes(json));
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), input.Command));
+    }
+
     [Fact]
     public void Custom_regex_is_used_and_invalid_falls_back_to_the_default()
     {

@@ -1,0 +1,6 @@
+anon 1073741824
+file 536870912
+kernel_stack 16384
+anon_thp 2097152
+file_mapped 4096
+file_dirty 0

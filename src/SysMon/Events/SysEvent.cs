@@ -5,7 +5,8 @@ public sealed record EventProcess(int Pid, string Name, int? Uid, long RssMib, s
 
 /// <summary>A top-by-memory container of an event snapshot; rates come from the monitor's last two observations.</summary>
 public sealed record EventContainer(
-    string Id, string Kind, double? MemoryCurrentMib, double? CpuPct, double? IoReadMibPerSec, double? IoWriteMibPerSec);
+    string Id, string Kind, double? MemoryCurrentMib, double? CpuPct, double? IoReadMibPerSec, double? IoWriteMibPerSec,
+    double? MemoryAnonMib = null, double? MemoryFileMib = null);
 
 /// <summary>The state of the host when an event happened. Every scalar is null when it was not known.</summary>
 public sealed record EventSnapshot(
@@ -25,14 +26,20 @@ public sealed record EventKill(
     string? Cgroup, string? Unit, string? ContainerId, string? IdentifiedBy, string Killer = "earlyoom",
     string? Constraint = null, string? Memcg = null, long? MemoryMaxMib = null, int? OomScoreAdj = null);
 
+/// <summary>A service lifecycle event: <c>Action</c> is "start" or "stop"; <c>Version</c> is the running server's version.</summary>
+public sealed record EventService(string Action, string? Version);
+
 /// <summary>
-/// One recorded event. <see cref="Kind"/> is "status" (<see cref="From"/>, <see cref="To"/>, <see cref="Reasons"/> set) or
-/// "kill" (<see cref="Kill"/> set). <see cref="Dropped"/> counts the events the rate limit discarded just before this one.
+/// One recorded event. <see cref="Kind"/> is "status" (<see cref="From"/>, <see cref="To"/>, <see cref="Reasons"/> set),
+/// "kill" (<see cref="Kill"/> set) or "service" (<see cref="Service"/> set; <see cref="To"/> is the effective status then). <see cref="Dropped"/> counts the events the rate limit discarded just before this one.
 /// </summary>
 public sealed record SysEvent(
     DateTimeOffset At, string Kind, string? From, string? To, IReadOnlyList<string>? Reasons, EventKill? Kill,
-    EventSnapshot Snapshot, int Dropped = 0)
+    EventSnapshot Snapshot, int Dropped = 0, EventService? Service = null)
 {
     public const string StatusKind = "status";
     public const string KillKind = "kill";
+    public const string ServiceKind = "service";
+    public const string StartAction = "start";
+    public const string StopAction = "stop";
 }

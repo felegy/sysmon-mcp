@@ -81,6 +81,30 @@ public class ContainerReaderTests
     }
 
     [Fact]
+    public void Memory_split_comes_from_memory_stat_anon_and_file_only()
+    {
+        var a = Row("aaaaaaaaaaaa");
+        Assert.Equal(1073741824, a.MemoryAnonBytes); // anon_thp must not be taken for anon
+        Assert.Equal(536870912, a.MemoryFileBytes);  // nor file_mapped for file
+        var b = Row("bbbbbbbbbbbb");
+        Assert.Null(b.MemoryAnonBytes);
+        Assert.Null(b.MemoryFileBytes);
+    }
+
+    [Fact]
+    public void A_partial_or_garbage_memory_stat_gives_nulls_per_field()
+    {
+        using var t = new TempCgroup();
+        var d1 = t.Dir("system.slice/docker-" + new string('4', 64) + ".scope");
+        File.WriteAllText(Path.Combine(d1, "memory.stat"), "anon 4096\nfile abc\n");
+        var d2 = t.Dir("system.slice/docker-" + new string('5', 64) + ".scope");
+        File.WriteAllText(Path.Combine(d2, "memory.stat"), "\u0000garbage");
+        var rows = t.Read().Containers.ToDictionary(c => c.Id);
+        Assert.Equal((4096L, (long?)null), (rows["444444444444"].MemoryAnonBytes, rows["444444444444"].MemoryFileBytes));
+        Assert.Equal(((long?)null, (long?)null), (rows["555555555555"].MemoryAnonBytes, rows["555555555555"].MemoryFileBytes));
+    }
+
+    [Fact]
     public void Wide_tree_stops_at_the_directory_cap_with_a_note_and_stays_fast()
     {
         using var t = new TempCgroup();
