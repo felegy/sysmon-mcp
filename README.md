@@ -48,7 +48,7 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
 
   | Tool | Args | Returns |
   |---|---|---|
-  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_memory_some_rate_pct` / `psi_memory_full_rate_pct` (stall rate of the memory PSI lines over the last `psi_fast_window_s`, in percent of wall time; `null` without enough history, without totals, in `--check`, or with the window off), `psi_io`, `psi_cpu` (host `/proc/pressure/cpu`, `null` if unreadable), `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `watched` (one object per cgroup in `SYSMON_WATCH_CGROUPS`, `[]` by default, see [Watching the agent slice](#watching-the-agent-slice): `cgroup`, `name`, `present`, `memory_current_mib`, `working_set_mib`, `memory_anon_mib`, `memory_file_mib`, `memory_high_mib` and `memory_max_mib` (`null` = max), `swap_current_mib`, `swap_max_mib`, `limit` (`high`, `max` or `null`), `pct_of_limit`, `events` (`high`, `max`, `oom`, `oom_kill`), `psi_memory` (`some_avg10`, `full_avg10`); a cgroup that does not exist yet has `present: false` and nulls), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `server_rss_mib` / `server_rss_peak_mib` (VmRSS and VmHWM of the server process itself, in MiB, `null` if `/proc/self/status` is unreadable; see *the service's own memory* in Deployment), `last_kill_at` (the journal timestamp of the newest earlyoom **or kernel OOM** kill the journal followers know, `null` when no follower is running or none saw a kill; the hooks use it to notice a kill without asking the journal), `sampled_at`. Status counts memory, IO pressure, sustained host CPU pressure, disk space and the watched cgroups. *Call first.* |
+  | `health` | none | `status` (`ok`/`warn`/`critical`), `fresh_status`, `monitor_status`, `reasons`, `memory`, `psi_memory`, `psi_memory_some_rate_pct` / `psi_memory_full_rate_pct` (stall rate of the memory PSI lines over the last `psi_fast_window_s`, in percent of wall time; `null` without enough history, without totals, in `--check`, or with the window off), `psi_io`, `psi_cpu` (host `/proc/pressure/cpu`, `null` if unreadable), `notes` (informational lines that never change the status), `disk_busy_pct` (utilisation 0..100 of the busiest bottom-layer block device, average over the last 10 s or the standalone sample window, `null` without data), `disk_queue_depth` (average queue depth of the deepest block device, 2 decimals, `null` without data), `disk_window_s` (length in seconds of the window behind both), `io_psi_without_disk_activity` (`true` when IO PSI is over the threshold but no disk is congested, see below; the name is kept for compatibility), `watched` (one object per cgroup in `SYSMON_WATCH_CGROUPS`, `[]` by default, see [Watching the agent slice](#watching-the-agent-slice): `cgroup`, `name`, `present`, `memory_current_mib`, `working_set_mib`, `memory_anon_mib`, `memory_file_mib`, `memory_high_mib` and `memory_max_mib` (`null` = max), `swap_current_mib`, `swap_max_mib`, `limit` (`high`, `max` or `null`), `pct_of_limit`, `events` (`high`, `max`, `oom`, `oom_kill`), `psi_memory` (`some_avg10`, `full_avg10`), `stall_rate_pct` (stall rate of its memory PSI full line since the previous monitor sample, `null` when unknown); a cgroup that does not exist yet has `present: false` and nulls), `disks` (visible, non-excluded disks only, see [Disk exclusion](#disk-exclusion): `mount`, `avail_pct`, `avail_mib`, `inodes_free_pct`, `docker_data`), `server_rss_mib` / `server_rss_peak_mib` (VmRSS and VmHWM of the server process itself, in MiB, `null` if `/proc/self/status` is unreadable; see *the service's own memory* in Deployment), `last_kill_at` (the journal timestamp of the newest earlyoom **or kernel OOM** kill the journal followers know, `null` when no follower is running or none saw a kill; the hooks use it to notice a kill without asking the journal), `sampled_at`. Status counts memory, IO pressure, sustained host CPU pressure, disk space and the watched cgroups. *Call first.* |
   | `memory` | none | RAM and swap totals, available/free in MiB and % |
   | `pressure` | none | PSI for cpu / memory / io (`some`/`full`, avg10/60/300, total) |
   | `zram` | none | Per-device size, stored and compressed data, RAM used, compression ratio (`ratio` is `null` below 1 MiB of stored data) |
@@ -457,7 +457,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `ram_crit` | 10 | `critical` when RAM available is below this |
 | `swap_warn` | 15 | `warn` when swap free is below this |
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
-| `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this |
+| `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this, for the host and for each watched cgroup (a stalled cgroup, see [Watching the agent slice](#watching-the-agent-slice)) |
 | `io_full_warn` | 20 | `warn` when IO PSI `full avg10` is above this and a disk is congested; `full avg60` above it keeps such a warning while the disk is still congested (warn only). Changed from 10 in 0.5.0; `io_full_warn=10` restores the old limit |
 | `io_note` | 10 | Add a note (no status change) when IO PSI `full avg10` is above this, below `io_full_warn`, and a disk is congested; 0 disables the note. Not shown for the same sample as an IO warning, so a value at or above `io_full_warn` never shows |
 | `io_busy_min` | 80 | IO PSI counts while a block device is at least this percent busy (utilisation, `io_ticks`); 0 disables this criterion |
@@ -505,8 +505,8 @@ slice with a drop-in:
 ```ini
 # /etc/systemd/system/user-1001.slice.d/50-limits.conf
 [Slice]
-MemoryHigh=5500M
 MemoryMax=6G
+MemoryHigh=infinity
 MemorySwapMax=2500M
 ```
 
@@ -516,18 +516,40 @@ not act there. `SYSMON_WATCH_CGROUPS=user-1001.slice` makes the monitor watch th
 watched cgroup (all optional; a cgroup that does not exist yet, for example before the user logs in, reports `present: false`
 and is not an error).
 
+> **Warning: do not set `MemoryHigh` close to `MemoryMax`.** With `MemoryHigh` set and the slice's swap full, the kernel
+> does not OOM-kill at `MemoryHigh`; it throttles every task in the slice (`memory.events` `high` keeps growing, memory PSI
+> `full` goes to ~100) and keeps doing so **indefinitely**, until `MemoryMax` is reached, which a throttled slice often never
+> does. The agents inside the slice stall as well. A real case: `MemoryHigh=3G`, `MemoryMax=3.5G`, `MemorySwapMax=1G`; the
+> slice sat at 94.9% of `MemoryMax` for 12 minutes, no kill happened. Prefer setting **only `MemoryMax`**
+> (`MemoryHigh=infinity`), so the kernel OOM-kills promptly at the limit; sysmon reports such kernel kills and the hook
+> explains them. If you want `MemoryHigh` as an early brake, keep it well below `MemoryMax` and give the slice enough
+> `MemorySwapMax`. To change a running system:
+>
+> ```sh
+> sudo systemctl set-property user-1001.slice MemoryMax=6G MemoryHigh=infinity
+> ```
+>
+> sysmon now raises `critical` for such a stall (the **Rules** below).
+
 - **Working set.** All percentages and thresholds use `memory.current` minus `inactive_file` (clamped at 0), like Docker and the
   kubelet: page cache near `MemoryHigh` is normal reclaim, not a problem. `health.watched` also reports `memory_current_mib`.
 - **Limit.** `memory.high` if it is a number, else `memory.max`; if both are `max` there is no percentage and no limit rule
   (the PSI rule still applies).
 - **Rules.** `warn` at `slice_warn` (90) percent of the limit; `critical` at `slice_crit` (95) percent of `memory.max`; `warn`
   when the cgroup's memory PSI `some avg10` is over `psi_some_warn`; `warn` for a tick in which `memory.events` `oom_kill` grew
-  (the status then holds for the usual 5 calmer samples). `slice_band` works like `ram_band`: a held level releases only once
+  (the status then holds for the usual 5 calmer samples). `critical` also when the cgroup's memory PSI `full avg10` is over
+  `psi_full_crit` (10): the cgroup is stalled, typically throttled at `MemoryHigh` with its swap full, where the kernel does
+  not OOM-kill. Like the host rule it is not counted once the stall rate since the previous monitor sample (growth of the
+  cgroup's `memory.pressure` `full` `total=`, `watched[].stall_rate_pct`, `null` when unknown) is below `psi_full_crit`; a note
+  says so. A `some` stall alone stays a `warn`. `slice_band` works like `ram_band`: a held level releases only once
   the working set is that many points below its threshold.
 - **Reasons** name the cgroup (its last path segment) and the limit, for example
   `cgroup user-1001.slice working set 93% of MemoryHigh (5.0 of 5.4 GiB)`,
   `cgroup user-1001.slice working set 96% of MemoryMax (5.8 of 6.0 GiB)`,
-  `cgroup user-1001.slice memory PSI some avg10=34.0 (> 20)` and `cgroup user-1001.slice: 1 OOM kill inside it`. The advice is to
+  `cgroup user-1001.slice memory PSI some avg10=34.0 (> 20)`, `cgroup user-1001.slice: 1 OOM kill inside it`,
+  `cgroup user-1001.slice memory PSI full avg10=99.0 (> 10): stalled` and, when the working set is at or above `MemoryHigh`,
+  `cgroup user-1001.slice stalled at MemoryHigh: memory PSI full avg10=99.0 (> 10), working set 3.3 of 3.0 GiB; the kernel
+  throttles here and does not OOM-kill until MemoryMax`. The advice is to
   reduce parallel containers/jobs inside that cgroup, because the kernel OOM-kills there at `MemoryMax` and earlyoom does not.
 - **Hooks** use the effective status, so a critical slice denies heavy commands even when the host itself is fine, which is
   the intent. The kernel kill itself is followed through `journalctl -k` as before (`killer: "kernel"`, `constraint: "memcg"`,
@@ -1322,7 +1344,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 
 | Command | Covers |
 |---|---|
-| `dotnet test` | 1365 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
+| `dotnet test` | 1372 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
 | `bash tests/integration.sh [binary]` | 76 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 

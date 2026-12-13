@@ -33,7 +33,7 @@ internal sealed class CgRoot : IDisposable
 
     /// <summary>Writes the usual files; sizes in MiB. A null high/max is "max"; null swap writes no swap files.</summary>
     public void Slice(string cg, long currentMib, long inactiveFileMib = 0, long? highMib = null, long? maxMib = null,
-        long oomKill = 0, double some10 = 0, long? swapCurrentMib = null)
+        long oomKill = 0, double some10 = 0, long? swapCurrentMib = null, double full10 = 0, long fullTotalUs = 10)
     {
         const long M = 1024 * 1024;
         Write(cg, "memory.current", $"{currentMib * M}\n");
@@ -41,7 +41,7 @@ internal sealed class CgRoot : IDisposable
         Write(cg, "memory.max", maxMib is { } m ? $"{m * M}\n" : "max\n");
         Write(cg, "memory.events", $"low 0\nhigh 3\nmax 2\noom 1\noom_kill {oomKill}\n");
         Write(cg, "memory.stat", $"anon {(currentMib - inactiveFileMib) * M}\nfile {inactiveFileMib * M}\ninactive_file {inactiveFileMib * M}\nactive_file 0\n");
-        Write(cg, "memory.pressure", $"some avg10={some10:0.00} avg60=1.00 avg300=0.50 total=1000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=10\n");
+        Write(cg, "memory.pressure", $"some avg10={some10:0.00} avg60=1.00 avg300=0.50 total=1000\nfull avg10={full10:0.00} avg60=0.00 avg300=0.00 total={fullTotalUs}\n");
         if (swapCurrentMib is { } s)
         {
             Write(cg, "memory.swap.current", $"{s * M}\n");
@@ -279,6 +279,111 @@ public sealed class WatchedCgroupTests
         Assert.Equal(HealthStatus.Warn, Assess(With(W(94)), HealthStatus.Warn).Held);
     }
 
+    // ---- a stalled cgroup ----
+
+    private static WatchedUsage Stalled(double full10, double usedPct = 50, double? highMib = null, double? maxMib = 1000,
+        double? rate = null, double some10 = 0)
+    {
+        var w = W(usedPct, maxMib, highMib, some10);
+        return w with { Psi = new PsiResource(new PsiLine(some10, 0, 0, 0), new PsiLine(full10, 0, 0, 0)), StallRatePct = rate };
+    }
+
+    [Fact]
+    public void Full_avg10_over_psi_full_crit_is_a_critical_stall_with_the_slice_advice()
+    {
+        var a = Assess(With(Stalled(99, usedPct: 50, some10: 99)));
+        Assert.Equal(HealthStatus.Critical, a.Status);
+        Assert.Equal("cgroup user-1001.slice memory PSI full avg10=99.0 (> 10): stalled", a.Reasons[0]);
+        Assert.Equal(HealthAssessor.SliceAdvice, a.Reasons[^1]);
+        Assert.DoesNotContain(a.Reasons, r => r.Contains("some avg10", StringComparison.Ordinal));
+        Assert.DoesNotContain(HealthAssessor.Advice, a.Reasons);
+    }
+
+    [Fact]
+    public void A_stall_at_memory_high_says_so_and_that_the_kernel_does_not_kill()
+    {
+        var a = Assess(With(Stalled(99, usedPct: 110, highMib: 3072, maxMib: 3584)));
+        Assert.Equal(HealthStatus.Critical, a.Status);
+        Assert.Contains("cgroup user-1001.slice stalled at MemoryHigh: memory PSI full avg10=99.0 (> 10), working set 3.3 of 3.0 GiB; "
+            + "the kernel throttles here and does not OOM-kill until MemoryMax", a.Reasons);
+        // below MemoryHigh the generic text applies
+        Assert.Contains("cgroup user-1001.slice memory PSI full avg10=99.0 (> 10): stalled",
+            Assess(With(Stalled(99, usedPct: 80, highMib: 3072, maxMib: 3584))).Reasons);
+    }
+
+    [Fact]
+    public void Full_avg10_at_or_below_psi_full_crit_is_not_critical_and_some_still_warns()
+    {
+        Assert.Equal(HealthStatus.Ok, Assess(With(Stalled(10))).Status);
+        var a = Assess(With(Stalled(10, some10: 50)));
+        Assert.Equal(HealthStatus.Warn, a.Status);
+        Assert.Equal("cgroup user-1001.slice memory PSI some avg10=50.0 (> 20)", a.Reasons[0]);
+    }
+
+    [Fact]
+    public void A_decaying_full_avg10_with_no_recent_stall_is_not_counted_and_leaves_a_note()
+    {
+        var a = Assess(With(Stalled(40, rate: 0, some10: 30)));
+        Assert.Equal(HealthStatus.Warn, a.Status); // the some rule is unchanged
+        Assert.DoesNotContain(a.Reasons, r => r.Contains("full", StringComparison.Ordinal));
+        Assert.Contains("cgroup user-1001.slice memory PSI full avg10=40.0 is still decaying, but the stall rate since the previous sample is 0.0% (< 10): not counted",
+            a.Notes);
+        Assert.Equal(HealthStatus.Ok, Assess(With(Stalled(40, rate: 9.9))).Status);
+        Assert.Equal(HealthStatus.Critical, Assess(With(Stalled(40, rate: 10))).Status); // still stalling
+        Assert.Equal(HealthStatus.Critical, Assess(With(Stalled(40, rate: null))).Status); // unknown: trust avg10
+    }
+
+    [Fact]
+    public void The_held_advice_of_a_stall_is_the_slice_advice()
+    {
+        var (m, _) = Monitor(i => With(Stalled(i == 0 ? 99 : 0)));
+        m.Tick();
+        Assert.Equal(HealthStatus.Critical, m.Current!.Effective);
+        Assert.Contains(HealthAssessor.SliceAdvice, m.Current.HeldAdvice);
+        m.Tick();
+        Assert.Equal(HealthStatus.Critical, m.Current!.Effective);
+        var reasons = HealthReasons.Combine(HealthStatus.Critical, m.Current.Raw, m.Current.Effective, m.Current.HeldAdvice);
+        Assert.Contains(HealthAssessor.SliceAdvice, reasons);
+        Assert.DoesNotContain(HealthAssessor.Advice, reasons);
+    }
+
+    [Fact]
+    public void The_sampler_measures_the_stall_rate_between_monitor_ticks_and_a_tool_call_does_not_move_the_baseline()
+    {
+        using var r = new CgRoot();
+        var time = new ManualTimeProvider(T0);
+        r.Slice(User, 100, full10: 50, fullTotalUs: 1_000_000);
+        var s = r.Sampler(time, User);
+        Assert.Null(s.Take().Watched[0].StallRatePct); // first observation: no baseline
+        time.Advance(TimeSpan.FromSeconds(2));
+        r.Slice(User, 100, full10: 50, fullTotalUs: 1_500_000); // 0.5 s stalled in 2 s = 25%
+        Assert.Equal(25, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3);
+        Assert.Equal(25, s.Take(freshDisks: false).Watched[0].StallRatePct!.Value, 3); // unchanged by the tool call
+        Assert.Equal(25, s.Take().Watched[0].StallRatePct!.Value, 3);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(0, s.Take().Watched[0].StallRatePct!.Value, 3); // the stalls stopped
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Null(s.Take().Watched[0].StallRatePct); // under half a second: not judged
+        time.Advance(TimeSpan.FromSeconds(1));
+        r.Slice(User, 100, full10: 50, fullTotalUs: 5); // counter went backwards
+        Assert.Null(s.Take().Watched[0].StallRatePct);
+    }
+
+    [Fact]
+    public void A_cgroup_whose_stalls_stopped_leaves_critical_on_the_decay_through_the_sampler()
+    {
+        using var r = new CgRoot();
+        var time = new ManualTimeProvider(T0);
+        r.Slice(User, 100, full10: 99, fullTotalUs: 1_000_000);
+        var s = r.Sampler(time, User);
+        var first = HealthAssessor.Assess(s.Take(), Thresholds.Default);
+        Assert.Equal(HealthStatus.Critical, first.Status); // no rate yet: avg10 decides
+        time.Advance(TimeSpan.FromSeconds(1));
+        var second = HealthAssessor.Assess(s.Take(), Thresholds.Default);
+        Assert.Equal(HealthStatus.Ok, second.Status); // avg10 still 99, total did not grow
+        Assert.Single(second.Notes);
+    }
+
     // ---- the monitor: hysteresis, held advice, oom ----
 
     private static (HealthMonitor Monitor, ManualTimeProvider Time) Monitor(Func<int, Sample> script)
@@ -377,6 +482,10 @@ public sealed class WatchedCgroupTests
         Assert.Equal(40, j.GetProperty("pct_of_limit").GetDouble());
         Assert.Equal(1, j.GetProperty("events").GetProperty("oom_kill").GetInt64());
         Assert.Equal(12.35, j.GetProperty("psi_memory").GetProperty("some_avg10").GetDouble(), 2);
+        Assert.Equal(JsonValueKind.Null, j.GetProperty("stall_rate_pct").ValueKind);
+        using var withRate = JsonDocument.Parse(JsonOut.Write(w => HealthPayload.Write(w, new HealthReport(HealthStatus.Ok, HealthStatus.Ok, null, [],
+            Make() with { Watched = [sample.Watched[0] with { StallRatePct = 12.3456 }] }))));
+        Assert.Equal(12.35, withRate.RootElement.GetProperty("watched")[0].GetProperty("stall_rate_pct").GetDouble(), 2);
 
         // every property the schema requires is there, and no other
         using var schema = JsonDocument.Parse(Schemas.HealthOutput);

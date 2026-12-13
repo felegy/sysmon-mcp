@@ -44,7 +44,7 @@ internal static class Schemas
         + ",'working_set_mib':" + WatchedNum + ",'memory_anon_mib':" + WatchedNum + ",'memory_file_mib':" + WatchedNum
         + ",'memory_high_mib':{'type':['number','null'],'description':'memory.high in MiB; null = max'},'memory_max_mib':{'type':['number','null'],'description':'memory.max in MiB; null = max'},'swap_current_mib':" + WatchedNum + ",'swap_max_mib':" + WatchedNum
         + ",'limit':{'type':['string','null'],'enum':['high','max',null],'description':'The limit pct_of_limit refers to: memory.high if set, else memory.max; null if both are max'},'pct_of_limit':{'type':['number','null'],'description':'Working set in percent of that limit'},'events':" + WatchedEventsSchema
-        + ",'psi_memory':" + WatchedPsi + "},'required':['cgroup','name','present','memory_current_mib','working_set_mib','memory_anon_mib','memory_file_mib','memory_high_mib','memory_max_mib','swap_current_mib','swap_max_mib','limit','pct_of_limit','events','psi_memory']}}";
+        + ",'psi_memory':" + WatchedPsi + ",'stall_rate_pct':{'type':['number','null'],'description':'Stall rate of the cgroup memory PSI full line in percent of wall time since the monitor previous sample (growth of its total counter); null when unknown (first sample, a tool call right after a sample, no counter). Used only to clear a stalled-cgroup critical that avg10 still shows, never to raise one'}},'required':['cgroup','name','present','memory_current_mib','working_set_mib','memory_anon_mib','memory_file_mib','memory_high_mib','memory_max_mib','swap_current_mib','swap_max_mib','limit','pct_of_limit','events','psi_memory','stall_rate_pct']}}";
 
     public static readonly string HealthOutput = Q(
         "{'type':'object','properties':{'status':" + Status

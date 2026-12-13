@@ -300,7 +300,32 @@ public static class HealthAssessor
                 if (raised > sliceLevel) sliceLevel = raised;
             }
 
-            if (w.Psi?.Some is { } sliceSome && sliceSome.Avg10 > t.PsiSomeWarn)
+            // A stalled cgroup: memory PSI full avg10 above psi_full_crit. At MemoryHigh with its swap full the kernel only
+            // throttles the cgroup and never OOM-kills before MemoryMax, so this can last indefinitely. Like the host rule, a
+            // decaying avg10 does not count once the stall rate since the previous monitor sample is below the threshold.
+            var stalled = false;
+            if (w.Psi?.Full is { } sliceFull && sliceFull.Avg10 > t.PsiFullCrit)
+            {
+                if (w.StallRatePct is { } sr && sr < t.PsiFullCrit)
+                {
+                    notes.Add($"{cg} memory PSI full avg10={Up(sliceFull.Avg10)} is still decaying, but the stall rate since the previous "
+                        + $"sample is {Down(sr)}% (< {Thresholds.Fmt(t.PsiFullCrit)}): not counted");
+                }
+                else
+                {
+                    var psiText = $"memory PSI full avg10={Up(sliceFull.Avg10)} (> {Thresholds.Fmt(t.PsiFullCrit)})";
+                    if (w is { Limit: "high", PctOfLimit: >= 100, WorkingSetBytes: { } over, HighBytes: { } high })
+                        Raise(HealthStatus.Critical, $"{cg} stalled at MemoryHigh: {psiText}, working set {Of(over, high)}; "
+                            + (w.MaxBytes is null ? "the kernel throttles here and does not OOM-kill there"
+                                : "the kernel throttles here and does not OOM-kill until MemoryMax"));
+                    else
+                        Raise(HealthStatus.Critical, $"{cg} {psiText}: stalled");
+                    slice = true;
+                    stalled = true;
+                }
+            }
+
+            if (!stalled && w.Psi?.Some is { } sliceSome && sliceSome.Avg10 > t.PsiSomeWarn)
             {
                 Raise(HealthStatus.Warn, $"{cg} memory PSI some avg10={Up(sliceSome.Avg10)} (> {Thresholds.Fmt(t.PsiSomeWarn)})");
                 slice = true;
