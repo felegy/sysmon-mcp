@@ -54,9 +54,22 @@ public static class KernelOomLogParser
     }
 
     // constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=...,oom_memcg=/a/b,task_memcg=/a/b,task=python,pid=23508,uid=0
+    // The process chooses its name, which may hold commas and "key=value": the name is everything from the first ",task=" to
+    // the last ",pid=" (the kernel prints only pid and uid after it) and is cut out before the fields are split.
     private static Part OomKillLine(string rest, string? at)
     {
+        const string taskKey = ",task=";
         string? constraint = null, memcg = null, taskMemcg = null, name = null;
+        var task = rest.IndexOf(taskKey, StringComparison.Ordinal);
+        if (task >= 0)
+        {
+            var start = task + taskKey.Length;
+            var end = rest.LastIndexOf(",pid=", StringComparison.Ordinal);
+            if (end < start) end = rest.Length;
+            name = rest[start..end];
+            rest = rest[..task] + rest[end..];
+        }
+
         int? pid = null, uid = null;
         foreach (var range in rest.AsSpan().Split(','))
         {
@@ -73,7 +86,6 @@ public static class KernelOomLogParser
             };
             else if (key.SequenceEqual("oom_memcg")) memcg = value.Length > 0 ? value : null;
             else if (key.SequenceEqual("task_memcg")) taskMemcg = value.Length > 0 ? value : null;
-            else if (key.SequenceEqual("task")) name = value;
             else if (key.SequenceEqual("pid")) pid = Int(value);
             else if (key.SequenceEqual("uid")) uid = Int(value);
         }
@@ -94,16 +106,21 @@ public static class KernelOomLogParser
         while (p < message.Length && char.IsAsciiDigit(message[p])) p++;
         if (p == s || Int(message[s..p]) is not { } pid || pid <= 0) return NotKernelOom;
 
+        // The fields are read only from the text after the name: the process chooses its name, which may look like a field.
         string? name = null;
+        var tail = message[p..];
         var open = message.IndexOf('(', p);
         if (open >= 0)
         {
-            var close = message.IndexOf(") total-vm:", open, StringComparison.Ordinal);
+            var close = message.LastIndexOf(") total-vm:", StringComparison.Ordinal);
             if (close < 0) close = message.LastIndexOf(')');
-            if (close > open) name = message[(open + 1)..close];
+            if (close > open)
+            {
+                name = message[(open + 1)..close];
+                tail = message[(close + 1)..];
+            }
         }
 
-        var tail = message[p..];
         long? rss = null;
         foreach (var key in (string[])["anon-rss:", "file-rss:", "shmem-rss:"])
             if (Kb(tail, key) is { } kb) rss = (rss ?? 0) + kb;

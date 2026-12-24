@@ -120,6 +120,39 @@ public class KernelOomParserTests
         Assert.Null(bare.At);
     }
 
+    // A process sets its own name (up to 15 bytes), so it must not be able to change the other fields.
+    [Theory]
+    [InlineData("a,b")]
+    [InlineData("a,oom_memcg=/x")]
+    [InlineData("a,task_memcg=/")]
+    [InlineData("a,pid=1")]
+    [InlineData("a,pid=1,uid=5")]
+    [InlineData("a,task=b")]
+    [InlineData(",")]
+    [InlineData("UID:5")]
+    [InlineData("anon-rss:9kB")]
+    [InlineData("a) total-vm:1")]
+    [InlineData("a (b)")]
+    public void A_process_name_cannot_change_the_other_fields(string name)
+    {
+        var oomLine = KernelLines.MemcgOomKill.Replace(",task=python,", $",task={name},");
+        var killedLine = KernelLines.MemcgKilled.Replace("(python)", $"({name})");
+        var expected = Assert.Single(Feed(KernelLines.MemcgOomKill, KernelLines.MemcgKilled)) with { Name = name };
+        Assert.Equal(expected, Assert.Single(Feed(oomLine, killedLine)));
+        Assert.Equal(expected with { RssMib = null, OomScoreAdj = null }, Assert.Single(Feed(oomLine)));
+        Assert.Equal(expected with { Memcg = null, TaskMemcg = null }, Assert.Single(Feed(killedLine)));
+    }
+
+    [Fact]
+    public void An_oom_kill_line_with_missing_fields_is_still_accepted()
+    {
+        var noTask = Assert.Single(Feed("vm kernel: oom-kill:constraint=CONSTRAINT_NONE,pid=7,uid=3"));
+        Assert.Equal(("", 7, 3, "global"), (noTask.Name, noTask.Pid, noTask.Uid, noTask.Constraint));
+        var noUid = Assert.Single(Feed("vm kernel: oom-kill:constraint=CONSTRAINT_NONE,task=a,b,pid=7"));
+        Assert.Equal(("a,b", 7, null), (noUid.Name, noUid.Pid, noUid.Uid));
+        Assert.Empty(Feed("vm kernel: oom-kill:constraint=CONSTRAINT_NONE,task=a"));
+    }
+
     [Fact]
     public void A_repeated_kind_for_one_pid_flushes_the_older_one()
     {
