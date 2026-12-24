@@ -140,7 +140,7 @@ public static class HookDecider
             if (sb.Length > 0) sb.Append(' ');
             sb.Append(k.Killer == EarlyOomKill.KernelKiller
                 ? KernelKillText(k)
-                : $"earlyoom killed {k.Name} ({Identity(k)}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
+                : $"earlyoom killed {Quoted(k.Name)} ({Identity(k)}) at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.");
             if (newest is null || at > newest) newest = at;
         }
 
@@ -154,7 +154,7 @@ public static class HookDecider
     /// </summary>
     internal static string KernelKillText(EarlyOomKill k)
     {
-        var who = $"{k.Name} ({Identity(k)})";
+        var who = $"{Quoted(k.Name)} ({Identity(k)})";
         if (k.Constraint != "memcg")
             return $"the kernel OOM killer killed {who} at {k.At} because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.";
         var container = k.Identity?.ContainerId is { Length: > 0 };
@@ -165,7 +165,7 @@ public static class HookDecider
     }
 
     /// <summary>
-    /// <c>pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b</c>: the pid always, the rest only
+    /// <c>pid 4978, 1661 MiB, uid 0 root, parent "containerd-shim", container eff86e7b774b</c>: the pid always, the rest only
     /// when known (the unit stands in for a missing container id).
     /// </summary>
     internal static string Identity(EarlyOomKill k)
@@ -174,11 +174,36 @@ public static class HookDecider
         if (k.RssMib is { } rss) parts.Add(FormattableString.Invariant($"{rss} MiB"));
         var id = k.Identity;
         if ((k.Uid ?? id?.Uid) is { } uid)
-            parts.Add(id?.User is { Length: > 0 } user ? FormattableString.Invariant($"uid {uid} {user}") : FormattableString.Invariant($"uid {uid}"));
-        if (id?.Parent is { Length: > 0 } parent) parts.Add("parent " + parent);
+            parts.Add(id?.User is { Length: > 0 } user ? FormattableString.Invariant($"uid {uid} {Printable(user)}") : FormattableString.Invariant($"uid {uid}"));
+        if (id?.Parent is { Length: > 0 } parent) parts.Add("parent " + Quoted(parent));
         if (id?.ContainerId is { Length: > 0 } container) parts.Add("container " + container);
-        else if (id?.Unit is { Length: > 0 } unit) parts.Add("unit " + unit);
+        else if (id?.Unit is { Length: > 0 } unit) parts.Add("unit " + Quoted(unit));
         return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// A name for the agent's context. Processes choose their own names (and users their cgroup names), so this is untrusted
+    /// text: only <see cref="Printable"/> characters, in double quotes, with <c>"</c> and <c>\</c> escaped by a backslash.
+    /// </summary>
+    internal static string Quoted(string name) =>
+        "\"" + Printable(name).Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    /// <summary>
+    /// The text without control characters (including newlines), Unicode line and paragraph separators, invisible format
+    /// characters (such as bidi overrides) and unpaired surrogates.
+    /// </summary>
+    private static string Printable(string text)
+    {
+        var sb = new StringBuilder(text.Length);
+        foreach (var rune in text.EnumerateRunes())
+        {
+            // EnumerateRunes yields U+FFFD for an unpaired surrogate.
+            if (rune == Rune.ReplacementChar || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) continue;
+            sb.Append(rune);
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>The journal writes <c>2026-12-10T12:15:06+0000</c> (no colon in the offset); both forms are accepted.</summary>
