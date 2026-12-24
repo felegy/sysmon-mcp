@@ -31,12 +31,22 @@ public class SysMonConfigTests
     }
 
     [Fact]
-    public void Getenv_is_called_only_with_the_ten_names()
+    public void Getenv_is_called_only_with_the_known_names()
     {
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(10, SysMonConfig.EnvNames.Length);
+        Assert.Equal(11, SysMonConfig.EnvNames.Length);
+    }
+
+    [Fact]
+    public void Allowed_hosts_are_empty_by_default_and_parsed_from_the_list()
+    {
+        Assert.Empty(Load([]).Config!.AllowedHosts);
+        Assert.Equal(["box.lan", "fd00::1"], Load([], new() { ["SYSMON_ALLOWED_HOSTS"] = "box.lan,[fd00::1]" }).Config!.AllowedHosts);
+        var (c, e, _) = Load([], new() { ["SYSMON_ALLOWED_HOSTS"] = "box.lan:8765" });
+        Assert.Null(c);
+        Assert.Contains("SYSMON_ALLOWED_HOSTS entry 'box.lan:8765'", Assert.Single(e));
     }
 
     [Fact]

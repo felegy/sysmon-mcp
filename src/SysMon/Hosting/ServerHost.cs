@@ -129,7 +129,8 @@ public sealed class ServerHost : IDisposable
             }
             else
             {
-                http = new McpHttpServer(_config.Listen!, _config.SocketMode, _config.Token, Server, Hub, Health, Monitor, _log);
+                http = new McpHttpServer(_config.Listen!, _config.SocketMode, _config.Token, Server, Hub, Health, Monitor, _log,
+                    allowedHosts: _config.AllowedHosts);
                 exit = await RunHttpAsync(http, stop).ConfigureAwait(false);
             }
         }
