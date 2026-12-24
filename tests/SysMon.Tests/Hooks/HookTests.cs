@@ -244,8 +244,8 @@ public class HookClientKillParsingTests
         var now = new DateTimeOffset(2026, 12, 12, 21, 9, 30, TimeSpan.Zero);
         var text = HookDecider.Decide(HookClientKind.Claude, HookEvent.PostToolUse, new HookInput("PostToolUse", "Bash", "ls"),
             null, kills, HookState.Empty, now, HookSettings.Load(_ => null)).Output!.Text;
-        Assert.Contains("earlyoom killed codex (pid 11022, 8 MiB, uid 1002 clu)", text);
-        Assert.Contains("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b)", text);
+        Assert.Contains("earlyoom killed \"codex\" (pid 11022, 8 MiB, uid 1002 clu)", text);
+        Assert.Contains("earlyoom killed \"bash\" (pid 4978, 1661 MiB, uid 0 root, parent \"containerd-shim\", container eff86e7b774b)", text);
     }
 
     [Theory]
@@ -312,7 +312,7 @@ public class HookDeciderTests
         var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 5, "cc1plus", 900);
         var o = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, Warn, kills: [kill]).Output!;
         Assert.DoesNotContain("host health", o.Text);
-        Assert.StartsWith("earlyoom killed cc1plus", o.Text);
+        Assert.StartsWith("earlyoom killed \"cc1plus\"", o.Text);
     }
 
     [Fact]
@@ -378,16 +378,43 @@ public class HookDeciderTests
         var full = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 4978, "bash", 1661, 0,
             new KillIdentity(0, "root", 900, "containerd-shim", "/system.slice/docker-x.scope", "docker-x.scope", "eff86e7b774b", "live"));
         var text = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [full]).Output!.Text;
-        Assert.StartsWith("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b) at 2026-12-10T11:59:30+0000 because", text);
+        Assert.StartsWith("earlyoom killed \"bash\" (pid 4978, 1661 MiB, uid 0 root, parent \"containerd-shim\", container eff86e7b774b) at 2026-12-10T11:59:30+0000 because", text);
         Assert.Contains("this is not a bug in the code. Reduce parallelism and retry.", text);
 
         var unit = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 5, "node", null, 1000,
             new KillIdentity(1000, null, null, null, null, "claude-rc.service", null, "snapshot"));
-        Assert.StartsWith("earlyoom killed node (pid 5, uid 1000, unit claude-rc.service) at",
+        Assert.StartsWith("earlyoom killed \"node\" (pid 5, uid 1000, unit \"claude-rc.service\") at",
             D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [unit]).Output!.Text);
 
         var bare = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGTERM", 6, "sh", 12, null, KillIdentity.Unknown);
-        Assert.StartsWith("earlyoom killed sh (pid 6, 12 MiB) at", D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [bare]).Output!.Text);
+        Assert.StartsWith("earlyoom killed \"sh\" (pid 6, 12 MiB) at", D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [bare]).Output!.Text);
+    }
+
+    [Theory]
+    [InlineData("bash", "\"bash\"")]
+    [InlineData("Web Content", "\"Web Content\"")]
+    [InlineData("a\nb\r\tc", "\"abc\"")]
+    [InlineData("a\0b\u001b[31m\u007f\u0085c", "\"ab[31mc\"")]
+    [InlineData("a\u2028b\u2029c\u202ed\u200be", "\"abcde\"")]
+    [InlineData("x\" (pid 1)", "\"x\\\" (pid 1)\"")]
+    [InlineData("x\\\"y", "\"x\\\\\\\"y\"")]
+    [InlineData("x\\", "\"x\\\\\"")]
+    [InlineData("é🐧", "\"é🐧\"")]
+    [InlineData("\n", "\"\"")]
+    public void Names_are_quoted_escaped_and_stripped_of_control_characters(string name, string expected) =>
+        Assert.Equal(expected, HookDecider.Quoted(name));
+
+    [Theory]
+    [InlineData(EarlyOomKill.EarlyOomKiller, null)]
+    [InlineData(EarlyOomKill.KernelKiller, "memcg")]
+    [InlineData(EarlyOomKill.KernelKiller, "global")]
+    public void Untrusted_names_are_sanitized_in_every_kill_text(string killer, string? constraint)
+    {
+        var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 7, "a\"\nb", 1, 1000,
+            new KillIdentity(1000, "u\ns", 9, "p\"\nq", null, "x\"\ny.service", null, "live"), killer, constraint);
+        var text = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [kill]).Output!.Text;
+        Assert.Contains("killed \"a\\\"b\" (pid 7, 1 MiB, uid 1000 us, parent \"p\\\"q\", unit \"x\\\"y.service\")", text);
+        Assert.DoesNotContain(text, char.IsControl);
     }
 
     [Fact]
@@ -509,7 +536,7 @@ public class HookDeciderTests
     {
         var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1234, "stress-ng", 3100);
         var d = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [kill]);
-        Assert.Equal("earlyoom killed stress-ng (pid 1234, 3100 MiB) at 2026-12-10T11:59:30+0000 because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.",
+        Assert.Equal("earlyoom killed \"stress-ng\" (pid 1234, 3100 MiB) at 2026-12-10T11:59:30+0000 because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.",
             d.Output!.Text);
         Assert.Equal(T0.AddSeconds(-30), d.State.LastKillAt);
     }
@@ -520,14 +547,14 @@ public class HookDeciderTests
         var recent = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1, "a", 10);
         var old = new EarlyOomKill("2026-12-10T11:57:00+0000", "SIGKILL", 2, "b", 10);
         var first = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, kills: [old, recent]);
-        Assert.Contains("killed a ", first.Output!.Text);
-        Assert.DoesNotContain("killed b ", first.Output.Text);
+        Assert.Contains("killed \"a\" ", first.Output!.Text);
+        Assert.DoesNotContain("killed \"b\" ", first.Output.Text);
         Assert.Null(D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, first.State, T0.AddSeconds(5), [old, recent]).Output);
 
         var newer = new EarlyOomKill("2026-12-10T12:00:10+0000", "SIGKILL", 3, "c", null);
         var second = D(HookClientKind.Claude, HookEvent.PostToolUse, Ls, null, first.State, T0.AddSeconds(15), [old, recent, newer]);
-        Assert.Contains("killed c (pid 3) at", second.Output!.Text);
-        Assert.DoesNotContain("killed a ", second.Output.Text);
+        Assert.Contains("killed \"c\" (pid 3) at", second.Output!.Text);
+        Assert.DoesNotContain("killed \"a\" ", second.Output.Text);
     }
 
     [Fact]
@@ -544,7 +571,7 @@ public class HookDeciderTests
         var recent = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1, "a", 10);
         var o = D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Warn, kills: [recent]).Output!;
         Assert.Contains("host health is warn", o.Text);
-        Assert.Contains("earlyoom killed a", o.Text);
+        Assert.Contains("earlyoom killed \"a\"", o.Text);
     }
 
     // ---- output shapes ----
@@ -715,7 +742,7 @@ public sealed class HookCommandTests : IDisposable
         var input = """{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}""";
         var first = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
         using var doc = JsonDocument.Parse(first.Out);
-        Assert.Contains("earlyoom killed cc1plus (pid 77, 2048 MiB)", doc.RootElement.GetProperty("additionalContext").GetString());
+        Assert.Contains("earlyoom killed \"cc1plus\" (pid 77, 2048 MiB)", doc.RootElement.GetProperty("additionalContext").GetString());
         var second = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, input, Env(server.Listen));
         Assert.Equal("", second.Out);
     }
@@ -728,7 +755,7 @@ public sealed class HookCommandTests : IDisposable
             ? FakeHookServer.Ok($$"""{"active":"active","kills":[{"at":"{{at}}","signal":"SIGTERM","pid":11022,"name":"codex","rss_mib":8,"uid":1002,"user":"clu","ppid":null,"parent":null,"cgroup":null,"unit":null,"container_id":null,"identified_by":null}]}""")
             : FakeHookServer.Ok(WarnHealth));
         var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
-        Assert.Contains("earlyoom killed codex (pid 11022, 8 MiB, uid 1002 clu)", r.Out);
+        Assert.Contains("earlyoom killed \"codex\" (pid 11022, 8 MiB, uid 1002 clu)", ContextOf(r.Out));
         Assert.DoesNotContain("unexpected", r.Err);
         Assert.Equal("", r.Err);
     }
@@ -737,6 +764,15 @@ public sealed class HookCommandTests : IDisposable
     private const string WarnHealth = """{"status":"warn","reasons":["RAM 18% available."]}""";
     private const string CopilotMake = """{"toolName":"bash","toolArgs":"{\"command\":\"make\"}"}""";
     private const string ClaudePost = """{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"make"}}""";
+
+    /// <summary>The decoded context text of a hook's JSON output (either client's shape); empty for no output.</summary>
+    private static string ContextOf(string output)
+    {
+        if (output.Length == 0) return "";
+        using var doc = JsonDocument.Parse(output);
+        var root = doc.RootElement.TryGetProperty("hookSpecificOutput", out var specific) ? specific : doc.RootElement;
+        return root.GetProperty("additionalContext").GetString()!;
+    }
 
     private static string KillAt(int secondsAgo) => DateTimeOffset.UtcNow.AddSeconds(-secondsAgo)
         .ToString("yyyy-MM-dd'T'HH:mm:ss'+0000'", System.Globalization.CultureInfo.InvariantCulture);
@@ -774,7 +810,7 @@ public sealed class HookCommandTests : IDisposable
         Assert.Equal(["health", "earlyoom"], ToolsOf(server));
         using var doc = JsonDocument.Parse(r.Out);
         var ctx = doc.RootElement.GetProperty("hookSpecificOutput").GetProperty("additionalContext").GetString()!;
-        Assert.StartsWith("earlyoom killed cc1plus (pid 9, 1024 MiB)", ctx);
+        Assert.StartsWith("earlyoom killed \"cc1plus\" (pid 9, 1024 MiB)", ctx);
         Assert.DoesNotContain("host health", ctx);
     }
 
@@ -797,7 +833,7 @@ public sealed class HookCommandTests : IDisposable
         var r = await Run(HookClientKind.Copilot, HookEvent.PostToolUse, CopilotMake, Env(server.Listen));
         Assert.Equal(0, r.Code);
         Assert.Equal(called, ToolsOf(server).Contains("earlyoom"));
-        Assert.Equal(called, r.Out.Contains("earlyoom killed cc1plus", StringComparison.Ordinal));
+        Assert.Equal(called, ContextOf(r.Out).Contains("earlyoom killed \"cc1plus\"", StringComparison.Ordinal));
     }
 
     private static string HealthWithKill(int secondsAgo) =>
@@ -815,7 +851,7 @@ public sealed class HookCommandTests : IDisposable
             : FakeHookServer.Ok(health));
         var first = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
         Assert.Equal(["health", "earlyoom"], ToolsOf(server));
-        Assert.Contains("earlyoom killed bash (pid 4978, 1661 MiB, uid 0 root, parent containerd-shim, container eff86e7b774b)", first.Out);
+        Assert.Contains("earlyoom killed \"bash\" (pid 4978, 1661 MiB, uid 0 root, parent \"containerd-shim\", container eff86e7b774b)", ContextOf(first.Out));
 
         var second = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(server.Listen));
         Assert.Equal("", second.Out);
@@ -840,7 +876,7 @@ public sealed class HookCommandTests : IDisposable
         using var ok = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5) : FakeHookServer.Ok(OkHealth));
         var r = await Run(HookClientKind.Claude, HookEvent.PostToolUse, ClaudePost, Env(ok.Listen));
         Assert.Equal(["health", "earlyoom"], ToolsOf(ok));
-        Assert.Contains("earlyoom killed cc1plus", r.Out);
+        Assert.Contains("earlyoom killed \"cc1plus\"", ContextOf(r.Out));
     }
 
     [Fact]

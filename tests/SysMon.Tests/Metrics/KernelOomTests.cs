@@ -645,7 +645,7 @@ public class KernelHookTests
     public void A_memcg_kill_says_the_container_hit_its_limit()
     {
         var text = Explain(Parse(MemcgJson).Single(), T0.AddSeconds(-410).AddSeconds(420 - 9));
-        Assert.Equal("the kernel killed python (pid 23508, 203 MiB, uid 0 root, container 6782d927aa7e) because its container hit its memory limit (200 MiB); this is not a bug in the code: raise the container's --memory or reduce what runs in it.", text);
+        Assert.Equal("the kernel killed \"python\" (pid 23508, 203 MiB, uid 0 root, container 6782d927aa7e) because its container hit its memory limit (200 MiB); this is not a bug in the code: raise the container's --memory or reduce what runs in it.", text);
     }
 
     [Fact]
@@ -661,7 +661,7 @@ public class KernelHookTests
     public void A_global_kernel_kill_says_the_machine_ran_out_of_memory()
     {
         var text = Explain(Parse(GlobalJson).Single());
-        Assert.Equal("the kernel OOM killer killed foo (pid 123, 1025 MiB, uid 1002 clu, unit session-3.scope) at 2026-12-13T06:59:30+00:00 because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.", text);
+        Assert.Equal("the kernel OOM killer killed \"foo\" (pid 123, 1025 MiB, uid 1002 clu, unit \"session-3.scope\") at 2026-12-13T06:59:30+00:00 because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.", text);
         var unknown = Parse(GlobalJson.Replace("\"constraint\":\"global\"", "\"constraint\":null")).Single();
         Assert.Contains("because the machine ran out of memory", Explain(unknown));
     }
