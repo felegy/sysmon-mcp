@@ -618,6 +618,7 @@ value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 | `SYSMON_LISTEN` | unset: stdio | `tcp://127.0.0.1:8765`, `tcp://[::1]:8765`, `tcp://localhost:8765`, `unix:///run/sysmon/sysmon.sock` or a bare absolute path. Only IP literals and `localhost` (no DNS). Setting it enables HTTP mode. Unix paths are at most 107 bytes. |
 | `SYSMON_SOCKET_MODE` | `660` | Octal mode of the Unix socket file, `0`..`0777`; anything else is a configuration error (exit 2) |
 | `SYSMON_TOKEN` | unset | Optional bearer token; every HTTP request must send `Authorization: Bearer <token>`. Never logged. |
+| `SYSMON_ALLOWED_HOSTS` | unset | Comma-separated host names or IP addresses, without port or wildcard, that are accepted in the `Host` header in addition to the defaults; see [Security](#security). A bad entry is a configuration error (exit 2). |
 | `SYSMON_INTERVAL_MS` | `1000` | Sampling interval; numbers are clamped to 200..60000; a non-number is a configuration error |
 | `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (case-insensitive); anything else is a configuration error |
 | `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](#threshold-tuning) |
@@ -788,6 +789,8 @@ docker run --rm -e SYSMON_LISTEN=tcp://0.0.0.0:8765 -p 127.0.0.1:8765:8765 sysmo
 
 **Keep the published port on loopback** (`127.0.0.1:`). The server inside must listen on `0.0.0.0` to be reachable,
 and a plain `-p 8765:8765` would expose it to the network. Use `SYSMON_TOKEN` if other local users matter.
+Clients that use another name than `localhost` (such as `host.docker.internal`, a container name or the machine's IP) get
+`403` until that name is listed in `SYSMON_ALLOWED_HOSTS`.
 
 Limitations inside a container:
 
@@ -1140,6 +1143,9 @@ If a client cannot reach a Unix socket, bridge it to loopback TCP:
 socat TCP-LISTEN:8765,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/sysmon/sysmon.sock
 ```
 
+The bridge makes the socket reachable from a browser, and the server does not check `Host` on a Unix socket by default.
+Set `SYSMON_ALLOWED_HOSTS=localhost` on the service to turn the check on (see [Security](#security)), or use a token.
+
 (Tested on the VM with socat 1.8.1.3, run as the agent user, with Claude Code connected through it.) Test the
 socket directly with `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp ...`.
 
@@ -1308,11 +1314,16 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 ## Security
 
 - **Read-only:** there are no write or mutating tools, and the service needs no privileges.
-- **Check order** for HTTP requests: path other than `/mcp` is `404`, then any `Origin` header is `403`
-  (DNS-rebinding protection; CLI clients do not send `Origin`), then a missing or wrong token is `401`, then the
+- **Check order** for HTTP requests: path other than `/mcp` is `404`, then any `Origin` header or a `Host`
+  header that is not allowed is `403` (DNS-rebinding protection, see below), then a missing or wrong token is `401`, then the
   method (`POST` and `GET` only, else `405`). Protocol errors in the request itself (400, 408, 411, 413, 431) are
   answered before that. `POST` with a `Content-Type` other than `application/json` is `415`, and `GET` without
   `Accept: text/event-stream` is `406`.
+- **DNS rebinding:** a web page can point its own name at `127.0.0.1` and so reach a local server from the browser. CLI
+  clients do not send `Origin`, so any request with one is refused. Browsers may omit it, but then `Host` still names the
+  foreign site. On TCP the server accepts only `localhost`, `127.0.0.1`, `[::1]`, the address it is bound to (unless that is
+  the wildcard `0.0.0.0` or `[::]`) and the entries of `SYSMON_ALLOWED_HOSTS`, with any port; a missing `Host` is refused
+  too. On a Unix socket `Host` is checked only when `SYSMON_ALLOWED_HOSTS` is set.
 - **Token:** the SHA-256 of the presented `Authorization` header value is compared with the SHA-256 of
   `Bearer <token>` using `CryptographicOperations.FixedTimeEquals`, so neither timing nor length leaks. The token is
   never written to a log. It is optional: with no token, any local process that can connect is served.
@@ -1353,7 +1364,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 | Command | Covers |
 |---|---|
 | `dotnet test` | 1391 unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
-| `bash tests/integration.sh [binary]` | 76 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `bash tests/integration.sh [binary]` | 78 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout

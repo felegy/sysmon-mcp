@@ -1,6 +1,7 @@
 using System.Globalization;
 using SysMon.Metrics;
 using SysMon.Monitor;
+using SysMon.Transports.Http;
 
 namespace SysMon.Hosting;
 
@@ -22,16 +23,20 @@ public sealed record SysMonConfig(
     DiskExclusion DiskExclude,
     IReadOnlyList<string> Warnings,
     string? StateDir = null,
-    IReadOnlyList<WatchedCgroup>? Watched = null)
+    IReadOnlyList<WatchedCgroup>? Watched = null,
+    IReadOnlyList<string>? AllowedHosts = null)
 {
     /// <summary>The cgroups to watch (SYSMON_WATCH_CGROUPS); empty if none.</summary>
     public IReadOnlyList<WatchedCgroup> Watched { get; init; } = Watched ?? [];
+
+    /// <summary>Extra Host header values to serve (SYSMON_ALLOWED_HOSTS); empty if none.</summary>
+    public IReadOnlyList<string> AllowedHosts { get; init; } = AllowedHosts ?? [];
 
     public const string DefaultListen = "tcp://127.0.0.1:8765";
 
     /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
     internal static readonly string[] EnvNames =
-        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_WATCH_CGROUPS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_ALLOWED_HOSTS", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_WATCH_CGROUPS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
 
     public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
     {
@@ -80,6 +85,10 @@ public sealed record SysMonConfig(
                 socketMode = Convert.ToInt32("660", 8);
             }
         }
+
+        // ---- allowed Host header values ----
+        var (allowedHosts, hostErrors) = HostAllowList.Parse(Env("SYSMON_ALLOWED_HOSTS"));
+        errors.AddRange(hostErrors);
 
         // ---- interval ----
         var interval = 1000;
@@ -136,7 +145,7 @@ public sealed record SysMonConfig(
         var token = Env("SYSMON_TOKEN");
 
         if (errors.Count > 0) return (null, errors);
-        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched), errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched, allowedHosts), errors);
     }
 
     private static bool TryParseOctalMode(string text, out int mode)

@@ -258,7 +258,7 @@ or the token is wrong, the hook prints one line on stderr, nothing on stdout, an
 | HTTP 400, error code `-32022` | The version is not supported. Use `MV=2026-07-28`. |
 | HTTP 404, error code `-32601` | Unknown method. Check the spelling (`tools/call`, `tools/list`, `server/discover`). |
 | `curl: (7) Failed to connect` | The service is not running, or listens elsewhere. Check `systemctl status sysmon-mcp` and `SYSMON_LISTEN` (a Unix socket needs `--unix-socket`). |
-| HTTP 403 | The request has an `Origin` header; CLI clients do not send one. |
+| HTTP 403 | The request has an `Origin` header (CLI clients do not send one), or its `Host` is not `localhost`, `127.0.0.1`, `[::1]` or the bound address: add the name to `SYSMON_ALLOWED_HOSTS`. |
 | `.result.isError` is `true` | The tool failed: read `.result.content[0].text`, for example an invalid `sort` value for `containers`. The helper prints `.result` in this case. |
 
 Legacy era: a request with neither the `MCP-Protocol-Version: 2026-07-28` header nor the `_meta` version is treated

@@ -401,6 +401,32 @@ public class McpHttpServerTests
     }
 
     [Theory]
+    [InlineData("Host: evil.example:8765\r\n", 403)]
+    [InlineData("", 403)]
+    [InlineData("Host: localhost\r\nHost: evil.example\r\n", 403)]
+    [InlineData("Host: 127.0.0.1:8765\r\n", 200)]
+    public async Task Host_header_is_checked_on_tcp_before_the_legacy_stream_opens(string hostLines, int status)
+    {
+        await using var h = HttpHarness.Start(false, options: Patient);
+        using var c = await h.ConnectAsync();
+        await c.SendAsync($"GET /mcp HTTP/1.1\r\n{hostLines}Accept: text/event-stream\r\n\r\n");
+        Assert.StartsWith($"HTTP/1.1 {status} ", await c.ReadUntilAsync("\r\n\r\n"));
+        if (status == 403) await h.WaitForLogAsync("status=403");
+        Assert.DoesNotContain("evil.example", h.LogText());
+    }
+
+    [Theory]
+    [InlineData("Host: anything\r\n")]
+    [InlineData("")]
+    public async Task Host_header_is_not_checked_on_a_unix_socket(string hostLines)
+    {
+        await using var h = HttpHarness.Start(true, options: Patient);
+        using var c = await h.ConnectAsync();
+        await c.SendAsync($"GET /mcp HTTP/1.1\r\n{hostLines}Accept: text/event-stream\r\n\r\n");
+        Assert.StartsWith("HTTP/1.1 200 ", await c.ReadUntilAsync("\r\n\r\n"));
+    }
+
+    [Theory]
     [MemberData(nameof(Transports))]
     public async Task Token_is_enforced(bool unix)
     {

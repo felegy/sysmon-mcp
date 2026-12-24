@@ -38,8 +38,8 @@ public sealed record HttpServerOptions
 
 /// <summary>
 /// The hand-rolled HTTP/1.1 front end (TCP or Unix socket): one request per connection, Connection: close, plain JSON
-/// replies, and close-delimited SSE streams for subscriptions. Check order: path (404), Origin (403), token (401),
-/// method.
+/// replies, and close-delimited SSE streams for subscriptions. Check order: path (404), Origin and Host (403),
+/// token (401), method.
 /// </summary>
 public sealed class McpHttpServer(
     ListenAddress address,
@@ -50,12 +50,14 @@ public sealed class McpHttpServer(
     HealthService health,
     HealthMonitor? monitor,
     Log log,
-    HttpServerOptions? options = null) : IDisposable
+    HttpServerOptions? options = null,
+    IReadOnlyList<string>? allowedHosts = null) : IDisposable
 {
     private const string McpPath = "/mcp";
 
     private readonly HttpServerOptions _options = options ?? new HttpServerOptions();
     private readonly string _transportName = address is ListenAddress.Unix ? "unix" : "tcp";
+    private readonly HostAllowList _hosts = new(address, allowedHosts);
     private readonly byte[]? _expectedTokenHash =
         token is null ? null : SHA256.HashData(Encoding.UTF8.GetBytes("Bearer " + token));
     private readonly CancellationTokenSource _forceClose = new();
@@ -374,8 +376,9 @@ public sealed class McpHttpServer(
             return;
         }
 
-        // Browsers always send Origin, CLI agents never do (DNS-rebinding protection).
-        if (request.Headers.ContainsKey("origin"))
+        // DNS-rebinding protection: CLI agents never send Origin. Browsers do, except on some requests such as same-origin
+        // GETs, and there the Host header still names the foreign site.
+        if (request.Headers.ContainsKey("origin") || !_hosts.Allows(request.Header("host")))
         {
             await FinishAsync(403, RequestLog.Empty).ConfigureAwait(false);
             return;

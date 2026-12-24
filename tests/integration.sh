@@ -159,6 +159,13 @@ http_suite() {
     -H 'Mcp-Method: server/discover' -H 'Origin: http://evil.example'
   expect "$label: Origin -> 403" 403
 
+  # A foreign Host (DNS rebinding) is rejected on TCP; a Unix socket does not check it by default.
+  if [[ $URL != http://localhost/* ]]; then
+    post "$(modern_body server/discover '{}')" -H 'Content-Type: application/json' -H "MCP-Protocol-Version: $MV" \
+      -H 'Mcp-Method: server/discover' -H 'Host: evil.example'
+    expect "$label: foreign Host -> 403" 403
+  fi
+
   if [[ -n $TOKEN ]]; then
     CODE=$(curl -s -o "$TMP/body" -w '%{http_code}' --max-time 10 "${CURL[@]}" -H 'Content-Type: application/json' \
       -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: server/discover' --data-binary "$(modern_body server/discover '{}')" "$URL") || CODE=000
