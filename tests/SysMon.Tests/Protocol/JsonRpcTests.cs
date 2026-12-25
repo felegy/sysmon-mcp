@@ -85,6 +85,15 @@ public sealed class JsonRpcTests
         Assert.Equal(McpErrors.ParseError, Assert.IsType<JsonRpcInvalid>(msg).ErrorCode);
     }
 
+    [Theory]
+    [InlineData("""{"id":1,"method":"\ud800"}""")]
+    [InlineData("""{"method":"\udc00x"}""")]
+    public void An_unpaired_surrogate_in_the_method_is_a_parse_error(string json)
+    {
+        using var msg = Parse(json);
+        Assert.Equal(McpErrors.ParseError, Assert.IsType<JsonRpcInvalid>(msg).ErrorCode);
+    }
+
     [Fact]
     public void Invalid_utf8_is_a_parse_error()
     {

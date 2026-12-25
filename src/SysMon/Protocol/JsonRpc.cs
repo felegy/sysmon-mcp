@@ -43,7 +43,17 @@ public static class JsonRpc
             return new JsonRpcInvalid(McpErrors.ParseError, "Parse error");
         }
 
-        var result = Classify(doc.RootElement);
+        JsonRpcMessage result;
+        try
+        {
+            result = Classify(doc.RootElement);
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument validates strings lazily: an unpaired surrogate escape ("\ud800") only fails when it is read.
+            result = new JsonRpcInvalid(McpErrors.ParseError, "Parse error");
+        }
+
         if (result is JsonRpcInvalid)
         {
             doc.Dispose();
