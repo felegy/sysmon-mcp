@@ -71,13 +71,13 @@ A drop-in in `/etc/systemd/system/sysmon-mcp.service.d/` also works (`/etc/syste
 drop-in is `50-kairos-state.conf`, do not edit it: it is rewritten at every boot).
 
 The Unix-socket variant needs a static `sysmon` user and a drop-in; see the
-[main README](../../README.md#deployment-systemd). It is not wired in this bundle.
+[deployment guide](../../docs/deployment.md#deployment-systemd). It is not wired in this bundle.
 
 ## Client hooks (opt-in)
 
 The hooks make Claude Code and Copilot CLI ask the service for the health status on every tool call (a warning as
 context, a denial of heavy commands such as `docker` or `make` while the status is `critical`). See the
-[main README](../../README.md#client-hooks---hook) for what they do. The bundle only stores the two config files; the second
+[hooks guide](../../docs/hooks.md#client-hooks---hook) for what they do. The bundle only stores the two config files; the second
 boot step of the yip file installs them when `/usr/local/etc/sysmon-mcp.env` has the line
 
 ```
@@ -104,7 +104,7 @@ anything else is ignored). Create or change the token file before the reboot tha
 ## Event history (persistent state)
 
 The `events` tool keeps its history in `events.jsonl` in the service's state directory (`StateDirectory=sysmon-mcp`, which
-with `DynamicUser=yes` is `/var/lib/private/sysmon-mcp`; see the [main README](../../README.md#event-history)). On a normal
+with `DynamicUser=yes` is `/var/lib/private/sysmon-mcp`; see the [tools guide](../../docs/tools.md#event-history)). On a normal
 distribution that survives restarts and reboots. **On Kairos `/var/lib` is not persistent** (only listed bind paths such as
 `/var/lib/docker`, `/var/log` and `/usr/local` are), so the boot step of the yip file, before it starts the service:
 

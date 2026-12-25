@@ -1,0 +1,106 @@
+# Observed client behavior
+
+What Claude Code, Copilot CLI and Codex CLI really do, as measured. Setup: [README](../README.md#client-setup).
+
+## Observed client behavior
+
+Measured on the test VM on 2026-12-10 (HTTP, from the server's request log):
+
+| Client | MCP era | Opens push stream | Unix socket |
+|---|---|---|---|
+| Claude Code 2.1.335 | modern `2026-07-28` (`client=claude-code/2.1.335` in `_meta`) | **no**, neither `subscriptions/listen` nor a legacy `GET`, in `-p` or interactive mode, although discover advertises `resources.subscribe` | no; works through the socat bridge |
+| Copilot CLI 1.0.124 | modern `2026-07-28` (`client=copilot-cli/1.0.124` in `_meta`) | **no**, in `-p` or interactive mode | no option for it |
+| Codex CLI 0.174.0 | **legacy `2025-06-18`** (`initialize`, `clientInfo` `codex-mcp-client/0.174.0`) | **no** legacy `GET`, in `exec` or interactive mode | no option for it |
+
+Claude Code calls `server/discover`, `tools/list` and `resources/list` at start, then `tools/call` for tools and
+`resources/read` for an `@sysmon:sysmon://health` mention. Copilot CLI calls `server/discover` and `tools/list` at
+start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
+`notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
+legacy path. Because none of the three clients subscribes, push alone reaches no agent. The
+[client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#agent-guidance) as the
+fallback.
+
+### Client hooks, measured live
+
+Test VM: 2 vCPU, 8 GB RAM, 4 GB swap, earlyoom v1.7 (SIGTERM at 5 % free RAM and 10 % free swap), Kairos bundle install
+with `SYSMON_HOOKS=1` and the token file. Clients: Claude Code 2.1.335 and Copilot CLI 1.0.124/1.0.125 (upgraded during
+the tests). Runs on 2026-12-11 (v0.3.0, v0.3.1) and 2026-12-12 (v0.3.2, v0.3.3).
+
+Payloads and decisions (v0.3.0):
+
+- Claude Code's PreToolUse and PostToolUse payloads match what `--hook claude` parses: `tool_name` `Bash`,
+  `tool_input.command`. The PostToolUse `tool_response` has `stdout`, `stderr` and `interrupted` and no exit code, so the
+  kill explainer is based on the earlyoom journal, not on exit codes.
+- Copilot CLI's payload was not captured directly: a project-level `.github/hooks` file is skipped in a folder that is
+  not trusted, and the trust setting was left alone. The installed policy hook (`/etc/github-copilot/policy.d/`) did deny
+  a live `copilot -p` shell call under a forced critical status, which shows that its shell-tool payload is parsed
+  correctly.
+- Forced states used a private server (`SYSMON_LISTEN` pointing the hooks at it, `SYSMON_THRESHOLDS` forcing the status).
+  At `critical`, live Claude Code (`claude -p`) and Copilot CLI (`copilot -p`) both refused `docker run ...` and quoted the
+  sysmon reason. At `warn`, Claude Code received the context in PreToolUse and Copilot CLI in postToolUse (its
+  preToolUse cannot add context).
+- Without the token the hook gets 401 and fails open (empty output, exit 0). A manual hook run takes 8-24 ms when idle.
+  The repeat throttle works.
+
+Real memory pressure: `tests/pressure.sh --containers 9 --mb 900 --duration 100`, with a loop running the Claude and
+Copilot pre and post hooks about every 4 s, plus a live `claude -p` asked to run `docker run` during `critical`. Results
+per release:
+
+| | v0.3.0 | v0.3.1 | v0.3.2 | v0.3.3 |
+|---|---|---|---|---|
+| Pre-hook worst latency | timed out in 3 of about 30 critical samples (300 ms budget) | 1.6 s | 4.1 s | 0.44 s |
+| Post-hook worst latency | earlyoom lookup timed out (300 ms budget) | 3.5 s | 5.6 s | 1.6 s |
+| Post hooks that failed open (timeout) | not recorded | 26 | 17 | 0 |
+| Kill explainer shown | no | never | only after the pressure eased | within 0-5 s of each kill, once per kill and client |
+| sysmon restarts | 0 | 1 | 0 | 0 |
+
+What changed between the releases:
+
+- v0.3.1 (#35): hook timeout 1000 ms; the earlyoom lookup has its own 2000 ms budget and runs only when health is not `ok`.
+- v0.3.2 (#37): single-flight and cached journal read; `MemoryMax` 64M to 128M.
+- v0.3.3 (#39): one long-lived `journalctl -f` follower. The per-call `journalctl -n 50` walked the whole system journal
+  (2.8-3.8 s even on an idle machine), and the journal page cache filled the service cgroup (about 125 MB file against
+  about 5 MB anon). The follower answers from memory: the `earlyoom` tool answered in 88 ms with `journal: "following"`.
+
+v0.3.3 run: at `critical`, both clients refused all 16 `docker run` hook calls, and the live `claude -p` refused and quoted
+the reason verbatim. No hook failed open. The first kill was reported in the next post hook, in the second it happened.
+`pressure.sh` listed all 10 kills from the `earlyoom` tool. Service memory after the run was 15 MB (7 MB anon, 6 MB
+file). The 128 MB peak came from the follower's first journal read at service start, before the load, and is reclaimable
+page cache. `MemoryMax` stays 128M.
+
+For operators: under this load earlyoom also killed agent processes (claude, copilot, codex) besides the memory hogs, and
+the agents' own user services restarted them. sysmon cannot prevent that; earlyoom's avoid and prefer lists can.
+
+Copilot can be tried without touching its configuration:
+`copilot --additional-mcp-config @mcp.json --allow-tool sysmon`, with
+`{"mcpServers":{"sysmon":{"type":"http","url":"http://127.0.0.1:8765/mcp","tools":["*"]}}}` in `mcp.json`. Codex the
+same way: `codex exec -c 'mcp_servers.sysmon.url="http://127.0.0.1:8765/mcp"' "..."` (also works for the interactive
+`codex`).
+
+To measure a client (again), run this on the VM, once per client:
+
+1. Start the server with request logging: set `SYSMON_LOG_LEVEL=info` (the default; make it explicit with a drop-in
+   `Environment=SYSMON_LOG_LEVEL=info`), then `sudo systemctl restart sysmon-mcp`.
+2. Note the time, then add the client (see above) and start it in a new session.
+3. Ask it to call the `sysmon` `health` tool.
+4. Read the log:
+
+   ```bash
+   journalctl -u sysmon-mcp --since '10 min ago' -o cat | grep -E 'msg=(request|"subscription (opened|closed)"|push)'
+   ```
+
+   - **Era and protocol version:** `era=modern|legacy` and `version=` on the `msg=request` lines. Also
+     `mcp_protocol_version=` (the header).
+   - **Modern client:** `rpc_method=server/discover` or `tools/call` with `client=<name>/<version>` on the same line.
+   - **Legacy client:** `rpc_method=initialize` with `client=<name>/<version>` and `version=2025-...`. Later lines
+     carry no `client`.
+   - **Push stream:** a legacy `GET` shows as `http_method=GET era=legacy status=200` plus
+     `msg="subscription opened" kind=legacy_stream`. A modern one shows `rpc_method=subscriptions/listen` and
+     `kind=modern_listen`. If neither appears, the client does not open a push stream. Count them with
+     `... | grep -c 'subscription opened'`.
+   - **Close reason:** `msg="subscription closed" ... reason=client_closed|overflow|...`.
+5. **Unix socket reachability:** switch to the Unix socket variant (or run the socat bridge), configure the client with
+   the socket URL (or the bridge's loopback URL), and repeat steps 2 to 4. Lines with `transport=unix` show a direct
+   connection. If the client cannot connect, it cannot use a Unix socket directly. Also test as the agent user:
+   `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp` must not return a permission error.
+6. Write the values into the table.
