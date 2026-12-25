@@ -103,6 +103,21 @@ public sealed class DiskBusyTracker
     }
 
     /// <summary>
+    /// The averages from the stored observations to <paramref name="current"/>, without recording it: a tool call's figures
+    /// when the monitor's newest observation is no longer fresh (a long interval, a delayed tick). Null when nothing
+    /// comparable is stored (no observation yet, a clock step backwards, a counter reset).
+    /// </summary>
+    public DiskBusy? Peek(DiskIoSnapshot current)
+    {
+        lock (_lock)
+        {
+            if (_snapshots.Count == 0 || current.At - _snapshots[^1].At < MinWindow) return null;
+            var (busy, queue, window) = Average(current);
+            return busy is { } b ? Combine(current.At, b, queue, window) : null;
+        }
+    }
+
+    /// <summary>
     /// A directly measured window (the standalone sample) as the newest average, combined with the 60 s maximum of the
     /// stored averages.
     /// </summary>
