@@ -53,6 +53,23 @@ public sealed class HealthMonitorTests
     }
 
     [Fact]
+    public void Current_is_already_the_new_snapshot_when_the_events_fire()
+    {
+        var (m, _, errors) = Create(Script(Crit(), Ok()), calm: 1);
+        var seen = new List<HealthStatus?>();
+        m.FirstSnapshot += s => Assert.Same(s, m.Current);
+        m.Changed += c =>
+        {
+            Assert.Same(c.Snapshot, m.Current);
+            seen.Add(m.Current?.Effective);
+        };
+        m.Tick();
+        m.Tick();
+        Assert.Equal([HealthStatus.Critical, HealthStatus.Ok], seen);
+        Assert.Empty(errors); // a failed assertion in a handler would land here
+    }
+
+    [Fact]
     public void Effective_stays_high_while_raw_is_calm_but_not_long_enough()
     {
         var (m, changes, _) = Create(Script(Crit(), Ok(), Ok()), calm: 5);
