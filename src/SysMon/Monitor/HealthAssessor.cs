@@ -5,7 +5,7 @@ namespace SysMon.Monitor;
 public static class HealthAssessor
 {
     public const string Advice =
-        "reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap";
+        "reduce parallel containers/jobs";
 
     public const string IoAdvice =
         "reduce parallel disk-heavy work (image pulls, layer extraction, builds)";

@@ -36,7 +36,27 @@ public class SysMonConfigTests
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(11, SysMonConfig.EnvNames.Length);
+        Assert.Equal(12, SysMonConfig.EnvNames.Length);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData(" , ", null)]
+    [InlineData("health, containers,", "health|containers")]
+    public void Tools_are_unset_by_default_and_parsed_from_the_list(string? value, string? expected)
+    {
+        var (c, errors, _) = Load([], value is null ? null : new() { ["SYSMON_TOOLS"] = value });
+        Assert.Empty(errors);
+        Assert.Equal(expected, c!.Tools is null ? null : string.Join('|', c.Tools));
+    }
+
+    [Fact]
+    public void An_unknown_tool_is_a_configuration_error()
+    {
+        var (c, errors, _) = Load([], new() { ["SYSMON_TOOLS"] = "health,container" });
+        Assert.Null(c);
+        Assert.Contains("'container' is not a tool", Assert.Single(errors), StringComparison.Ordinal);
     }
 
     [Fact]

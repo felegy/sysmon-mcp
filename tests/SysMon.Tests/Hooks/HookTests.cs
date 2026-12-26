@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using SysMon.Hooks;
 using SysMon.Metrics;
+using SysMon.Monitor;
 using SysMon.Tests.Protocol;
 using SysMon.Tests.Transports;
 
@@ -308,7 +309,9 @@ public class HookHeavyTests
         Assert.Equal(1000, d.TimeoutMs);
         Assert.Equal(1000, HookSettings.DefaultTimeoutMs);
         Assert.Equal(2000, d.EarlyOomTimeoutMs);
-        Assert.Equal(TimeSpan.FromSeconds(120), d.Repeat);
+        Assert.Equal(HookSettings.NoRepeat, d.Repeat);
+        Assert.Equal(HookSettings.NoRepeat, HookSettings.Load(n => n == "SYSMON_HOOK_REPEAT_S" ? "x" : null).Repeat);
+        Assert.Equal(TimeSpan.Zero, HookSettings.Load(n => n == "SYSMON_HOOK_REPEAT_S" ? "0" : null).Repeat);
         var s = HookSettings.Load(n => n switch { "SYSMON_HOOK_TIMEOUT_MS" => "500", "SYSMON_HOOK_REPEAT_S" => "5", _ => null });
         Assert.Equal(500, s.TimeoutMs);
         Assert.Equal(TimeSpan.FromSeconds(5), s.Repeat);
@@ -539,6 +542,78 @@ public class HookDeciderTests
         Assert.NotNull(D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Warn).Output);
     }
 
+    [Theory]
+    [InlineData(HookClientKind.Claude, "Bash", true)]
+    [InlineData(HookClientKind.Claude, "Agent", true)]
+    [InlineData(HookClientKind.Claude, "Task", true)]
+    [InlineData(HookClientKind.Claude, "Read", false)]
+    [InlineData(HookClientKind.Claude, null, true)] // unreadable input: better one line too many
+    [InlineData(HookClientKind.Copilot, "bash", true)]
+    [InlineData(HookClientKind.Copilot, "task", true)]
+    [InlineData(HookClientKind.Copilot, "view", false)]
+    public void Only_tools_that_can_start_work_get_the_context(HookClientKind client, string? tool, bool expected)
+    {
+        var evt = client == HookClientKind.Claude ? HookEvent.PreToolUse : HookEvent.PostToolUse;
+        var d = D(client, evt, new HookInput(null, tool, null), Warn);
+        Assert.Equal(expected, d.Output is not null);
+        // A tool that got nothing does not use up the warning.
+        if (!expected) Assert.NotNull(D(client, evt, Ls with { ToolName = "bash" == tool ? tool : client == HookClientKind.Claude ? "Bash" : "bash" }, Warn, d.State).Output);
+    }
+
+    [Fact]
+    public void By_default_an_unchanged_status_is_said_once()
+    {
+        var settings = HookSettings.Load(_ => null);
+        HookDecision Run(HookHealth h, HookState st, double hours) =>
+            HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, h, null, st, T0.AddHours(hours), settings);
+        var first = Run(Warn, HookState.Empty, 0);
+        Assert.NotNull(first.Output);
+        Assert.Null(Run(Warn, first.State, 10).Output);
+        var worse = Run(Crit, first.State, 11);
+        Assert.NotNull(worse.Output);
+        Assert.NotNull(Run(Warn, worse.State, 12).Output);
+        Assert.NotNull(Run(Warn, Run(Ok, first.State, 13).State, 14).Output);
+    }
+
+    [Fact]
+    public void A_new_kind_of_problem_under_the_same_status_is_said_once()
+    {
+        HookHealth H(string status, params string[] reasons) => new(status, reasons);
+        HookDecision Run(HookHealth h, HookState st, string tool = "Bash") =>
+            D(HookClientKind.Claude, HookEvent.PreToolUse, Ls with { ToolName = tool }, h, st, T0.AddHours(1));
+        var disk = H("warn", "disk / available 9.1% (< 10%)", HealthAssessor.DiskAdvice);
+        var both = H("warn", "RAM available 18% (< 20%)", "disk / available 9% (< 10%)", HealthAssessor.Advice, HealthAssessor.DiskAdvice);
+
+        var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, disk);
+        Assert.Null(Run(H("warn", "disk / available 8.7% (< 10%)", HealthAssessor.DiskAdvice), first.State).Output); // only the figure changed
+        var skipped = Run(both, first.State, "Read");
+        Assert.Null(skipped.Output);
+        var second = Run(both, skipped.State);
+        Assert.Contains("RAM available 18%", second.Output!.Text);
+        Assert.Null(Run(both, second.State).Output);
+
+        // Memory went away and came back while the disk warning stayed: already said at this status.
+        Assert.Null(Run(both, Run(disk, second.State).State).Output);
+
+        // A status change starts over with the topics said then.
+        var critical = Run(H("critical", "disk / available 1% (< 5%)", HealthAssessor.DiskAdvice), second.State);
+        Assert.Equal(HookTopics.Disk, critical.State.Topics);
+        Assert.NotNull(Run(both with { Status = "critical" }, critical.State).Output);
+        Assert.Equal(HookTopics.None, Run(Ok, second.State).State.Topics);
+    }
+
+    [Theory]
+    [InlineData(HealthAssessor.Advice, HookTopics.Memory)]
+    [InlineData(HealthAssessor.Advice + "; earlyoom kills the largest process at ~5% free RAM and ~10% free swap", HookTopics.Memory)] // 0.9.0
+    [InlineData(HealthAssessor.RamDropAdvice, HookTopics.Memory)]
+    [InlineData(HealthAssessor.IoAdvice, HookTopics.Io)]
+    [InlineData(HealthAssessor.DiskAdvice, HookTopics.Disk)]
+    [InlineData(HealthAssessor.CpuAdvice, HookTopics.Cpu)]
+    [InlineData(HealthAssessor.SliceAdvice, HookTopics.Cgroup)]
+    [InlineData("RAM available 18% (< 20%)", HookTopics.None)]
+    public void Topics_come_from_the_advice_lines(string reason, HookTopics expected) =>
+        Assert.Equal(expected, HookDecider.Topics(new HookHealth("warn", [reason])));
+
     [Fact]
     public void Warn_is_throttled_until_the_status_changes_or_the_repeat_time_passes()
     {
@@ -551,7 +626,9 @@ public class HookDeciderTests
         Assert.Equal(first.State, soon.State with { LastNonOkAt = first.State.LastNonOkAt });
         Assert.Equal(T0.AddSeconds(119), soon.State.LastNonOkAt);
 
-        var later = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(120));
+        var repeating = S with { Repeat = TimeSpan.FromSeconds(120) };
+        Assert.Null(HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, null, first.State, T0.AddSeconds(119), repeating).Output);
+        var later = HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, null, first.State, T0.AddSeconds(120), repeating);
         Assert.NotNull(later.Output);
         Assert.Equal(T0.AddSeconds(120), later.State.LastInjectedAt);
 
@@ -603,7 +680,7 @@ public class HookDeciderTests
     [Fact]
     public void Critical_heavy_command_in_a_non_shell_tool_or_on_warn_is_not_denied()
     {
-        Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, new HookInput(null, "Write", "docker run x"), Crit).Output!.Deny);
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PreToolUse, new HookInput(null, "Write", "docker run x"), Crit).Output);
         Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Warn).Output!.Deny);
     }
 
@@ -725,7 +802,8 @@ public sealed class HookStateTests : IDisposable
     public void Round_trips_and_uses_a_private_directory()
     {
         var store = new HookStateStore(HookClientKind.Claude, _root, Uid);
-        var state = new HookState("warn", new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 10, 11, 0, 0, TimeSpan.Zero));
+        var state = new HookState("warn", new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 10, 11, 0, 0, TimeSpan.Zero),
+            Topics: HookTopics.Memory | HookTopics.Disk);
         store.Save(state);
         Assert.Equal(state, new HookStateStore(HookClientKind.Claude, _root, Uid).Load());
         Assert.Equal(HookState.Empty, new HookStateStore(HookClientKind.Copilot, _root, Uid).Load());
@@ -1184,11 +1262,23 @@ public sealed class HookCommandTests : IDisposable
             : FakeHookServer.Ok($$"""{"status":"warn","reasons":["r"],"last_kill_at":"{{kill}}"}"""));
         foreach (var session in new[] { "a", "b" })
         {
-            var pre = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}""";
+            var pre = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
             var post = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
             Assert.Contains("warn", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
             Assert.Equal("", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
             Assert.Contains("cc1plus", (await Run(HookClientKind.Claude, HookEvent.PostToolUse, post, Env(server.Listen))).Out);
+        }
+    }
+
+    [Fact]
+    public async Task A_subagent_gets_the_context_once_even_if_its_session_already_had_it()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok("""{"status":"warn","reasons":["r"]}"""));
+        foreach (var agent in new[] { "", "\"agent_id\":\"a1\",", "\"agent_id\":\"a2\"," })
+        {
+            var pre = $$$"""{"session_id":"s",{{{agent}}}"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
+            Assert.Contains("warn", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
+            Assert.Equal("", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
         }
     }
 

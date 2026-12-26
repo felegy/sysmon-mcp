@@ -10,7 +10,9 @@ public sealed class LoadTool(MetricsReader reader) : ITool
 
     public string Title => "Load average";
 
-    public string Description => "The 1, 5 and 15 minute load averages and the number of CPUs.";
+    public string Description => "Load averages and the number of CPUs.";
+
+    public string Details => "The 1, 5 and 15 minute load averages and the number of CPUs.";
 
     public string InputSchema => Schemas.NoArgs;
 

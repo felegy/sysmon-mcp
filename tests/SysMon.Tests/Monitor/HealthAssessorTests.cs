@@ -134,7 +134,7 @@ public sealed class HealthAssessorTests
         Assert.Equal(HealthAssessor.Advice, warn.Reasons[^1]);
         Assert.Equal(1, warn.Reasons.Count(r => r == HealthAssessor.Advice));
         Assert.Equal(
-            "reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap",
+            "reduce parallel containers/jobs",
             HealthAssessor.Advice);
     }
 

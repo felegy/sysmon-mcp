@@ -176,7 +176,7 @@ done
 echo "sampling for ${DURATION}s (Ctrl-C stops early)..."
 t0=$SECONDS
 while ((!STOP && SECONDS - t0 < DURATION)); do
-  s=$(mcp_post tools/call '"name":"health","arguments":{}' health \
+  s=$(mcp_post tools/call '"name":"health","arguments":{"detail":true}' health \
     | jq -r '.result.structuredContent | "status=\(.status) fresh=\(.fresh_status) ram_avail_pct=\(.memory.ram_available_pct) swap_free_pct=\(.memory.swap_free_pct)"' 2>/dev/null) \
     || s=""
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "${s:-status=unreachable}" >>"$LOGDIR/health.log"

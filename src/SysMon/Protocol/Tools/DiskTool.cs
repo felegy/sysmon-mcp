@@ -10,7 +10,9 @@ public sealed class DiskTool(MetricsReader reader) : ITool
 
     public string Title => "Disk space";
 
-    public string Description =>
+    public string Description => "Free space and inodes of the writable filesystems.";
+
+    public string Details =>
         "Free space and inodes of the writable real filesystems (rw ext4/xfs/btrfs/...; read-only and virtual filesystems are skipped). visible:false means the service cannot see that filesystem.";
 
     public string InputSchema => Schemas.NoArgs;

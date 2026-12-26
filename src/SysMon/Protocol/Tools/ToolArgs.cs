@@ -19,6 +19,18 @@ internal static class ToolArgs
         return (Math.Clamp(n, min, max), null);
     }
 
+    /// <summary>An optional boolean argument; absent or null gives false.</summary>
+    public static (bool Value, string? Error) OptionalBool(JsonElement? args, string name)
+    {
+        if (args is not { ValueKind: JsonValueKind.Object } a || !a.TryGetProperty(name, out var v)
+            || v.ValueKind == JsonValueKind.Null)
+            return (false, null);
+
+        return v.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? (v.ValueKind == JsonValueKind.True, null)
+            : (false, $"argument '{name}' must be a boolean");
+    }
+
     /// <summary>An optional string argument that must be one of <paramref name="allowed"/>; absent or null gives the default.</summary>
     public static (string Value, string? Error) OptionalEnum(JsonElement? args, string name, string def, params string[] allowed)
     {

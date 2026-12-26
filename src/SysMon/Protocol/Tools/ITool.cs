@@ -20,7 +20,14 @@ public interface ITool
 
     string Title { get; }
 
+    /// <summary>
+    /// One or two sentences: what the tool is for and when to call it. Many clients put this into the model's context in every
+    /// session, so the fields are explained in <see cref="Details"/>.
+    /// </summary>
     string Description { get; }
+
+    /// <summary>The full explanation, returned by the <c>describe</c> tool on request.</summary>
+    string Details => Description;
 
     /// <summary>Raw JSON, root type object.</summary>
     string InputSchema { get; }

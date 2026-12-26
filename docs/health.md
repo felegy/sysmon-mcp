@@ -155,7 +155,7 @@ that are `visible` and have no `error`: hidden filesystems (`visible: false`) an
 Each disk is checked on its own and named in the reason.
 
 For a status other than `ok`, the last reasons are advice lines, one per category that raised, in this order:
-memory (*"reduce parallel containers/jobs; earlyoom kills the largest process at ~5% free RAM and ~10% free swap"*),
+memory (*"reduce parallel containers/jobs"*),
 IO (*"reduce parallel disk-heavy work (image pulls, layer extraction, builds)"*) and disk (*"free disk space before
 starting builds; ask the user before pruning images, volumes or build caches"*). While the monitor holds a status
 that the fresh sample no longer raises, the advice is that of the category that raised it (memory, IO or disk); the

@@ -14,17 +14,7 @@ public static class ContainersPayload
     public static void Write(Utf8JsonWriter w, ContainerSnapshot snapshot, int limit, string sort, ContainerRates rates)
     {
         ContainerRate? RateOf(ContainerUsage c) => rates.ById.GetValueOrDefault(c.Id);
-        double? Key(ContainerUsage c) => sort switch
-        {
-            "cpu" => RateOf(c)?.CpuPct,
-            "io" => RateOf(c)?.TotalIoMibPerSec,
-            _ => c.MemoryCurrentBytes,
-        };
-        var rows = snapshot.Containers
-            .OrderByDescending(c => Key(c).HasValue)
-            .ThenByDescending(c => Key(c) ?? 0)
-            .ThenBy(c => c.Id, StringComparer.Ordinal)
-            .Take(limit);
+        var rows = Rows(snapshot, limit, sort, rates);
 
         w.WriteStartObject();
         if (snapshot.CgroupVersion is { } v) w.WriteNumber("cgroup_version", v);
@@ -73,6 +63,58 @@ public static class ContainersPayload
         if (snapshot.Note is null) w.WriteNull("note");
         else w.WriteString("note", snapshot.Note);
         w.WriteEndObject();
+    }
+
+    /// <summary>
+    /// Who uses how much of what limit: the same field names as <see cref="Write"/>, without unknown values. No
+    /// <c>memory_max_mib</c> means no limit.
+    /// </summary>
+    public static void WriteCompact(Utf8JsonWriter w, ContainerSnapshot snapshot, int limit, string sort, ContainerRates rates)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("containers_total", snapshot.Containers.Count);
+        w.WriteStartArray("containers");
+        foreach (var c in Rows(snapshot, limit, sort, rates))
+        {
+            var rate = rates.ById.GetValueOrDefault(c.Id);
+            w.WriteStartObject();
+            w.WriteString("id", c.Id);
+            if (c.Kind != "container") w.WriteString("kind", c.Kind);
+            PayloadUtil.KnownString(w, "main_process", c.MainProcess);
+            PayloadUtil.KnownNumber(w, "memory_current_mib", MiB(c.MemoryCurrentBytes));
+            // Without it a container full of reclaimable page cache looks as if it were at its limit.
+            PayloadUtil.KnownNumber(w, "memory_anon_mib", MiB(c.MemoryAnonBytes));
+            PayloadUtil.KnownNumber(w, "memory_max_mib", MiB(c.MemoryMaxBytes));
+            PayloadUtil.KnownNumber(w, "cpu_pct", rate?.CpuPct);
+            if (sort == "io")
+            {
+                PayloadUtil.KnownNumber(w, "io_read_mib_s", rate?.ReadMibPerSec, 2);
+                PayloadUtil.KnownNumber(w, "io_write_mib_s", rate?.WriteMibPerSec, 2);
+            }
+
+            if (c.OomKills > 0) PayloadUtil.Long(w, "oom_kills", c.OomKills);
+            w.WriteEndObject();
+        }
+
+        w.WriteEndArray();
+        PayloadUtil.KnownString(w, "note", snapshot.Note);
+        w.WriteEndObject();
+    }
+
+    private static IEnumerable<ContainerUsage> Rows(ContainerSnapshot snapshot, int limit, string sort, ContainerRates rates)
+    {
+        ContainerRate? RateOf(ContainerUsage c) => rates.ById.GetValueOrDefault(c.Id);
+        double? Key(ContainerUsage c) => sort switch
+        {
+            "cpu" => RateOf(c)?.CpuPct,
+            "io" => RateOf(c)?.TotalIoMibPerSec,
+            _ => c.MemoryCurrentBytes,
+        };
+        return snapshot.Containers
+            .OrderByDescending(c => Key(c).HasValue)
+            .ThenByDescending(c => Key(c) ?? 0)
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Take(limit);
     }
 
     private static double? MiB(long? bytes) => bytes / Mib;

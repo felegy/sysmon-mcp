@@ -52,7 +52,7 @@ public sealed class EventsToolTests : IDisposable
         Add("status", "warn");
         Add("kill");
         Add("status", "critical");
-        var p = Call("{}");
+        var p = Call("{\"detail\":true}");
         Assert.True(p.GetProperty("persistent").GetBoolean());
         Assert.Equal(48 * 3600, p.GetProperty("retention_s").GetInt64());
         Assert.Equal(0, p.GetProperty("dropped_total").GetInt64());
@@ -94,7 +94,7 @@ public sealed class EventsToolTests : IDisposable
         Assert.Equal("start", e.GetProperty("service").GetProperty("action").GetString());
         Assert.Equal("9.9.9", e.GetProperty("service").GetProperty("version").GetString());
         Assert.Equal("ok", e.GetProperty("to").GetString());
-        Assert.Equal(JsonValueKind.Null, Call("{\"kind\":\"status\"}").GetProperty("events")[0].GetProperty("service").ValueKind);
+        Assert.Equal(JsonValueKind.Null, Call("{\"kind\":\"status\",\"detail\":true}").GetProperty("events")[0].GetProperty("service").ValueKind);
         Assert.Equal(3, Call("{}").GetProperty("events").GetArrayLength());
     }
 
@@ -126,8 +126,7 @@ public sealed class EventsToolTests : IDisposable
         using var schema = JsonDocument.Parse(tool.OutputSchema);
         var item = schema.RootElement.GetProperty("properties").GetProperty("events").GetProperty("items");
         var declared = item.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray();
-        Assert.Equal(declared, item.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).Order().ToArray());
-        foreach (var e in Call("{}").GetProperty("events").EnumerateArray())
+        foreach (var e in Call("{\"detail\":true}").GetProperty("events").EnumerateArray())
         {
             Assert.Equal(declared, e.EnumerateObject().Select(p => p.Name).Order().ToArray());
             var snap = item.GetProperty("properties").GetProperty("snapshot").GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray();
@@ -135,7 +134,7 @@ public sealed class EventsToolTests : IDisposable
         }
 
         var killProps = item.GetProperty("properties").GetProperty("kill").GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray();
-        var kill = Call("{\"kind\":\"kill\"}").GetProperty("events")[0].GetProperty("kill");
+        var kill = Call("{\"kind\":\"kill\",\"detail\":true}").GetProperty("events")[0].GetProperty("kill");
         Assert.Equal(killProps, kill.EnumerateObject().Select(p => p.Name).Order().ToArray());
         using var input = JsonDocument.Parse(tool.InputSchema);
         Assert.False(input.RootElement.GetProperty("additionalProperties").GetBoolean());

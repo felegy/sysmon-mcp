@@ -15,7 +15,7 @@ public sealed class McpServerTests : IDisposable
     public void Dispose() => _rig.Dispose();
 
     private static readonly string[] ToolOrder =
-        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events"];
+        ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events", "describe"];
 
     // ---- modern ----
 
@@ -59,7 +59,7 @@ public sealed class McpServerTests : IDisposable
             Assert.Equal(JsonValueKind.Object, t.GetProperty("outputSchema").ValueKind);
             Assert.False(string.IsNullOrEmpty(t.GetProperty("title").GetString()));
         }
-        Assert.Contains("Call this first, and before starting heavy parallel work.",
+        Assert.Contains("Call it before heavy parallel work.",
             tools[0].GetProperty("description").GetString(), StringComparison.Ordinal);
         Assert.Equal(3_600_000, result.GetProperty("ttlMs").GetInt32());
         Assert.Equal("public", result.GetProperty("cacheScope").GetString());
@@ -128,7 +128,8 @@ public sealed class McpServerTests : IDisposable
         Assert.Equal("application/json", c.GetProperty("mimeType").GetString());
         using var health = JsonDocument.Parse(c.GetProperty("text").GetString()!);
         Assert.True(health.RootElement.TryGetProperty("status", out _));
-        Assert.True(health.RootElement.TryGetProperty("sampled_at", out _));
+        Assert.True(health.RootElement.TryGetProperty("memory", out _));
+        Assert.False(health.RootElement.TryGetProperty("sampled_at", out _)); // the compact form, like the tool
     }
 
     [Fact]
@@ -358,7 +359,7 @@ public sealed class McpServerTests : IDisposable
         Assert.False(lr.TryGetProperty("ttlMs", out _));
         Assert.False(lr.TryGetProperty("cacheScope", out _));
         Assert.False(lr.TryGetProperty("resultType", out _));
-        Assert.Equal(11, lr.GetProperty("tools").GetArrayLength());
+        Assert.Equal(12, lr.GetProperty("tools").GetArrayLength());
         Assert.True(lr.GetProperty("tools")[0].TryGetProperty("outputSchema", out _));
 
         const string call = """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory"}}""";

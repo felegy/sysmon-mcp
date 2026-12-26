@@ -81,10 +81,13 @@ TOKEN=$(sudo cat /usr/local/etc/sysmon-mcp-hook.token)</code></pre>
 <p><code>mcp health</code> is now the same call as above. The arguments are a JSON object in single quotes, for example <code>mcp peaks '{"window_s":600}'</code>.</p>
 <h2 id="4-an-example-for-every-tool">4. An example for every tool</h2>
 <p>The arguments are the ones in the server's input schemas (<code>tools/list</code> shows them). A number out of range is clamped. A wrong <code>sort</code> or <code>kind</code> is a tool error.</p>
+<p><code>health</code>, <code>containers</code> and <code>events</code> answer in a short form; <code>"detail":true</code> returns every field.</p>
+<h3 id="describe">describe</h3>
+<pre><code>mcp describe '{"tool":"health"}' | jq -r .description</code></pre>
 <h3 id="health">health</h3>
 <pre><code>mcp health
-mcp health | jq '{status, reasons, notes}'
-mcp health | jq '{server_rss_mib, server_rss_peak_mib, last_kill_at}'</code></pre>
+mcp health | jq '{status, reasons}'
+mcp health '{"detail":true}' | jq '{psi_memory, disks, server_rss_mib, server_rss_peak_mib}'</code></pre>
 <p><code>server_rss_mib</code> and <code>server_rss_peak_mib</code> are the server's own resident memory and its peak (MiB). <code>last_kill_at</code> is the timestamp of the newest earlyoom or kernel OOM kill the journal followers know, or <code>null</code>. <code>notes</code> are informational lines that never change the status.</p>
 <h3 id="memory-pressure-zram-load">memory, pressure, zram, load</h3>
 <pre><code>mcp memory
@@ -94,9 +97,9 @@ mcp load</code></pre>
 <h3 id="topmemoryprocesses-n-1-to-50-default-10">top_memory_processes (<code>n</code>, 1 to 50, default 10)</h3>
 <pre><code>mcp top_memory_processes '{"n":5}'
 mcp top_memory_processes '{"n":20}' | jq -r '.processes[] | "\(.rss_mib)\t\(.name)\t\(.container_id // "-")"'</code></pre>
-<h3 id="containers-limit-1-to-50-default-20-sort-memory-cpu-or-io">containers (<code>limit</code>, 1 to 50, default 20; <code>sort</code>: <code>memory</code>, <code>cpu</code> or <code>io</code>)</h3>
+<h3 id="containers-limit-1-to-50-default-20-sort-memory-cpu-or-io">containers (<code>limit</code>, 1 to 50, default 10; <code>sort</code>: <code>memory</code>, <code>cpu</code> or <code>io</code>)</h3>
 <pre><code>mcp containers '{"limit":5,"sort":"cpu"}'
-mcp containers '{"limit":50}' | jq -r '.containers[] | "\(.id)\t\(.memory_current_mib) MiB\tmax \(.memory_max_mib)\toom_kills \(.oom_kills)"'
+mcp containers '{"limit":50}' | jq -r '.containers[] | "\(.id)\t\(.memory_current_mib) MiB\tmax \(.memory_max_mib)\toom_kills \(.oom_kills // 0)"'
 mcp containers '{"limit":50}' | jq '.containers[] | select(.oom_kills &gt; 0)'</code></pre>
 <p>On a machine without containers the list is empty and <code>note</code> says why.</p>
 <h3 id="disk">disk</h3>
@@ -111,9 +114,9 @@ mcp earlyoom | jq '.kills[] | {at, killer, name, rss_mib, constraint, memory_max
 <pre><code>mcp peaks '{"window_s":600}'
 mcp peaks '{"window_s":3600}' | jq '{worst_status, min_ram_available_pct, max_ram_drop_pp, max_server_rss_mib, kernel_oom_kills}'
 mcp peaks '{"window_s":3600}' | jq '.containers[] | select(.oom_kills &gt; 0)'</code></pre>
-<h3 id="events-windows-1-to-172800-default-86400-kind-status-kill-or-all-limit-1-to-500-default-50">events (<code>window_s</code>, 1 to 172800, default 86400; <code>kind</code>: <code>status</code>, <code>kill</code> or <code>all</code>; <code>limit</code>, 1 to 500, default 50)</h3>
+<h3 id="events-windows-1-to-172800-default-86400-kind-status-kill-or-all-limit-1-to-500-default-50">events (<code>window_s</code>, 1 to 172800, default 86400; <code>kind</code>: <code>status</code>, <code>kill</code> or <code>all</code>; <code>limit</code>, 1 to 500, default 10)</h3>
 <pre><code>mcp events '{"limit":10}'
-mcp events '{"limit":1}' | jq '{persistent, retention_s, count: (.events | length), dropped_total}'
+mcp events '{"limit":1,"detail":true}' | jq '{persistent, retention_s, snapshot: .events[0].snapshot, dropped_total}'
 mcp events '{"kind":"status","window_s":3600}' | jq -r '.events[] | "\(.at)  \(.from) -&gt; \(.to)"'
 mcp events '{"kind":"kill","limit":20}' | jq '.events[] | {at, killer: .kill.killer, name: .kill.name, constraint: .kill.constraint}'</code></pre>
 <p><code>persistent</code> is <code>true</code> when the events are kept in the state directory and survive a restart, and <code>false</code> when they are in memory only.</p>

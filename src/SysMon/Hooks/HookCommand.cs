@@ -57,7 +57,7 @@ public static class HookCommand
             var health = await new HookClient(address, token, TimeSpan.FromMilliseconds(settings.TimeoutMs))
                 .GetHealthAsync(CancellationToken.None).ConfigureAwait(false);
 
-            var store = new HookStateStore(client, stateRoot ?? NonEmpty(getenv("XDG_RUNTIME_DIR")), UnixOwner.CurrentUid(), input.SessionId);
+            var store = new HookStateStore(client, stateRoot ?? NonEmpty(getenv("XDG_RUNTIME_DIR")), UnixOwner.CurrentUid(), input.SessionId, input.AgentId);
             var state = store.Load();
 
             // The earlyoom tool reads the journal (about 0.4 s), so it is called only when it can matter, with its own
