@@ -149,6 +149,31 @@ public class HookHeavyTests
     [InlineData("docker compose -f a.yml --profile dev up -d", true)]
     [InlineData("docker-compose up", true)]
     [InlineData("podman pull x", true)]
+    [InlineData("docker compose scale web=3", true)]
+    [InlineData("docker service create x", true)]
+    [InlineData("docker service ls", false)]
+    [InlineData("docker stack deploy -c a.yml s", true)]
+    [InlineData("docker stack rm s", false)]
+    [InlineData("podman kube play a.yml", true)]
+    [InlineData("podman pod start p", true)]
+    // line continuations, substitutions and quoted option values do not hide the subcommand
+    [InlineData("docker compose -f a.yml \\\n  up -d", true)]
+    [InlineData("docker \\\r\n run x", true)]
+    [InlineData("docker compose -f a.yml \\\n  down", false)]
+    [InlineData("echo a \\\n make", false)]
+    [InlineData("docker compose -f \"$(pwd)/a.yml\" up -d", true)]
+    [InlineData("docker compose -f $(pwd)/a.yml up -d", true)]
+    [InlineData("docker compose -f `pwd`/a.yml up -d", true)]
+    [InlineData("docker compose -f \"$(pwd)/a.yml\" down", false)]
+    [InlineData("docker compose -f <(cat a.yml) up", true)]
+    [InlineData("docker compose --env-file \"my file.env\" up -d", true)]
+    [InlineData("docker compose --env-file 'my file.env' -f my\\ a.yml up", true)]
+    [InlineData("docker compose --env-file \"my up file\" down", false)]
+    [InlineData("docker stop \"$(docker ps -q | head -1)\" && make", true)]
+    [InlineData("FOO=$(date) make", true)]
+    [InlineData("echo $(date) make", false)]
+    [InlineData("docker compose -f \"$(pwd", false)]
+    [InlineData("make $(nproc", true)]
     [InlineData("buildah bud .", true)]
     // lookups and names that only begin alike
     [InlineData("command -v docker", false)]
@@ -189,6 +214,12 @@ public class HookHeavyTests
     [InlineData("cat <<'EOF'\n$(docker run x)\nEOF", false)]            // but not in a quoted one
     [InlineData("bash <<'EOF'\ncd x\nmake\nEOF", true)]                 // a shell runs its body
     [InlineData("sudo bash -s <<EOF\necho make\nEOF", false)]
+    [InlineData("cat <<'EOF' | bash\nmake\nEOF", true)]                   // also at the end of a pipe
+    [InlineData("cat <<'EOF' | sudo bash -eo pipefail -s x\nmake\nEOF", true)]
+    [InlineData("bash > log <<'EOF'\nmake\nEOF", true)]
+    [InlineData("bash x.sh <<'EOF'\nmake\nEOF", false)]                   // here it is only the script's input
+    [InlineData("cat <<'EOF' | grep bash\nmake\nEOF", false)]
+    [InlineData("let x=1<<2\nmake", true)]
     [InlineData("cat <<< make\nls", false)]
     [InlineData("cat <<< x\nmake", true)]
     [InlineData("n=$((1<<k))\nmake", true)]                               // a shift, not a here-document
@@ -216,7 +247,7 @@ public class HookHeavyTests
     {
         Assert.Equal(["echo a", "docker ps", "x y"], ShellCommandSegments.Commands("echo a; sudo -E docker ps | FOO=1 x y"));
         Assert.Equal(["echo 'a;b' \"c|d\""], ShellCommandSegments.Commands("echo 'a;b' \"c|d\""));
-        Assert.Equal(["echo \"", "docker ps", "\"$\""], ShellCommandSegments.Commands("echo \"$(docker ps)\""));
+        Assert.Equal(["docker ps", "echo \"$\""], ShellCommandSegments.Commands("echo \"$(docker ps)\""));
     }
 
     [Fact]
@@ -230,7 +261,8 @@ public class HookHeavyTests
             string.Concat(Enumerable.Repeat("echo \"$(", 20_000)), new string(';', 100_000), string.Concat(Enumerable.Repeat("bash -c '", 5000)),
             new string('\\', 100_001), string.Concat(Enumerable.Repeat("docker\n", 20_000)),
             string.Concat(Enumerable.Repeat("cat <<a\n", 20_000)), string.Concat(Enumerable.Repeat("bash <<a <<b\n$(", 5000)),
-            "docker" + string.Concat(Enumerable.Repeat(" -a b", 20_000)), "uv run" + string.Concat(Enumerable.Repeat(" -a", 20_000)),
+            "docker" + string.Concat(Enumerable.Repeat(" -a b", 20_000)), "docker" + string.Concat(Enumerable.Repeat(" -a \"b c\"", 20_000)), "docker -" + new string('a', 20_000) + "\"",
+            string.Concat(Enumerable.Repeat("$(", 20_000)), string.Concat(Enumerable.Repeat("$(a <<b | bash\n", 5000)), "uv run" + string.Concat(Enumerable.Repeat(" -a", 20_000)),
         };
         var watch = System.Diagnostics.Stopwatch.StartNew();
         foreach (var input in inputs) _ = HookDecider.IsHeavy(heavy, input);

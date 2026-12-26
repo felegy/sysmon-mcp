@@ -20,7 +20,7 @@ or nothing.
   `npm`/`bun ci/install/test/run`, `pnpm`, `yarn`, `pytest`, `tox`, `jest`, `vitest`, `mvn`, `gradle` (also `./mvnw`,
   `./gradlew`), also behind `uv run`, `poetry run`, `npx`, `python -m` and the like.
   - **Containers:** of `docker`, `podman`, `nerdctl`, `buildah` and `compose` only the subcommands that start, build or fetch
-    something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, ...). `ps`, `logs`,
+    something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, `service create`, ...). `ps`, `logs`,
     `stats`, `stop`, `kill`, `rm`, `prune` and `compose down` always pass: at `critical` they are how an agent finds and stops
     what fills the memory or the disk.
   - **Command position:** the command line is cut into its simple commands at `;`, `&&`, `||`, `|`, `&`, newlines, `(`, `$(`
@@ -30,7 +30,10 @@ or nothing.
     `sudo -E docker run x`, `FOO=1 make -j8`, `ls | xargs docker start` and `echo $(docker run x)` (a command substitution is a
     command) are denied; `echo docker is great`, `git commit -m "make it work"` and `grep -r "npm install" .` are not.
   - **Here-documents:** the body is data, so a commit message or a file written with `<<'EOF'` may hold any line. Two parts of
-    it still count: command substitutions in an unquoted body, and the whole body when a shell reads it (`bash <<EOF`).
+    it still count: command substitutions in an unquoted body, and the whole body when a shell reads it (`bash <<EOF`,
+    `cat <<EOF | bash`).
+  - A line continued with `\`, a substitution in an argument (`-f "$(pwd)/a.yml"`) and a quoted option value with spaces do not
+    hide the subcommand that follows.
   - `command -v docker` and a lone `--version` or `--help` are lookups and pass. `bash -c '...'` is looked into. It is a
     heuristic lexer, not a shell: it never throws and only the first 8 KiB are examined.
 - After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude

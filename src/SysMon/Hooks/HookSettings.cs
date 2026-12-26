@@ -8,8 +8,11 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
 {
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
 
-    // Options between the words of a command, each with an optional separate value: " -f x.yml --debug".
-    private const string Options = @"(?:\s+-\S+(?:\s+[^-\s]\S*)?)*";
+    // One shell word; a quoted part may hold spaces.
+    private const string Word = @"(?>(?:""(?:[^""\\]|\\[\s\S])*""|'[^']*'|\\[\s\S]|[^\s""'\\])+)";
+
+    // Options between the words of a command, each with an optional separate value: " -f 'my x.yml' --debug".
+    private const string Options = @"(?:\s+(?=-)" + Word + @"(?:\s+(?!-)" + Word + ")?)*";
     private const string End = @"(?=[\s<>]|$)";
 
     /// <summary>
@@ -20,10 +23,12 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
     /// </summary>
     public const string DefaultHeavy =
         @"(?:(?:(?:uv|poetry|pipenv|pdm)" + Options + @"\s+run|npx|bunx)" + Options + @"\s+)?(?:"
-        + @"(?:docker|podman|nerdctl)" + Options + @"\s+(?:(?:container|image|builder|buildx)" + Options + @"\s+)?"
+        + @"(?:docker|podman|nerdctl)" + Options + @"\s+(?:(?:container|image|builder|buildx|pod)" + Options + @"\s+)?"
         + @"(?:run|build|bake|create|start|restart|unpause|exec|pull|push|load|import|commit)" + End
+        + @"|(?:docker|podman|nerdctl)" + Options
+        + @"\s+(?:service\s+(?:create|scale|update)|stack\s+(?:deploy|up)|kube\s+play|play\s+kube)" + End
         + @"|(?:(?:docker|podman|nerdctl)" + Options + @"\s+compose|docker-compose|podman-compose)" + Options
-        + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch)" + End
+        + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch|scale)" + End
         + @"|buildah" + Options + @"\s+(?:build|bud|run|from|pull|push|commit)" + End
         + @"|(?:go\s+(?:build|test)|dotnet\s+(?:build|test|publish)|(?:npm|bun)\s+(?:ci|install|test|run)"
         + @"|python[0-9.]*\s+-m\s+(?:pytest|tox|build)"
