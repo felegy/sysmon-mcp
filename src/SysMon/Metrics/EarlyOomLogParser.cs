@@ -20,10 +20,6 @@ public sealed record EarlyOomKill(string? At, string Signal, int Pid, string Nam
 public static class EarlyOomLogParser
 {
     private const string Marker = "sending ";
-    private const string CommandLineKey = "cmdline \"";
-
-    // journalctl indents the further lines of a message; nothing in them comes from earlyoom's own format.
-    private static bool IsContinuation(string line) => line[0] is ' ' or '\t';
 
     /// <summary>
     /// Kill events in line order. Matches <c>sending SIGTERM|SIGKILL to process PID [uid UID] "NAME": ... [VmRSS N MiB]</c>
@@ -33,44 +29,40 @@ public static class EarlyOomLogParser
     {
         var kills = new List<EarlyOomKill>();
         if (string.IsNullOrEmpty(journal)) return kills;
-        foreach (var raw in journal.Split('\n'))
+        foreach (var line in Lines(journal))
         {
-            var kill = ParseLine(raw.TrimEnd('\r'));
+            var kill = ParseLine(line);
             if (kill is not null) kills.Add(kill);
         }
         return kills;
     }
 
     /// <summary>
-    /// The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed. The
-    /// victim's command line, which earlyoom logs since 1.8 (<c>, cmdline "..."</c>), may hold secrets and is cut off, with
-    /// its continuation lines if it holds a line break.
+    /// The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed and
+    /// without the command line of a victim (see <see cref="EarlyOomLineFilter"/>).
     /// </summary>
     public static string LastLines(string? journal, int count)
     {
         if (string.IsNullOrEmpty(journal) || count <= 0) return "";
-        var lines = new List<string>();
-        var inCommandLine = false;
-        foreach (var raw in journal.Split('\n'))
-        {
-            var line = raw.TrimEnd('\r');
-            if (line.Length == 0 || (inCommandLine && IsContinuation(line))) continue;
-            var cut = line.IndexOf(CommandLineKey, StringComparison.Ordinal);
-            inCommandLine = cut >= 0;
-            lines.Add(inCommandLine ? line[..cut].TrimEnd(' ', ',') : line);
-        }
-
-        return string.Join('\n', lines.Skip(Math.Max(0, lines.Count - count)).Select(StripPrefix));
+        var lines = Lines(journal).ToList();
+        return string.Join('\n', lines.Skip(Math.Max(0, lines.Count - count)).Select(l => l[MessageStart(l)..]));
     }
 
-    private static string StripPrefix(string line)
+    private static IEnumerable<string> Lines(string journal)
     {
-        if (!HasIsoTimestamp(line)) return line;
-        // "<time> <host> <unit>[<pid>]: <message>"
+        var filter = new EarlyOomLineFilter();
+        foreach (var raw in journal.Split('\n'))
+            if (filter.Next(raw) is { } line) yield return line;
+    }
+
+    /// <summary>Where the message starts after "&lt;time&gt; &lt;host&gt; &lt;unit&gt;[&lt;pid&gt;]: "; 0 without that prefix.</summary>
+    internal static int MessageStart(string line)
+    {
+        if (!HasIsoTimestamp(line)) return 0;
         var first = line.IndexOf(' ');
         var second = first < 0 ? -1 : line.IndexOf(' ', first + 1);
         var colon = second < 0 ? -1 : line.IndexOf(": ", second + 1, StringComparison.Ordinal);
-        return colon < 0 ? line : line[(colon + 2)..];
+        return colon < 0 ? 0 : colon + 2;
     }
 
     private static EarlyOomKill? ParseLine(string line)
@@ -78,7 +70,7 @@ public static class EarlyOomLogParser
         try
         {
             var m = line.IndexOf(Marker, StringComparison.Ordinal);
-            if (m < 0 || IsContinuation(line)) return null;
+            if (m < 0 || line[0] is ' ' or '\t') return null; // an indented line continues a message
             var p = m + Marker.Length;
             string signal;
             if (string.CompareOrdinal(line, p, "SIGTERM", 0, 7) == 0) signal = "SIGTERM";

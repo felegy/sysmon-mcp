@@ -1,6 +1,6 @@
 # Tools and event history
 
-Every tool of the server and its fields. Overview: [README](../README.md#features).
+Every tool of the server and its fields. Overview: [README](../README.md#tools).
 
 ## Tool reference
 
@@ -72,7 +72,7 @@ to tell apart afterwards, so each `kills` item says who the process was:
 in `top_memory_processes` and `containers`. `user` comes from `/etc/passwd` (read at most every 5 minutes; `null`
 if unreadable or the uid is not listed).
 
-**Privacy:** the command line that earlyoom writes into its log since version 1.8 is cut from `recent_log`. The server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`, for kills or anywhere else, because
+**Privacy:** the command line that earlyoom writes into its log since version 1.8 is cut from `recent_log`, together with short entries in the second after it that may be part of it. The server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`, for kills or anywhere else, because
 command lines and environments often hold tokens and passwords. For processes it reads only `comm`, `status` (`Name`,
 `PPid`, `Uid`, `VmRSS`) and `cgroup`.
 

@@ -1,6 +1,55 @@
-# Observed client behavior
+# Clients
 
-What Claude Code, Copilot CLI and Codex CLI really do, as measured. Setup: [README](../README.md#client-setup).
+How to connect Claude Code, Copilot CLI and Codex CLI, and what they really do, as measured. The short version is in the
+[README](../README.md#connect-your-agent).
+
+## Client setup
+
+HTTP (the server must be running; add `--header "Authorization: Bearer <token>"` if `SYSMON_TOKEN` is set):
+
+```bash
+claude  mcp add --transport http sysmon http://127.0.0.1:8765/mcp
+copilot mcp add --transport http sysmon http://127.0.0.1:8765/mcp
+# with a token (repeat --header for more headers):
+claude  mcp add --transport http sysmon http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"
+copilot mcp add --transport http --header "Authorization: Bearer <token>" sysmon http://127.0.0.1:8765/mcp
+```
+
+Codex CLI: `codex mcp add sysmon --url http://127.0.0.1:8765/mcp`.
+
+The syntax matches `claude mcp add --help` (Claude Code 2.1.335), `copilot mcp add --help` (Copilot CLI 1.0.124) and
+`codex mcp add --help` (Codex CLI 0.174.0); the Copilot form was also run. Copilot stores the server in `~/.copilot/mcp-config.json`. None of the three
+has an option for a Unix socket.
+
+stdio (the client starts its own copy of the binary, so no service is needed, and `peaks` only covers that session):
+
+```bash
+claude mcp add sysmon -- /usr/local/bin/sysmon-mcp
+claude mcp add sysmon -- docker run -i --rm sysmon-mcp
+```
+
+If a client cannot reach a Unix socket, bridge it to loopback TCP:
+
+```bash
+socat TCP-LISTEN:8765,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/sysmon/sysmon.sock
+```
+
+The bridge makes the socket reachable from a browser, and the server does not check `Host` on a Unix socket by default.
+Set `SYSMON_ALLOWED_HOSTS=localhost` on the service to turn the check on (see [Security](security.md)), or use a token.
+
+(Tested on the VM with socat 1.8.1.3, run as the agent user, with Claude Code connected through it.) Test the
+socket directly with `curl --unix-socket /run/sysmon/sysmon.sock http://localhost/mcp ...`.
+
+For Claude Code add `--scope user` to have the server in all projects.
+
+### Why hooks and guidance
+
+The README has a short [guidance text](../README.md#tell-the-agent-when-to-ask) for `AGENTS.md` or `CLAUDE.md`. The tool it names is `health`
+on the server `sysmon`. The server sends the same advice in its `instructions` field.
+None of Claude Code, Copilot CLI and Codex CLI opens a push stream (see [below](#observed-client-behavior)), so the primary channel
+is the [client hooks](hooks.md#client-hooks---hook) on Claude Code and Copilot CLI, which put the status into the agent's context
+(and deny heavy commands at `critical`) without the agent asking. Keep this guidance anyway: it covers clients without
+hooks (Codex CLI), machines where the hooks are not installed, and the moments between two hook runs.
 
 ## Observed client behavior
 
@@ -17,7 +66,7 @@ Claude Code calls `server/discover`, `tools/list` and `resources/list` at start,
 start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
 `notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
 legacy path. Because none of the three clients subscribes, push alone reaches no agent. The
-[client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#agent-guidance) as the
+[client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#tell-the-agent-when-to-ask) as the
 fallback.
 
 ### What reaches the model

@@ -7,4 +7,4 @@ Please report a vulnerability privately with
 of `sysmon-mcp --version`, how the server or the hook is installed, and the steps to reproduce.
 
 What the service protects against, and what it does not, is described in the
-[Security section of the README](README.md#security).
+[security page](docs/security.md).

@@ -66,7 +66,7 @@ public sealed class McpHttpServer(
     private readonly CancellationTokenSource _forceClose = new();
     private readonly ConcurrentDictionary<Task, byte> _tasks = new();
     private readonly ConcurrentDictionary<Socket, byte> _sockets = new();
-    private readonly ConcurrentDictionary<Socket, long> _waiting = new(); // connections without a complete request, by age
+    private readonly ConcurrentDictionary<Socket, long> _waiting = new(); // connections that may be dropped to make room (no complete request, or refused), by age
     private long _accepted;
     private readonly SemaphoreSlim _rejectSlots = new(16, 16);
     private ByteBudget? _bodyBudget;
@@ -249,14 +249,14 @@ public sealed class McpHttpServer(
         }
     }
 
-    /// <summary>Closes the oldest connection whose request has not arrived completely; false when there is none.</summary>
+    /// <summary>Closes the oldest connection that has no complete request or was refused already; false when there is none.</summary>
     private bool DropLongestWaiting()
     {
         while (!_waiting.IsEmpty)
         {
             var oldest = _waiting.MinBy(kv => kv.Value).Key;
             if (oldest is null) return false;
-            if (!_waiting.TryRemove(oldest, out _)) continue; // its request has just arrived
+            if (!_waiting.TryRemove(oldest, out _)) continue; // its request has just arrived, or it has ended
             log.Debug("connection dropped", ("reason", "limit"));
             oldest.Dispose();
             return true;
@@ -312,7 +312,7 @@ public sealed class McpHttpServer(
             var writer = new HttpResponseWriter(ns, _options.WriteTimeout);
             var read = await new HttpRequestReader(ns, new HttpReaderOptions(_options.HeaderTimeout, _options.BodyTimeout), _bodyBudget)
                 .ReadAsync(ct).ConfigureAwait(false);
-            if (!_waiting.TryRemove(client, out _))
+            if (!_waiting.TryRemove(client, out var age))
             {
                 read.Lease?.Dispose();
                 return; // dropped to make room
@@ -330,6 +330,7 @@ public sealed class McpHttpServer(
                 else
                     await writer.WriteResponseAsync(read.ErrorStatus, null, null, ct).ConfigureAwait(false);
                 log.Request(_transportName, null, null, null, RequestLog.Empty, read.ErrorStatus, Stopwatch.GetElapsedTime(started));
+                _waiting[client] = age; // answered: malformed requests must not hold the places either
                 await LingerAsync(client, ns, ct).ConfigureAwait(false);
             }
         }

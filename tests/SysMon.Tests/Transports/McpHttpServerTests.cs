@@ -583,6 +583,26 @@ public class McpHttpServerTests
     }
 
     [Fact]
+    public async Task Refused_connections_kept_open_make_room_for_requests()
+    {
+        await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 2 });
+        for (var i = 0; i < 5; i++)
+        {
+            using var a = await h.ConnectAsync();
+            using var b = await h.ConnectAsync();
+            foreach (var c in new[] { a, b })
+            {
+                await c.SendAsync("BAD\r\n\r\n");
+                await c.ReadUntilAsync("400");
+            }
+
+            Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
+        }
+
+        await h.WaitForLogAsync("msg=\"connection dropped\"");
+    }
+
+    [Fact]
     public async Task A_second_server_cannot_share_the_port()
     {
         await using var first = HttpHarness.Start(false);

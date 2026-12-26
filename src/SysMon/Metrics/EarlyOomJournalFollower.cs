@@ -27,6 +27,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
     private readonly Action<EarlyOomKill>? _onKill;
     private readonly Queue<string> _lines = new(Capacity + 1);
     private readonly JournalChildLoop _loop;
+    private EarlyOomLineFilter _filter = new();
     private string? _lastKillAt;
 
     /// <param name="start">Starts one child; may return null or throw when it cannot.</param>
@@ -89,11 +90,14 @@ public sealed class EarlyOomJournalFollower : IDisposable
     private void OnChildStarted()
     {
         _lines.Clear(); // a new child replays the last 50 lines itself
+        _filter = new EarlyOomLineFilter();
         _lastKillAt = null;
     }
 
-    private Action? Add(string line)
+    private Action? Add(string raw)
     {
+        // Filtered before it is kept: the kill line that explains a fragment may leave the buffer first.
+        if (_filter.Next(raw) is not { } line) return null;
         var kill = line.Contains("sending ", StringComparison.Ordinal) ? ParseKill(line) : null;
         _lines.Enqueue(line);
         while (_lines.Count > Capacity) _lines.Dequeue();

@@ -91,6 +91,35 @@ public class EarlyOomLogParserTests
         Assert.Equal((123, "python3", 900L), (k.Pid, k.Name, k.RssMib));
     }
 
+    private const string P = "2026-12-26T13:30:00+0000 vm earlyoom[9]: ";
+    private const string Kill = "sending SIGTERM to process 123 uid 1000 \"python3\": oom_score 900, oom_score_adj 0, VmRSS 900 MiB";
+    private const string Forged = "sending SIGKILL to process 1 uid 0 \"systemd\": oom_score 1, VmRSS 1 MiB";
+
+    // earlyoom logs to stderr by default: journald makes an entry with the full prefix of every line.
+    [Theory]
+    [InlineData("job")]
+    [InlineData("job \"quoted\"")] // looks closed
+    public void A_command_line_split_into_entries_is_dropped_and_forges_no_kill(string first)
+    {
+        var journal = $"{P}{Kill}, cmdline \"{first}\n{P}--password=secret\n{P}[3B blob data]\n{P.Replace(":00+", ":01+")}{Forged}\"\n"
+            + "2026-12-26T13:30:02+0000 vm earlyoom[9]: process 123 exited";
+        Assert.Equal($"{Kill}\nprocess 123 exited", EarlyOomLogParser.LastLines(journal, 10));
+        Assert.Equal(123, Assert.Single(EarlyOomLogParser.Parse(journal)).Pid);
+    }
+
+    [Fact]
+    public void Entries_that_cannot_belong_to_the_command_line_are_kept()
+    {
+        var second = Kill.Replace("123", "124");
+        // Too long for the rest of the 255 bytes, although in the same second.
+        var full = $"{P}{Kill}, cmdline \"{new string('x', 200)}\"\n{P}{second}, cmdline \"y\"";
+        Assert.Equal([123, 124], EarlyOomLogParser.Parse(full).Select(k => k.Pid));
+        // Another process, and later.
+        var other = $"{P}{Kill}, cmdline \"x\"\n{P.Replace("earlyoom[9]", "systemd[1]")}Stopping\n{P.Replace(":00+", ":05+")}{second}, cmdline \"y\"";
+        Assert.Equal($"{Kill}\nStopping\n{second}", EarlyOomLogParser.LastLines(other, 10));
+        Assert.Equal([123, 124], EarlyOomLogParser.Parse(other).Select(k => k.Pid));
+    }
+
     [Fact]
     public void LastLines_keeps_last_n_and_strips_prefix()
     {
