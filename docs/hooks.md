@@ -9,12 +9,13 @@ the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `
 the file named by `SYSMON_TOKEN_FILE`) for `health` (and, after a tool, sometimes `earlyoom`), and prints one JSON object
 or nothing.
 
-- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), said once until the status changes,
-  because it stays in the agent's context; `SYSMON_HOOK_REPEAT_S` turns on reminders. Only tools that can start work get it: the
+- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), said once until the status changes
+  or a new kind of problem joins it (memory, IO, disk, CPU, watched cgroup), because it stays in the agent's context; `SYSMON_HOOK_REPEAT_S` turns on reminders. Only tools that can start work get it: the
   shell and subagents (`Bash`, `Agent`, `Task`; `bash`, `shell`, `task` for Copilot).
 - The state behind "repeated" and "not reported yet" is one small file per client **session** under
   `$XDG_RUNTIME_DIR/sysmon-hook/` (the hashed `session_id` of Claude Code, `sessionId` of Copilot CLI if it sends one), so
-  parallel sessions each get the warning and the kill explanation. Without a session id the runs of a client share one file.
+  parallel sessions each get the warning and the kill explanation. A subagent of Claude Code (`agent_id`) has its own context and so
+  its own file. Without a session id the runs of a client share one file.
   Files untouched for 2 days are removed.
 - `critical`: a shell command that **starts** something heavy is denied with the reasons; any other shell command gets the
   context text. The default covers `make`, `ninja`, `cargo`, `go build/test`, `dotnet build/test/publish`,

@@ -108,6 +108,8 @@ public sealed class ContextSizeTests : IDisposable
         Assert.Equal(["containers_total", "containers"], Names(p));
         var rows = p.GetProperty("containers").EnumerateArray().ToArray();
         Assert.Equal("java", rows[0].GetProperty("main_process").GetString());
+        Assert.Equal(1024.0, rows[0].GetProperty("memory_anon_mib").GetDouble());
+        Assert.False(rows[1].TryGetProperty("memory_anon_mib", out _)); // no memory.stat
         Assert.False(rows[0].TryGetProperty("memory_max_mib", out _)); // unlimited
         Assert.False(rows[0].TryGetProperty("kind", out _));
         Assert.Equal(1024.0, rows[1].GetProperty("memory_max_mib").GetDouble());

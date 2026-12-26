@@ -19,7 +19,7 @@ public sealed class ContainersTool(
     public string Description => "Memory, CPU and OOM kills per container. Rows have ids, not names: match them with `docker ps --no-trunc`.";
 
     public string Details =>
-        "By default each row has id, main_process, memory_current_mib, memory_max_mib, cpu_pct (with sort=io also the io rates), oom_kills if any and kind if it is not a container; unknown values and an unlimited memory_max_mib are left out. detail=true returns every field described here. "
+        "By default each row has id, main_process, memory_current_mib (with page cache), memory_anon_mib (the processes' own memory: judge by this one), memory_max_mib, cpu_pct (with sort=io also the io rates), oom_kills if any and kind if it is not a container; unknown values and an unlimited memory_max_mib are left out. detail=true returns every field described here. "
         + "Per-container memory, CPU, IO, pids and pressure read from cgroup v2 files only (no Docker socket), sorted by current memory (or by sort=cpu or io rate). "
         + "Container names are not available: match the 12-char id with `docker ps --no-trunc` (it is a prefix of the full id). "
         + "Rootless Docker and Podman containers (under user@<uid>.service) are found too. "

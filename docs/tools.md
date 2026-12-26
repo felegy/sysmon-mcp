@@ -14,7 +14,7 @@ the names are the same in both forms, and an output schema only requires the fie
 | Tool | Default result |
 |---|---|
 | `health` (also the `sysmon://health` resource) | `status`, `reasons`, `notes`, `memory` (`ram_available_mib`, `ram_available_pct`, `swap_free_pct`), `last_kill_at`, `watched` (`name`, `working_set_mib`, `pct_of_limit` of the cgroups that exist) |
-| `containers` | `containers_total`, `note` and per row `id`, `kind` (unless `container`), `main_process`, `memory_current_mib`, `memory_max_mib` (missing: unlimited or unknown), `cpu_pct`, `oom_kills` (if any), and with `sort: "io"` the IO rates |
+| `containers` | `containers_total`, `note` and per row `id`, `kind` (unless `container`), `main_process`, `memory_current_mib`, `memory_anon_mib` (without the page cache), `memory_max_mib` (missing: unlimited or unknown), `cpu_pct`, `oom_kills` (if any), and with `sort: "io"` the IO rates |
 | `events` | per event `at`, `kind`, `from`, `to`, `reasons`, the main fields of `kill` and `service`, and `snapshot` with `ram_available_pct` and `swap_free_pct`; `persistent` only when `false`, `dropped_total` only when not 0 |
 
 `--check` always prints every field of `health`.

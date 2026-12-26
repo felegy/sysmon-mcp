@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using SysMon.Metrics;
+using SysMon.Monitor;
 
 namespace SysMon.Hooks;
 
@@ -91,18 +92,22 @@ public static class HookDecider
             if (evt == contextEvent && CanStartWork(client, input.ToolName))
             {
                 var changed = state.LastStatus != health.Status;
+                // A new kind of problem under the same status is news too: a lasting disk warning must not hide a memory one.
+                // Topics add up until the status changes, so a value bouncing around its threshold is not said each time.
+                var topics = Topics(health);
+                var said = changed ? HookTopics.None : state.Topics;
                 var due = state.LastInjectedAt is not { } at || now - at >= settings.Repeat || now < at;
-                if (changed || due)
+                if (changed || due || (topics & ~said) != 0)
                 {
                     parts.Add(ContextText(health));
-                    next = next with { LastStatus = health.Status, LastInjectedAt = now };
+                    next = next with { LastStatus = health.Status, LastInjectedAt = now, Topics = said | topics };
                 }
             }
         }
         else if (health is { Status: "ok" } && state.LastStatus is not null)
         {
             // Recovered: the next warn is a status change again.
-            next = next with { LastStatus = null, LastInjectedAt = null };
+            next = next with { LastStatus = null, LastInjectedAt = null, Topics = HookTopics.None };
         }
 
         if (evt == HookEvent.PostToolUse && kills is not null)
@@ -116,6 +121,29 @@ public static class HookDecider
         }
 
         return new HookDecision(parts.Count == 0 ? null : new HookOutput(false, Clip(string.Join(' ', parts))), next);
+    }
+
+    /// <summary>
+    /// The topics of the advice lines; the other reasons carry changing figures. Up to 0.9.0 the memory advice went on after
+    /// a semicolon. An advice this version does not know gives no topic, so then only the status counts.
+    /// </summary>
+    internal static HookTopics Topics(HookHealth h)
+    {
+        var topics = HookTopics.None;
+        foreach (var r in h.Reasons)
+        {
+            topics |= r switch
+            {
+                HealthAssessor.Advice or HealthAssessor.RamDropAdvice => HookTopics.Memory,
+                HealthAssessor.IoAdvice => HookTopics.Io,
+                HealthAssessor.DiskAdvice => HookTopics.Disk,
+                HealthAssessor.CpuAdvice => HookTopics.Cpu,
+                HealthAssessor.SliceAdvice => HookTopics.Cgroup,
+                _ => r.StartsWith(HealthAssessor.Advice + ";", StringComparison.Ordinal) ? HookTopics.Memory : HookTopics.None,
+            };
+        }
+
+        return topics;
     }
 
     private static string ContextText(HookHealth h) => $"sysmon: host health is {h.Status}: {Reasons(h)}.";

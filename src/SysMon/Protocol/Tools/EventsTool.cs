@@ -20,7 +20,7 @@ public sealed class EventsTool(EventStore store) : ITool
         + "the top 5 processes by RSS and the top 5 containers by memory with their CPU and IO rates, and the watched cgroups (SYSMON_WATCH_CGROUPS: name, working_set_mib, pct_of_limit). Command lines and environments are never stored. "
         + "Events are kept for retention_s (48 h) and, when persistent is true, survive a restart of the service; with persistent false they are in memory only. "
         + "At most 60 events per minute are recorded; dropped counts the ones discarded just before an event and dropped_total all of them. "
-        + "Arguments: window_s (look-back, default 86400, at most the retention), kind (status, kill, service or all) limit (default 10, at most 500) and detail.";
+        + "Arguments: window_s (look-back, default 86400, at most the retention), kind (status, kill, service or all), limit (default 10, at most 500) and detail.";
 
     public string InputSchema => Schemas.EventsInput;
 

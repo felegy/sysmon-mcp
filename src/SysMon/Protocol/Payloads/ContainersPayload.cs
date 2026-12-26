@@ -82,6 +82,8 @@ public static class ContainersPayload
             if (c.Kind != "container") w.WriteString("kind", c.Kind);
             PayloadUtil.KnownString(w, "main_process", c.MainProcess);
             PayloadUtil.KnownNumber(w, "memory_current_mib", MiB(c.MemoryCurrentBytes));
+            // Without it a container full of reclaimable page cache looks as if it were at its limit.
+            PayloadUtil.KnownNumber(w, "memory_anon_mib", MiB(c.MemoryAnonBytes));
             PayloadUtil.KnownNumber(w, "memory_max_mib", MiB(c.MemoryMaxBytes));
             PayloadUtil.KnownNumber(w, "cpu_pct", rate?.CpuPct);
             if (sort == "io")
