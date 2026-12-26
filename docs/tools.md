@@ -1,6 +1,6 @@
 # Tools and event history
 
-Every tool of the server and its fields. Overview: [README](../README.md#connect-your-agent).
+Every tool of the server and its fields. Overview: [README](../README.md#tools).
 
 ## Tool reference
 

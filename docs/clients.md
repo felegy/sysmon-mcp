@@ -24,7 +24,7 @@ has an option for a Unix socket.
 stdio (the client starts its own copy of the binary, so no service is needed, and `peaks` only covers that session):
 
 ```bash
-claude mcp add sysmon -- /opt/sysmon/sysmon-mcp
+claude mcp add sysmon -- /usr/local/bin/sysmon-mcp
 claude mcp add sysmon -- docker run -i --rm sysmon-mcp
 ```
 
@@ -44,7 +44,7 @@ For Claude Code add `--scope user` to have the server in all projects.
 
 ### Why hooks and guidance
 
-The README has a short [guidance text](../README.md#agent-guidance) for `AGENTS.md` or `CLAUDE.md`. The tool it names is `health`
+The README has a short [guidance text](../README.md#tell-the-agent-when-to-ask) for `AGENTS.md` or `CLAUDE.md`. The tool it names is `health`
 on the server `sysmon`. The server sends the same advice in its `instructions` field.
 None of Claude Code, Copilot CLI and Codex CLI opens a push stream (see [below](#observed-client-behavior)), so the primary channel
 is the [client hooks](hooks.md#client-hooks---hook) on Claude Code and Copilot CLI, which put the status into the agent's context
@@ -66,7 +66,7 @@ Claude Code calls `server/discover`, `tools/list` and `resources/list` at start,
 start, then `tools/call`; it does not list resources. Codex CLI sends `initialize` (version `2025-06-18`),
 `notifications/initialized`, `tools/list` and `tools/call`, all in the legacy era, which makes it the live test of the
 legacy path. Because none of the three clients subscribes, push alone reaches no agent. The
-[client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#agent-guidance) as the
+[client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#tell-the-agent-when-to-ask) as the
 fallback.
 
 ### What reaches the model

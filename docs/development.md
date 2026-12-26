@@ -87,5 +87,5 @@ Dockerfile                      chiseled Ubuntu 24.04 image
   tests on x64 and arm64 and smoke-tests the container image and the Kairos bundle.
 - A release is a `vX.Y.Z` tag on `main`; it must match the version in
   [`src/SysMon/SysMon.csproj`](../src/SysMon/SysMon.csproj). CI then attaches the binaries and `SHA256SUMS` and pushes both images.
-- With the version also change the pinned versions in the README, [`docs/deployment.md`](deployment.md) and
+- With the version also change the pinned versions in the [README](../README.md) (tarball, bundle and container image), [`docs/deployment.md`](deployment.md) and
   [`deploy/kairos-bundle/README.md`](../deploy/kairos-bundle/README.md).
