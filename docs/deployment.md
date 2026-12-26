@@ -1,6 +1,6 @@
 # Deployment
 
-The container image, the systemd service and Kairos. Overview: [README](../README.md#deployment).
+The container image, the systemd service and Kairos. Overview: [README](../README.md#install).
 
 ## Container image
 
@@ -59,9 +59,9 @@ Files: [`deploy/systemd/sysmon-mcp.service`](../deploy/systemd/sysmon-mcp.servic
 Install:
 
 ```bash
-sudo install -d -m 0755 -o root -g root /opt/sysmon
-sudo install -m 0755 -o root -g root sysmon-mcp /opt/sysmon/sysmon-mcp
-sudo install -m 0644 deploy/systemd/sysmon-mcp.service /etc/systemd/system/sysmon-mcp.service
+sudo install -m 0755 -o root -g root sysmon-mcp /usr/local/bin/sysmon-mcp
+sed 's#/opt/sysmon/sysmon-mcp#/usr/local/bin/sysmon-mcp#' deploy/systemd/sysmon-mcp.service \
+  | sudo tee /etc/systemd/system/sysmon-mcp.service >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable --now sysmon-mcp
 ```
@@ -74,8 +74,8 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/claude-managed-settings.jso
 sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/github-copilot/policy.d/sysmon-mcp.json
 ```
 
-The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`; with the `/opt/sysmon` path above, edit the command in
-both files.
+The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`. The unit file in the repo has
+`/opt/sysmon/sysmon-mcp`, so the `sed` above changes that path.
 
 Verify:
 
@@ -85,7 +85,7 @@ journalctl -u sysmon-mcp -n 20 -o cat
 curl -s -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: server/discover' \
   -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}' \
   http://127.0.0.1:8765/mcp
-/opt/sysmon/sysmon-mcp --check
+/usr/local/bin/sysmon-mcp --check
 ```
 
 **State.** `StateDirectory=sysmon-mcp` (mode 0700) gives the service a writable directory for the [event history](tools.md#event-history),
