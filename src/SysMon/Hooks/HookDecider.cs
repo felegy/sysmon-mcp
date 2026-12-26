@@ -26,6 +26,11 @@ public static class HookDecider
         ? tool == "Bash"
         : tool.Equals("bash", StringComparison.OrdinalIgnoreCase) || tool.Equals("shell", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The tools that can start heavy work, a shell or a subagent: only there a warning is worth the context
+    /// it takes. An unknown tool (unreadable input) counts too.</summary>
+    public static bool CanStartWork(HookClientKind client, string? tool) => tool is null || IsShellTool(client, tool)
+        || (client == HookClientKind.Claude ? tool is "Agent" or "Task" : string.Equals(tool, "task", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// Whether the command runs something heavy. The command line is cut into its simple commands
     /// (<see cref="ShellCommandSegments"/>); the default pattern must match at the start of one (so
@@ -83,7 +88,7 @@ public static class HookDecider
                 return new HookDecision(new HookOutput(true, Clip(DenyText(health))), state with { LastNonOkAt = now });
             }
 
-            if (evt == contextEvent)
+            if (evt == contextEvent && CanStartWork(client, input.ToolName))
             {
                 var changed = state.LastStatus != health.Status;
                 var due = state.LastInjectedAt is not { } at || now - at >= settings.Repeat || now < at;

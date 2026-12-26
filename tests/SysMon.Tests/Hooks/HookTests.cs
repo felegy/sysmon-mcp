@@ -308,7 +308,9 @@ public class HookHeavyTests
         Assert.Equal(1000, d.TimeoutMs);
         Assert.Equal(1000, HookSettings.DefaultTimeoutMs);
         Assert.Equal(2000, d.EarlyOomTimeoutMs);
-        Assert.Equal(TimeSpan.FromSeconds(120), d.Repeat);
+        Assert.Equal(HookSettings.NoRepeat, d.Repeat);
+        Assert.Equal(HookSettings.NoRepeat, HookSettings.Load(n => n == "SYSMON_HOOK_REPEAT_S" ? "x" : null).Repeat);
+        Assert.Equal(TimeSpan.Zero, HookSettings.Load(n => n == "SYSMON_HOOK_REPEAT_S" ? "0" : null).Repeat);
         var s = HookSettings.Load(n => n switch { "SYSMON_HOOK_TIMEOUT_MS" => "500", "SYSMON_HOOK_REPEAT_S" => "5", _ => null });
         Assert.Equal(500, s.TimeoutMs);
         Assert.Equal(TimeSpan.FromSeconds(5), s.Repeat);
@@ -539,6 +541,39 @@ public class HookDeciderTests
         Assert.NotNull(D(HookClientKind.Copilot, HookEvent.PostToolUse, Ls, Warn).Output);
     }
 
+    [Theory]
+    [InlineData(HookClientKind.Claude, "Bash", true)]
+    [InlineData(HookClientKind.Claude, "Agent", true)]
+    [InlineData(HookClientKind.Claude, "Task", true)]
+    [InlineData(HookClientKind.Claude, "Read", false)]
+    [InlineData(HookClientKind.Claude, null, true)] // unreadable input: better one line too many
+    [InlineData(HookClientKind.Copilot, "bash", true)]
+    [InlineData(HookClientKind.Copilot, "task", true)]
+    [InlineData(HookClientKind.Copilot, "view", false)]
+    public void Only_tools_that_can_start_work_get_the_context(HookClientKind client, string? tool, bool expected)
+    {
+        var evt = client == HookClientKind.Claude ? HookEvent.PreToolUse : HookEvent.PostToolUse;
+        var d = D(client, evt, new HookInput(null, tool, null), Warn);
+        Assert.Equal(expected, d.Output is not null);
+        // A tool that got nothing does not use up the warning.
+        if (!expected) Assert.NotNull(D(client, evt, Ls with { ToolName = "bash" == tool ? tool : client == HookClientKind.Claude ? "Bash" : "bash" }, Warn, d.State).Output);
+    }
+
+    [Fact]
+    public void By_default_an_unchanged_status_is_said_once()
+    {
+        var settings = HookSettings.Load(_ => null);
+        HookDecision Run(HookHealth h, HookState st, double hours) =>
+            HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, h, null, st, T0.AddHours(hours), settings);
+        var first = Run(Warn, HookState.Empty, 0);
+        Assert.NotNull(first.Output);
+        Assert.Null(Run(Warn, first.State, 10).Output);
+        var worse = Run(Crit, first.State, 11);
+        Assert.NotNull(worse.Output);
+        Assert.NotNull(Run(Warn, worse.State, 12).Output);
+        Assert.NotNull(Run(Warn, Run(Ok, first.State, 13).State, 14).Output);
+    }
+
     [Fact]
     public void Warn_is_throttled_until_the_status_changes_or_the_repeat_time_passes()
     {
@@ -551,7 +586,9 @@ public class HookDeciderTests
         Assert.Equal(first.State, soon.State with { LastNonOkAt = first.State.LastNonOkAt });
         Assert.Equal(T0.AddSeconds(119), soon.State.LastNonOkAt);
 
-        var later = D(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, first.State, T0.AddSeconds(120));
+        var repeating = S with { Repeat = TimeSpan.FromSeconds(120) };
+        Assert.Null(HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, null, first.State, T0.AddSeconds(119), repeating).Output);
+        var later = HookDecider.Decide(HookClientKind.Claude, HookEvent.PreToolUse, Ls, Warn, null, first.State, T0.AddSeconds(120), repeating);
         Assert.NotNull(later.Output);
         Assert.Equal(T0.AddSeconds(120), later.State.LastInjectedAt);
 
@@ -603,7 +640,7 @@ public class HookDeciderTests
     [Fact]
     public void Critical_heavy_command_in_a_non_shell_tool_or_on_warn_is_not_denied()
     {
-        Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, new HookInput(null, "Write", "docker run x"), Crit).Output!.Deny);
+        Assert.Null(D(HookClientKind.Claude, HookEvent.PreToolUse, new HookInput(null, "Write", "docker run x"), Crit).Output);
         Assert.False(D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Warn).Output!.Deny);
     }
 
@@ -1184,7 +1221,7 @@ public sealed class HookCommandTests : IDisposable
             : FakeHookServer.Ok($$"""{"status":"warn","reasons":["r"],"last_kill_at":"{{kill}}"}"""));
         foreach (var session in new[] { "a", "b" })
         {
-            var pre = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}""";
+            var pre = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
             var post = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
             Assert.Contains("warn", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
             Assert.Equal("", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);

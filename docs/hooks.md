@@ -9,13 +9,14 @@ the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `
 the file named by `SYSMON_TOKEN_FILE`) for `health` (and, after a tool, sometimes `earlyoom`), and prints one JSON object
 or nothing.
 
-- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), repeated only when the status
-  changes or after `SYSMON_HOOK_REPEAT_S` seconds (default 120).
+- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), said once until the status changes,
+  because it stays in the agent's context; `SYSMON_HOOK_REPEAT_S` turns on reminders. Only tools that can start work get it: the
+  shell and subagents (`Bash`, `Agent`, `Task`; `bash`, `shell`, `task` for Copilot).
 - The state behind "repeated" and "not reported yet" is one small file per client **session** under
   `$XDG_RUNTIME_DIR/sysmon-hook/` (the hashed `session_id` of Claude Code, `sessionId` of Copilot CLI if it sends one), so
   parallel sessions each get the warning and the kill explanation. Without a session id the runs of a client share one file.
   Files untouched for 2 days are removed.
-- `critical`: a shell command that **starts** something heavy is denied with the reasons; any other tool or command gets the
+- `critical`: a shell command that **starts** something heavy is denied with the reasons; any other shell command gets the
   context text. The default covers `make`, `ninja`, `cargo`, `go build/test`, `dotnet build/test/publish`,
   `npm`/`bun ci/install/test/run`, `pnpm`, `yarn`, `pytest`, `tox`, `jest`, `vitest`, `mvn`, `gradle` (also `./mvnw`,
   `./gradlew`), also behind `uv run`, `poetry run`, `npx`, `python -m` and the like.
@@ -58,7 +59,7 @@ or nothing.
 |---|---|---|
 | `SYSMON_HOOK_TIMEOUT_MS` | `1000` | Deadline of the `health` call (connect, send and receive together). Normal calls take about 10 ms; the default only matters when the service is slow, as it can be under heavy memory pressure (it exceeded the earlier 300 ms in 3 of about 30 samples at `critical`). |
 | `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal lookup). |
-| `SYSMON_HOOK_REPEAT_S` | `120` | How long a repeated `warn` is held back; `0` repeats every time. |
+| `SYSMON_HOOK_REPEAT_S` | unset: no repeat | Repeats the text of an unchanged status after this many seconds, for example in very long sessions whose context gets summarized; `0` repeats every time. |
 | `SYSMON_HOOK_HEAVY` | built-in regex | Which shell commands a `critical` status denies. A custom pattern is applied **unanchored to each simple command** (after the segment split and with assignments and wrappers stripped, see above), not to the whole line and not only at its start: anchor it with `^` if it must match the program name (`^(docker|zip)\b`). A pattern that does not compile falls back to the default. |
 | `SYSMON_TOKEN_FILE` | unset | File holding the bearer token (at most 4 KiB). |
 

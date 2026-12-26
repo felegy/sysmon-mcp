@@ -46,14 +46,16 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
 
     /// <summary>The earlyoom tool reads the journal (about 0.4 s), so it gets its own, longer deadline.</summary>
     public const int DefaultEarlyOomTimeoutMs = 2000;
-    public const int DefaultRepeatSeconds = 120;
+
+    /// <summary>Without SYSMON_HOOK_REPEAT_S an unchanged status is not repeated: what was said stays in the agent's context.</summary>
+    public static readonly TimeSpan NoRepeat = TimeSpan.MaxValue;
 
     public static HookSettings Load(Func<string, string?> getenv)
     {
         var heavy = getenv("SYSMON_HOOK_HEAVY");
         return new HookSettings(
             CompileHeavy(heavy),
-            TimeSpan.FromSeconds(PositiveInt(getenv("SYSMON_HOOK_REPEAT_S"), DefaultRepeatSeconds, allowZero: true)),
+            PositiveInt(getenv("SYSMON_HOOK_REPEAT_S"), -1, allowZero: true) is var repeat and >= 0 ? TimeSpan.FromSeconds(repeat) : NoRepeat,
             PositiveInt(getenv("SYSMON_HOOK_TIMEOUT_MS"), DefaultTimeoutMs, allowZero: false),
             PositiveInt(getenv("SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"), DefaultEarlyOomTimeoutMs, allowZero: false));
     }

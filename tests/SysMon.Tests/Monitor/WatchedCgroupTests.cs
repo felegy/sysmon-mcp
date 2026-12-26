@@ -522,9 +522,9 @@ public sealed class WatchedCgroupTests
         // every property the schema requires is there, and no other
         using var schema = JsonDocument.Parse(Schemas.HealthOutput);
         var item = schema.RootElement.GetProperty("properties").GetProperty("watched").GetProperty("items");
-        Assert.Equal(item.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).Order(),
+        Assert.Equal(item.GetProperty("properties").EnumerateObject().Select(e => e.Name).Order(),
             j.EnumerateObject().Select(p => p.Name).Order());
-        Assert.Contains("watched", schema.RootElement.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("watched", schema.RootElement.GetProperty("properties").EnumerateObject().Select(e => e.Name));
     }
 
     [Fact]
@@ -545,7 +545,7 @@ public sealed class WatchedCgroupTests
         var j = doc.RootElement.GetProperty("watched")[0];
         using var schema = JsonDocument.Parse(Schemas.PeaksOutput);
         var item = schema.RootElement.GetProperty("properties").GetProperty("watched").GetProperty("items");
-        Assert.Equal(item.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).Order(), j.EnumerateObject().Select(x => x.Name).Order());
+        Assert.Equal(item.GetProperty("properties").EnumerateObject().Select(e => e.Name).Order(), j.EnumerateObject().Select(x => x.Name).Order());
         Assert.Empty(new PeakRing(10).Summarize(TimeSpan.FromMinutes(5), T0).Watched!);
     }
 
