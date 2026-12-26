@@ -14,7 +14,7 @@ public sealed class EarlyOomTool(MetricsReader reader, EarlyOomReader earlyOom) 
 
     public string Details =>
         "Whether the earlyoom service is active, the kernel's lifetime OOM kill counter (kernel_oom_kill_total, since boot), "
-        + "the last 10 earlyoom log lines (recent_log) and the earlyoom kills parsed from the last 50 journal lines "
+        + "the last 10 earlyoom log lines (recent_log, without the command line of the victim) and the earlyoom kills parsed from the last 50 journal lines "
         + "(kills, oldest first, at most 20; kills_in_log counts them). kills covers only the lines the journal returned, "
         + "so older kills are missing; use kernel_oom_kill_total for the total. "
         + "kills also lists the kills of the kernel OOM killer (killer kernel, read from the kernel journal; killer earlyoom otherwise): "

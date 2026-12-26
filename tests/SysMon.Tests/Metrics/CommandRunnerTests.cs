@@ -17,6 +17,33 @@ public class CommandRunnerTests
     }
 
     [Fact]
+    public void Programs_are_found_in_system_directories_only()
+    {
+        Assert.Contains(Path.GetDirectoryName(SystemCommand.Resolve("sh")), SystemCommand.Directories);
+        Assert.Equal("/opt/x", SystemCommand.Resolve("/opt/x"));
+        Assert.Throws<ArgumentException>(() => SystemCommand.Resolve("./journalctl"));
+
+        // .NET would find this one next to the executable, like one in the current directory.
+        var planted = Path.Combine(AppContext.BaseDirectory, "sysmon-test-planted");
+        File.WriteAllText(planted, "#!/bin/sh\necho planted\n");
+        File.SetUnixFileMode(planted, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var r = new CommandRunner().Run("sysmon-test-planted", [], Timeout);
+            Assert.True(r.NotRun);
+            Assert.Contains("No such file or directory", r.Output);
+        }
+        finally
+        {
+            File.Delete(planted);
+        }
+    }
+
+    [Fact]
+    public void Children_work_in_the_root_directory() =>
+        Assert.Equal("/", new CommandRunner().Run("sh", ["-c", "pwd"], Timeout).Output);
+
+    [Fact]
     public void Stderr_is_reported_separately_even_when_stdout_has_text()
     {
         var r = new CommandRunner().Run("sh", ["-c", "echo out; echo err >&2"], Timeout);
@@ -25,9 +52,9 @@ public class CommandRunnerTests
     }
 
     [Fact]
-    public void ScrubEnvironment_removes_only_the_service_manager_variables()
+    public void ScrubEnvironment_removes_only_the_service_manager_variables_and_the_token()
     {
-        var env = new Dictionary<string, string?> { ["PATH"] = "/usr/bin", ["HOME"] = "/root", ["LANG"] = "C" };
+        var env = new Dictionary<string, string?> { ["PATH"] = "/usr/bin", ["HOME"] = "/root", ["LANG"] = "C", ["SYSMON_TOKEN"] = "t" };
         foreach (var name in CommandRunner.ServiceManagerVariables) env[name] = "x";
         CommandRunner.ScrubEnvironment(env);
         Assert.Equal(["HOME", "LANG", "PATH"], env.Keys.Order(StringComparer.Ordinal));

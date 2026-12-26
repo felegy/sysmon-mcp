@@ -4,7 +4,7 @@ How a health warning reaches Claude Code and Copilot CLI. Overview: [README](../
 
 ## Client hooks (`--hook`)
 
-`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` is a one-shot for a client's tool-call hooks. It reads
+`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use> [--config FILE]` is a one-shot for a client's tool-call hooks. It reads
 the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `tcp://127.0.0.1:8765`; `SYSMON_TOKEN`, or
 the file named by `SYSMON_TOKEN_FILE`) for `health` (and, after a tool, sometimes `earlyoom`), and prints one JSON object
 or nothing.
@@ -56,12 +56,30 @@ or nothing.
   always** (Copilot fails closed on a non-zero preToolUse exit). The `earlyoom` call has its own budget; if it times out or
   fails, the rest of the post hook (for example Copilot's warn context) is still printed and one line goes to stderr.
 
+### Settings
+
+The installed hooks run with `--config /etc/sysmon-mcp-hook.env`. The settings then come **only from that file**, never from the
+environment, because a project can set the environment of the client (`env` in `.claude/settings.json`) and could otherwise
+redirect the hook to another server or turn its refusals off.
+
+- The file holds `NAME=value` lines and `#` comments. Without the file the defaults apply.
+- It must belong to root and be writable only by root, or the hook refuses it (and fails open). Keep the token out of it: it
+  names the token file in `SYSMON_TOKEN_FILE`.
+- Without `--config` (a hook of your own) the variables come from the environment. Then `SYSMON_LISTEN` must be a loopback
+  address or a Unix socket.
+- Over loopback TCP the hook talks only to a listener of root, a system user, a systemd dynamic user or its own user. If another
+  ordinary user runs your service, use the Unix socket variant.
+
+This guards against a careless or malicious project, not against everything that controls the client: the hook runs as the agent
+user, in an environment that user can change.
+
 | Hook variable | Default | Meaning |
 |---|---|---|
 | `SYSMON_HOOK_TIMEOUT_MS` | `1000` | Deadline of the `health` call (connect, send and receive together). Normal calls take about 10 ms; the default only matters when the service is slow, as it can be under heavy memory pressure (it exceeded the earlier 300 ms in 3 of about 30 samples at `critical`). |
 | `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal lookup). |
 | `SYSMON_HOOK_REPEAT_S` | unset: no repeat | Repeats the text of an unchanged status after this many seconds, for example in very long sessions whose context gets summarized; `0` repeats every time. |
 | `SYSMON_HOOK_HEAVY` | built-in regex | Which shell commands a `critical` status denies. A custom pattern is applied **unanchored to each simple command** (after the segment split and with assignments and wrappers stripped, see above), not to the whole line and not only at its start: anchor it with `^` if it must match the program name (`^(docker|zip)\b`). A pattern that does not compile falls back to the default. |
+| `SYSMON_LISTEN` | `tcp://127.0.0.1:8765` | Address of the service. |
 | `SYSMON_TOKEN_FILE` | unset | File holding the bearer token (at most 4 KiB). |
 
 The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation. It was
@@ -86,21 +104,21 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/gi
   `/etc/claude-code/managed-settings.d/*.json` (merged alphabetically); a user's `disableAllHooks` cannot switch managed
   hooks off. The config hooks `PreToolUse`, `PostToolUse` and `PostToolUseFailure` for every tool (`matcher` `*`).
 - **Copilot CLI** loads policy hooks from `/etc/github-copilot/policy.d/*.json`; each file must be owned by root and not be
-  group- or world-writable. They cannot be disabled. The config hooks `preToolUse` and `postToolUse`.
+  group- or world-writable. A user cannot disable them. The config hooks `preToolUse` and `postToolUse`.
 - The binary must be at `/usr/local/bin/sysmon-mcp`; change the path in both files otherwise. The files install the hooks
   for every user of the machine.
 
 **Token.** The files are world-readable, so they never contain a token. If the service has a token, put the same token
-alone into a file the agent user can read but not change, for example `/usr/local/etc/sysmon-mcp-hook.token`
-(`root:<agent group>`, mode 0640), and give the hook the path in `SYSMON_TOKEN_FILE`: for Claude Code with an env prefix in
-the command string (the command runs in a shell), for Copilot CLI in the `env` field:
+alone into a file the agent user can read but not change, and name it in the settings file:
 
-```json
-{ "type": "command", "command": "SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token /usr/local/bin/sysmon-mcp --hook claude pre-tool-use", "timeout": 5 }
-{ "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use", "env": { "SYSMON_TOKEN_FILE": "/usr/local/etc/sysmon-mcp-hook.token" }, "timeoutSec": 5 }
+```bash
+sudo install -m 0640 -o root -g <agent group> /dev/stdin /usr/local/etc/sysmon-mcp-hook.token   # paste the token, then Ctrl-D
+echo 'SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token' | sudo tee /etc/sysmon-mcp-hook.env >/dev/null
 ```
 
-Set it only if the file exists: a `SYSMON_TOKEN_FILE` that cannot be read makes the hook fail (fail open: no context, exit
-0). The same way, pass `SYSMON_LISTEN` if the service listens elsewhere than `tcp://127.0.0.1:8765`. The service itself
-never reads `SYSMON_TOKEN_FILE`. On Kairos the bundle does all of this at boot, opt-in: see
-[Kairos](deployment.md#kairos-immutable-os).
+Name the file only if it exists: a `SYSMON_TOKEN_FILE` that cannot be read makes the hook fail (fail open: no context, exit
+0). If the service listens elsewhere than `tcp://127.0.0.1:8765`, add a `SYSMON_LISTEN=` line. The service itself never reads
+this file. On Kairos the bundle does all of this at boot, opt-in: see [Kairos](deployment.md#kairos-immutable-os).
+
+**Upgrading from 0.10.0 or earlier.** Install the new binary first, then both config files again: the old ones have no `--config` and
+read the environment. Settings you had put into the commands or the `env` field go into `/etc/sysmon-mcp-hook.env`.

@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # The base images are pinned by digest. Both Dockerfiles share their build stage, so they are updated together.
+  - package-ecosystem: docker
+    directories: ["/", "/deploy/kairos-bundle"]
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

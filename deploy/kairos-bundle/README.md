@@ -84,22 +84,23 @@ boot step of the yip file installs them when `/usr/local/etc/sysmon-mcp.env` has
 SYSMON_HOOKS=1
 ```
 
-(only that exact line; the step reads the env file with `grep` for it and for the `SYSMON_LISTEN` line, nothing else, and
-never prints it). At that boot it writes, as root:root 0644 (directories 0755):
+(only that exact line; the step reads the env file with `grep` for it and for the `SYSMON_LISTEN` and `SYSMON_HOOK_*` lines,
+nothing else). At that boot it writes, as root:root 0644 (directories 0755):
 
-- `/etc/claude-code/managed-settings.d/50-sysmon-mcp.json` (Claude Code managed settings: the agent user cannot disable them),
-- `/etc/github-copilot/policy.d/sysmon-mcp.json` (Copilot CLI policy hooks: root-owned, not group- or world-writable, cannot be disabled).
+- `/etc/claude-code/managed-settings.d/50-sysmon-mcp.json` (Claude Code managed settings: a user cannot disable them),
+- `/etc/github-copilot/policy.d/sysmon-mcp.json` (Copilot CLI policy hooks: root-owned, not group- or world-writable, a user cannot disable them),
+- `/etc/sysmon-mcp-hook.env` (the settings of the hooks, the only place they read them from; see the
+  [hooks guide](../../docs/hooks.md#settings)).
 
-`/etc` is rebuilt at every Kairos boot, so removing the line (or the bundle) and rebooting removes both files. The step
+`/etc` is rebuilt at every Kairos boot, so removing the line (or the bundle) and rebooting removes them. The step
 does not run in recovery mode.
 
 **Token.** The config files are world-readable and never contain a token. If the service uses `SYSMON_TOKEN`, put the
 same token alone into `/usr/local/etc/sysmon-mcp-hook.token` (owner root, group = the agents' group, mode 0640, for
 example `install -m 0640 -o root -g <agent group> /dev/stdin /usr/local/etc/sysmon-mcp-hook.token`). You create it; the
-bundle does not. If the file exists at boot, the step adds `SYSMON_TOKEN_FILE=<path>` to the Claude command and to the
-`env` field of the Copilot hooks; if it does not, nothing is added (a hook with a missing token file fails without
-context). A custom `SYSMON_LISTEN=` line in the env file is passed on the same way (plain address characters only,
-anything else is ignored). Create or change the token file before the reboot that installs the hooks.
+bundle does not. If the file exists at boot, the step writes its path as `SYSMON_TOKEN_FILE` into `/etc/sysmon-mcp-hook.env`; if it
+does not, nothing is written (a hook with a missing token file fails without context). The `SYSMON_LISTEN=` and `SYSMON_HOOK_*=`
+lines of the env file are copied there too. Create or change the token file before the reboot that installs the hooks.
 
 ## Event history (persistent state)
 

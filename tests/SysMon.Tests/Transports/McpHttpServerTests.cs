@@ -314,19 +314,6 @@ public class McpHttpServerTests
         WriteTimeout = TimeSpan.FromSeconds(10),
         DrainTimeout = TimeSpan.FromSeconds(10),
     };
-
-    /// <summary>Sends discover until the server answers <paramref name="status"/> (or 10 s pass), so a test never races a sleep against the server's accept loop.</summary>
-    private static async Task<RawResponse> UntilStatusAsync(HttpHarness h, int status)
-    {
-        var until = DateTime.UtcNow.AddSeconds(10);
-        while (true)
-        {
-            var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
-            if (r.Status == status || DateTime.UtcNow > until) return r;
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-        }
-    }
-
     private static readonly string Discover = TestRig.ModernBody("server/discover");
 
     private static string ListenBody(string id = "1") =>
@@ -583,15 +570,60 @@ public class McpHttpServerTests
     }
 
     [Fact]
-    public async Task Connection_limit_answers_503_with_retry_after()
+    public async Task Idle_connections_at_the_limit_make_room_for_requests()
     {
         var options = Patient with { MaxConnections = 2, HeaderTimeout = TimeSpan.FromSeconds(30) };
         await using var h = HttpHarness.Start(false, options: options);
         using var a = await h.ConnectAsync();
         using var b = await h.ConnectAsync();
+        await a.SendAsync("POST /mcp HTTP/1.1\r\n");
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
+        await h.WaitForLogAsync("msg=\"connection dropped\"");
+    }
 
-        // The server may not have accepted both idle connections yet: ask until it answers 503 (no sleep to race).
-        var r = await UntilStatusAsync(h, 503);
+    [Fact]
+    public async Task Refused_connections_kept_open_make_room_for_requests()
+    {
+        await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 2 });
+        for (var i = 0; i < 5; i++)
+        {
+            using var a = await h.ConnectAsync();
+            using var b = await h.ConnectAsync();
+            foreach (var c in new[] { a, b })
+            {
+                await c.SendAsync("BAD\r\n\r\n");
+                await c.ReadUntilAsync("400");
+            }
+
+            Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
+        }
+
+        await h.WaitForLogAsync("msg=\"connection dropped\"");
+    }
+
+    [Fact]
+    public async Task A_second_server_cannot_share_the_port()
+    {
+        await using var first = HttpHarness.Start(false);
+        using var second = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        second.SetSocketOption(System.Net.Sockets.SocketOptionLevel.Socket, System.Net.Sockets.SocketOptionName.ReuseAddress, true);
+        var e = Assert.Throws<System.Net.Sockets.SocketException>(() => second.Bind(first.Server.LocalEndPoint!));
+        Assert.Equal(System.Net.Sockets.SocketError.AddressAlreadyInUse, e.SocketErrorCode);
+    }
+
+    [Fact]
+    public async Task Connection_limit_answers_503_with_retry_after()
+    {
+        // Two open streams: they have sent their request, so they are not dropped to make room.
+        var options = Patient with { MaxConnections = 2 };
+        await using var h = HttpHarness.Start(false, options: options);
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        foreach (var c in new[] { a, b }) await c.SendAsync("GET /mcp HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n");
+
+        foreach (var c in new[] { a, b }) await c.ReadUntilAsync("data:");
+        var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
         Assert.Equal(503, r.Status);
         Assert.Equal("1", r.Headers["Retry-After"]);
     }
@@ -609,21 +641,26 @@ public class McpHttpServerTests
             // Wait until the server has reserved the holder's body, with no other request in flight: a poll sent earlier
             // could take its few bytes first, and the holder's 1,000,000 would then be the request that is rejected.
             await h.WaitForBodyBytesInFlightAsync(1_000_000);
-            var r = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            var r = await h.SendAsync("POST", "/mcp", Pad(Discover, 20_000), HttpHarness.Modern("server/discover"));
             Assert.Equal(503, r.Status);
             Assert.Equal("1", r.Headers["Retry-After"]);
+            // A small body, like that of a hook, does not count and is served meanwhile.
+            Assert.Equal(200, (await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"))).Status);
         }
 
         // The holder left mid-body: its bytes are returned and requests are served again.
         await h.WaitForBodyBytesInFlightAsync(0);
-        var ok = await h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+        var ok = await h.SendAsync("POST", "/mcp", Pad(Discover, 20_000), HttpHarness.Modern("server/discover"));
         Assert.Equal(200, ok.Status);
     }
+
+    private static string Pad(string body, int length) =>
+        body.Replace("\"params\":{", "\"params\":{\"pad\":\"" + new string('x', length - body.Length) + "\",");
 
     [Fact]
     public async Task Listen_stream_does_not_keep_its_body_reserved()
     {
-        var body = ListenBody();
+        var body = Pad(ListenBody(), 20_000);
         var options = Patient with { MaxBodyBytesInFlight = 1_000_000 };
         await using var h = HttpHarness.Start(false, options: options);
         using var c = await h.ConnectAsync();
@@ -631,7 +668,7 @@ public class McpHttpServerTests
         await c.ReadUntilAsync("acknowledged");
 
         // With the listen's bytes still reserved this would not fit (budget 1,000,000 = one maximum body).
-        var big = Discover.Replace("\"params\":{", "\"params\":{\"pad\":\"" + new string('x', 999_000 - Discover.Length) + "\",");
+        var big = Pad(Discover, 999_000);
         Assert.InRange(big.Length, 990_000, 1_000_000);
         var r = await h.SendAsync("POST", "/mcp", big, HttpHarness.Modern("server/discover"));
         Assert.Equal(200, r.Status);

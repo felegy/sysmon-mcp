@@ -17,7 +17,8 @@ The Kairos bundle (the binary and a yip file, see [Kairos](#kairos-immutable-os)
 
 Two stages: `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` (clang and zlib preinstalled) builds the binary, and
 `mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
-no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. It runs as the non-root `app` user
+no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. Both are pinned by digest; Dependabot proposes
+the updates. It runs as the non-root `app` user
 (uid 1654). The image is about 26 MB. There is no `HEALTHCHECK` on purpose: `--check` exits 1 when the host is
 critical, which would mark a working container unhealthy.
 
@@ -334,9 +335,10 @@ directories (details in the bundle README).
 **Client hooks (opt-in).** The bundle also stores the two hook configs under `/usr/local/share/sysmon-mcp/hooks/`. If
 `/usr/local/etc/sysmon-mcp.env` has the line `SYSMON_HOOKS=1`, a second boot step (not in recovery mode) installs them as
 `/etc/claude-code/managed-settings.d/50-sysmon-mcp.json` and `/etc/github-copilot/policy.d/sysmon-mcp.json` (root:root 0644).
-`/etc` is rebuilt at every boot, so removing the line and rebooting removes them. The step reads only that line and the
-`SYSMON_LISTEN` line of the env file. If `/usr/local/etc/sysmon-mcp-hook.token` exists (you create it: owner root, group
-the agents' group, mode 0640, the same token as `SYSMON_TOKEN`), the step adds `SYSMON_TOKEN_FILE` to the hook commands.
+`/etc` is rebuilt at every boot, so removing the line and rebooting removes them. The step also writes the settings file of
+the hooks, `/etc/sysmon-mcp-hook.env`: the `SYSMON_LISTEN` and `SYSMON_HOOK_*` lines of the env file and, if
+`/usr/local/etc/sysmon-mcp-hook.token` exists (you create it: owner root, group the agents' group, mode 0640, the same token as
+`SYSMON_TOKEN`), its path as `SYSMON_TOKEN_FILE`. It reads nothing else from the env file.
 Details in the bundle README.
 
 Offline install, configuration (`/usr/local/etc/sysmon-mcp.env`), update and removal:

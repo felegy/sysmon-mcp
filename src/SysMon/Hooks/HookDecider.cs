@@ -153,7 +153,7 @@ public static class HookDecider
 
     private static string Reasons(HookHealth h)
     {
-        var text = string.Join("; ", h.Reasons.Select(r => r.Trim().TrimEnd('.')).Where(r => r.Length > 0));
+        var text = string.Join("; ", h.Reasons.Select(r => Printable(r).Trim().TrimEnd('.')).Where(r => r.Length > 0));
         return text.Length == 0 ? "no reason given" : text;
     }
 

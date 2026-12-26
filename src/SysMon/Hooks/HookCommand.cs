@@ -1,10 +1,12 @@
+using System.Globalization;
+using System.Net;
 using System.Text;
 using SysMon.Hosting;
 
 namespace SysMon.Hooks;
 
 /// <summary>
-/// <c>sysmon-mcp --hook &lt;claude|copilot&gt; &lt;pre-tool-use|post-tool-use&gt;</c>: reads the hook JSON from stdin, asks the
+/// <c>sysmon-mcp --hook &lt;claude|copilot&gt; &lt;pre-tool-use|post-tool-use&gt; [--config FILE]</c>: reads the hook JSON from stdin, asks the
 /// running service, and prints one JSON object or nothing. The exit code is always 0: Copilot fails closed on a
 /// non-zero preToolUse exit, so every failure (timeout, refused connection, bad reply, exception) fails open.
 /// </summary>
@@ -14,11 +16,18 @@ public static class HookCommand
     public const int MaxTokenFileBytes = 4096;
     private static readonly TimeSpan StdinTimeout = TimeSpan.FromSeconds(1);
 
-    public static bool TryParseArgs(string[] args, out HookClientKind client, out HookEvent evt)
+    public static bool TryParseArgs(string[] args, out HookClientKind client, out HookEvent evt, out string? configFile)
     {
         client = default;
         evt = default;
-        if (args.Length != 3 || args[0] != "--hook") return false;
+        configFile = null;
+        if (args.Length is not (3 or 5) || args[0] != "--hook") return false;
+        if (args.Length == 5)
+        {
+            if (args[3] != "--config" || !Path.IsPathRooted(args[4])) return false;
+            configFile = args[4];
+        }
+
         switch (args[1])
         {
             case "claude": client = HookClientKind.Claude; break;
@@ -36,10 +45,15 @@ public static class HookCommand
         return true;
     }
 
-    /// <summary>Only named variables are read through <paramref name="getenv"/>; the environment is never enumerated.</summary>
+    /// <summary>
+    /// Only named variables are read through <paramref name="getenv"/>; the environment is never enumerated. With a
+    /// <paramref name="configFile"/> the environment is not used at all (see <see cref="HookConfigFile"/>); without one the
+    /// address must be local, because a project can set the environment.
+    /// </summary>
     public static async Task<int> RunAsync(
         HookClientKind client, HookEvent evt, Stream stdin, TextWriter stdout, TextWriter stderr,
-        Func<string, string?> getenv, TimeProvider time, string? stateRoot = null)
+        Func<string, string?> getenv, TimeProvider time, string? stateRoot = null,
+        string? configFile = null, uint configOwner = 0)
     {
         try
         {
@@ -47,10 +61,18 @@ public static class HookCommand
             // hook timeout. Hook payloads are tiny and arrive at once, so one second is generous.
             using var stdinDeadline = new CancellationTokenSource(StdinTimeout);
             var input = HookInput.Parse(client, await ReadCappedAsync(stdin, stdinDeadline.Token).ConfigureAwait(false));
+            if (configFile is not null)
+            {
+                getenv = HookConfigFile.Load(configFile, configOwner);
+                stateRoot ??= UserRuntimeDir(UnixOwner.CurrentUid());
+            }
+
             var settings = HookSettings.Load(getenv);
 
             var address = ListenAddress.Parse(NonEmpty(getenv("SYSMON_LISTEN")) ?? SysMonConfig.DefaultListen, out var listenError);
             if (address is null) throw new HookException("SYSMON_LISTEN: " + listenError);
+            if (configFile is null && address is ListenAddress.Tcp tcp && !IPAddress.IsLoopback(HookClient.ConnectAddress(tcp.Address)))
+                throw new HookException("SYSMON_LISTEN from the environment must be a loopback address or a Unix socket; use --config for another one");
             var token = ReadToken(getenv);
 
             // Every hook asks health first (fast, normally 8-24 ms). Its failure fails the hook open.
@@ -111,6 +133,13 @@ public static class HookCommand
         catch (Exception)
         {
         }
+    }
+
+    // What XDG_RUNTIME_DIR normally is, without asking the environment; the store checks the owner of what it creates there.
+    private static string? UserRuntimeDir(uint uid)
+    {
+        var dir = "/run/user/" + uid.ToString(CultureInfo.InvariantCulture);
+        return Directory.Exists(dir) ? dir : null;
     }
 
     private static string? NonEmpty(string? s) => string.IsNullOrEmpty(s) ? null : s;

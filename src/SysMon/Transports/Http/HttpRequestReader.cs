@@ -13,6 +13,12 @@ namespace SysMon.Transports.Http;
 /// </summary>
 public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, ByteBudget? budget = null)
 {
+    /// <summary>
+    /// A body up to this size is not taken from the budget (at the connection limit that is 1 MiB in all), so slow, large
+    /// bodies cannot keep ordinary requests out.
+    /// </summary>
+    public const int FreeBodyBytes = 16 * 1024;
+
     private static ReadOnlySpan<byte> Terminator => "\r\n\r\n"u8;
 
     public async Task<HttpReadResult> ReadAsync(CancellationToken ct)
@@ -72,7 +78,7 @@ public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, 
             return HttpReadResult.Fail(411);
         }
 
-        var lease = budget?.TryRent(length);
+        var lease = length > FreeBodyBytes ? budget?.TryRent(length) : null;
         if (lease is { IsRejected: true }) return HttpReadResult.Fail(503);
         try
         {

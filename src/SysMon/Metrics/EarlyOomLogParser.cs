@@ -29,30 +29,40 @@ public static class EarlyOomLogParser
     {
         var kills = new List<EarlyOomKill>();
         if (string.IsNullOrEmpty(journal)) return kills;
-        foreach (var raw in journal.Split('\n'))
+        foreach (var line in Lines(journal))
         {
-            var kill = ParseLine(raw.TrimEnd('\r'));
+            var kill = ParseLine(line);
             if (kill is not null) kills.Add(kill);
         }
         return kills;
     }
 
-    /// <summary>The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed.</summary>
+    /// <summary>
+    /// The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed and
+    /// without the command line of a victim (see <see cref="EarlyOomLineFilter"/>).
+    /// </summary>
     public static string LastLines(string? journal, int count)
     {
         if (string.IsNullOrEmpty(journal) || count <= 0) return "";
-        var lines = journal.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
-        return string.Join('\n', lines.Skip(Math.Max(0, lines.Count - count)).Select(StripPrefix));
+        var lines = Lines(journal).ToList();
+        return string.Join('\n', lines.Skip(Math.Max(0, lines.Count - count)).Select(l => l[MessageStart(l)..]));
     }
 
-    private static string StripPrefix(string line)
+    private static IEnumerable<string> Lines(string journal)
     {
-        if (!HasIsoTimestamp(line)) return line;
-        // "<time> <host> <unit>[<pid>]: <message>"
+        var filter = new EarlyOomLineFilter();
+        foreach (var raw in journal.Split('\n'))
+            if (filter.Next(raw) is { } line) yield return line;
+    }
+
+    /// <summary>Where the message starts after "&lt;time&gt; &lt;host&gt; &lt;unit&gt;[&lt;pid&gt;]: "; 0 without that prefix.</summary>
+    internal static int MessageStart(string line)
+    {
+        if (!HasIsoTimestamp(line)) return 0;
         var first = line.IndexOf(' ');
         var second = first < 0 ? -1 : line.IndexOf(' ', first + 1);
         var colon = second < 0 ? -1 : line.IndexOf(": ", second + 1, StringComparison.Ordinal);
-        return colon < 0 ? line : line[(colon + 2)..];
+        return colon < 0 ? 0 : colon + 2;
     }
 
     private static EarlyOomKill? ParseLine(string line)
@@ -60,7 +70,7 @@ public static class EarlyOomLogParser
         try
         {
             var m = line.IndexOf(Marker, StringComparison.Ordinal);
-            if (m < 0) return null;
+            if (m < 0 || line[0] is ' ' or '\t') return null; // an indented line continues a message
             var p = m + Marker.Length;
             string signal;
             if (string.CompareOrdinal(line, p, "SIGTERM", 0, 7) == 0) signal = "SIGTERM";
