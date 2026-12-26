@@ -10,9 +10,10 @@ internal static class Schemas
 
     public static readonly string NoArgs = Q("{'type':'object','properties':{},'additionalProperties':false}");
 
-    private const string Detail = "'detail':{'type':'boolean','description':'Return every field'}";
+    // Says what detail adds, so an agent can tell when it is worth the larger result.
+    private static string Detail(string adds) => "'detail':{'type':'boolean','description':'Adds " + adds + "'}";
 
-    public static readonly string HealthInput = Q("{'type':'object','properties':{" + Detail + "},'additionalProperties':false}");
+    public static readonly string HealthInput = Q("{'type':'object','properties':{" + Detail("PSI, disks and cgroup limits") + "},'additionalProperties':false}");
 
     public static readonly string DescribeInput = Q("{'type':'object','properties':{'tool':{'type':'string'}},'required':['tool'],'additionalProperties':false}");
 
@@ -99,7 +100,7 @@ internal static class Schemas
         "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'excluded':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','excluded','error']}}},'required':['mounts']}");
 
     public static readonly string ContainersInput = Q(
-        "{'type':'object','properties':{'limit':{'type':'integer','default':10,'minimum':1,'maximum':50},'sort':{'type':'string','enum':['memory','cpu','io'],'default':'memory'}," + Detail + "},'additionalProperties':false}");
+        "{'type':'object','properties':{'limit':{'type':'integer','default':10,'minimum':1,'maximum':50},'sort':{'type':'string','enum':['memory','cpu','io'],'default':'memory'}," + Detail("IO, PSI, memory peak and CPU throttling") + "},'additionalProperties':false}");
 
     private const string Pressure =
         "{'type':['object','null'],'properties':{'some_avg10':{'type':['number','null']},'full_avg10':{'type':['number','null']}},'required':['some_avg10','full_avg10']}";
@@ -117,7 +118,7 @@ internal static class Schemas
         + "'required':['id']}},'note':{'type':['string','null']}},'required':['containers_total','containers']}");
 
     public static readonly string EventsInput = Q(
-        "{'type':'object','properties':{'window_s':{'type':'integer','default':86400,'minimum':1,'maximum':172800},'kind':{'type':'string','enum':['status','kill','service','all'],'default':'all'},'limit':{'type':'integer','default':10,'minimum':1,'maximum':500}," + Detail + "},'additionalProperties':false}");
+        "{'type':'object','properties':{'window_s':{'type':'integer','default':86400,'minimum':1,'maximum':172800},'kind':{'type':'string','enum':['status','kill','service','all'],'default':'all'},'limit':{'type':'integer','default':10,'minimum':1,'maximum':500}," + Detail("PSI and the top processes and containers at that moment") + "},'additionalProperties':false}");
 
     private const string NullableString = "{'type':['string','null']}";
 

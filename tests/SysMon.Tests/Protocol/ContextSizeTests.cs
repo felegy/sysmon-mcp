@@ -48,6 +48,20 @@ public sealed class ContextSizeTests : IDisposable
     }
 
     [Fact]
+    public void Every_detail_argument_says_what_it_adds()
+    {
+        var texts = new List<string>();
+        foreach (var name in new[] { "health", "containers", "events" })
+        {
+            using var schema = JsonDocument.Parse(_rig.Registry.Find(name)!.InputSchema);
+            texts.Add(schema.RootElement.GetProperty("properties").GetProperty("detail").GetProperty("description").GetString()!);
+        }
+
+        Assert.All(texts, t => Assert.StartsWith("Adds ", t));
+        Assert.Equal(3, texts.Distinct().Count());
+    }
+
+    [Fact]
     public void Describe_returns_the_full_explanation_of_every_tool()
     {
         foreach (var t in _rig.Registry.Tools.Where(t => t.Name != DescribeTool.ToolName))
