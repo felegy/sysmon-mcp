@@ -44,8 +44,9 @@ For Claude Code add `--scope user` to have the server in all projects.
 
 ### Why hooks and guidance
 
-The tool is named `health` on the server `sysmon`. The server sends the same advice in its `instructions` field.
-None of Claude Code, Copilot CLI and Codex CLI opens a push stream (see [Observed client behavior](clients.md)), so the primary channel
+The README has a short [guidance text](../README.md#agent-guidance) for `AGENTS.md` or `CLAUDE.md`. The tool it names is `health`
+on the server `sysmon`. The server sends the same advice in its `instructions` field.
+None of Claude Code, Copilot CLI and Codex CLI opens a push stream (see [below](#observed-client-behavior)), so the primary channel
 is the [client hooks](hooks.md#client-hooks---hook) on Claude Code and Copilot CLI, which put the status into the agent's context
 (and deny heavy commands at `critical`) without the agent asking. Keep this guidance anyway: it covers clients without
 hooks (Codex CLI), machines where the hooks are not installed, and the moments between two hook runs.

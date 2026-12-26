@@ -64,7 +64,7 @@ tests/
 deploy/
   systemd/sysmon-mcp.service    hardened unit (TCP active, Unix socket variant commented)
   sysusers.d/sysmon.conf        static user for the Unix socket variant
-docs/                           tools, health rules, hooks, deployment, observed clients, curl guide
+docs/                           the guides, see docs/README.md
 docs/poc/                       the original proof of concept
 Dockerfile                      chiseled Ubuntu 24.04 image
 ```

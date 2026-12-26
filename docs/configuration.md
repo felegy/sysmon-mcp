@@ -23,7 +23,7 @@ sysmon-mcp --version
 
 ## Environment variables
 
-Environment (the server reads only these, and `NOTIFY_SOCKET`; it never enumerates the environment). An empty
+The server reads only these variables; it never enumerates the environment. An empty
 value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 
 | Variable | Default | Meaning |

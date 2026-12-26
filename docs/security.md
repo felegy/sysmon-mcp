@@ -36,7 +36,7 @@ What the service can and cannot do, how requests are checked, and its limits.
   is removed on shutdown. Put it in a 0750 directory (`RuntimeDirectory`).
 - **Loopback by default:** the default address is `tcp://127.0.0.1:8765`. Non-loopback binds must be chosen explicitly.
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
-- The server reads only the variables listed above and never enumerates the environment.
+- The server reads only the variables in the [configuration reference](configuration.md#environment-variables) and never enumerates the environment.
 - **Event history:** `events.jsonl` (always created 0600, whatever the umask, and tightened to 0600 if found wider; in the 0700 state directory) holds status changes, kill identities and host snapshots (names, uids, ids and numbers), never command lines or environments. It is the only file the service writes.
 - **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](tools.md#identifying-killed-processes)).
 - **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and

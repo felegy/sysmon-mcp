@@ -5,6 +5,7 @@ How the server speaks MCP: versions, transports, push and deviations. For using 
 ## Protocol eras
 
 The era is chosen per request by `EraSelector`:
+
 - **Modern**, protocol revision `2026-07-28`: stateless, no `initialize`, per-request `_meta`,
   `server/discover`, `subscriptions/listen`.
 - **Legacy**, `2025-03-26`, `2025-06-18`, `2025-11-25`: `initialize` handshake, standalone `GET` SSE stream,
@@ -30,23 +31,24 @@ The era is chosen per request by `EraSelector`:
 - **Capabilities:** modern `server/discover` advertises `tools` and `resources.subscribe: true` (the closest match
   for `subscriptions/listen`). Legacy `initialize` advertises `tools`, `resources` (empty) and `logging`.
   Both carry `instructions` text that tells the agent to call `health` first.
-
 - **Tool results** are JSON in `text` content, plus `structuredContent` for the modern era and legacy `2025-06-18`/`2025-11-25`.
   A failing tool returns `isError: true`, never a crash. All arguments and fields: [tools guide](tools.md).
 
 ## Push
 
-- **Push** (on every change of the effective status):
-  - Modern: `subscriptions/listen` with `resourceSubscriptions: ["sysmon://health"]` returns an acknowledgement and
-    then `notifications/resources/updated`. Over HTTP it is an SSE stream with a keepalive comment every 15 s;
-    over stdio the messages are lines. On SIGTERM the listen request completes gracefully. Other filter entries
-    are not honored, and `notifications/cancelled` ends a listen over stdio.
-  - Legacy over HTTP: `GET /mcp` with `Accept: text/event-stream` sends the current status first, then
-    `notifications/message` (`logger: "sysmon"`, `data: {status, reasons}`).
-  - Legacy over stdio: after a successful `initialize`, the same `notifications/message` lines are written to stdout.
-- **Limits on push:** at most 32 subscribers, each with a queue of 16 messages. A subscriber whose queue is full is
-  dropped, so a slow client never blocks the loop. A new subscriber over the cap gets HTTP 503
-  (`Retry-After: 1`) or, over stdio, a JSON-RPC error.
+On every change of the effective status:
+
+- Modern: `subscriptions/listen` with `resourceSubscriptions: ["sysmon://health"]` returns an acknowledgement and
+  then `notifications/resources/updated`. Over HTTP it is an SSE stream with a keepalive comment every 15 s;
+  over stdio the messages are lines. On SIGTERM the listen request completes gracefully. Other filter entries
+  are not honored, and `notifications/cancelled` ends a listen over stdio.
+- Legacy over HTTP: `GET /mcp` with `Accept: text/event-stream` sends the current status first, then
+  `notifications/message` (`logger: "sysmon"`, `data: {status, reasons}`).
+- Legacy over stdio: after a successful `initialize`, the same `notifications/message` lines are written to stdout.
+
+**Limits on push:** at most 32 subscribers, each with a queue of 16 messages. A subscriber whose queue is full is
+dropped, so a slow client never blocks the loop. A new subscriber over the cap gets HTTP 503
+(`Retry-After: 1`) or, over stdio, a JSON-RPC error.
 
 ## Spec deviations
 
