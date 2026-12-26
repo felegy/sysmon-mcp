@@ -43,7 +43,8 @@ What the service can and cannot do, how requests are checked, and its limits.
   nothing more; it only talks to the service and writes a small state file per client session under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
   It can only add context text or deny a tool call (a heavy shell command at `critical`); it cannot run or change
   anything. The installed hooks take their settings from a root-owned file (`--config`), not from the environment, which a
-  project can set. They guard against mistakes, not against a hostile agent: whoever controls the environment of the client can
+  project can set. Inside a sandbox whose user namespace has no root (bubblewrap), root's file shows as the overflow uid,
+  which then counts as root ([hooks guide](hooks.md#settings)). They guard against mistakes, not against a hostile agent: whoever controls the environment of the client can
   still stop a program from working. It always exits 0 and fails open. The token reaches it through `SYSMON_TOKEN_FILE`, never
   through the world-readable config.
 - **Who answers the hooks:** over loopback TCP a hook talks only to a listener of root, a system or systemd dynamic user, or its own

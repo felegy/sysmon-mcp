@@ -1300,6 +1300,52 @@ public sealed class HookCommandTests : IDisposable
         Assert.Null(HookConfigFile.Load(Path.Combine(_state, "missing"))("SYSMON_LISTEN"));
     }
 
+    // A bubblewrap sandbox that maps only the agent (uid 1002): root's files show as the overflow uid
+    private static Func<string, string?> Kernel(string? uidMap, string? overflow = "65534\n") =>
+        path => path switch
+        {
+            "/proc/self/uid_map" => uidMap,
+            "/proc/sys/kernel/overflowuid" => overflow,
+            _ => null,
+        };
+
+    [Theory]
+    [InlineData(0u, "         0          0 4294967295\n", true)]   // root itself, initial namespace
+    [InlineData(65534u, "         0          0 4294967295\n", false)] // nobody's file is not root's where root is mapped
+    [InlineData(65534u, "      1002       1002          1\n", true)]  // root's file seen from the sandbox
+    [InlineData(65534u, "      1002          0          1\n", true)]  // the same in bubblewrap's nested namespace
+    [InlineData(1002u, "      1002       1002          1\n", false)]  // the agent's own file
+    [InlineData(65534u, "1002 1002 1\n65534 165534 1\n", false)]   // something is mapped to the overflow uid
+    [InlineData(65534u, "0 100000 65536\n", false)]                 // a rootless container: its root is mapped there
+    [InlineData(65534u, null, false)]                                // no uid_map: unknown, refused
+    [InlineData(65534u, "", false)]
+    public void Root_owner_counts_as_the_overflow_uid_only_in_a_namespace_without_root(uint fileUid, string? uidMap, bool trusted) =>
+        Assert.Equal(trusted, HookConfigFile.IsTrustedOwner(fileUid, 0, Kernel(uidMap)));
+
+    [Fact]
+    public void The_overflow_uid_comes_from_the_kernel()
+    {
+        Assert.True(HookConfigFile.IsTrustedOwner(65533, 0, Kernel("1002 1002 1\n", "65533\n")));
+        Assert.False(HookConfigFile.IsTrustedOwner(65534, 0, Kernel("1002 1002 1\n", "65533\n")));
+        Assert.True(HookConfigFile.IsTrustedOwner(65534, 0, Kernel("1002 1002 1\n", null)));
+    }
+
+    [Fact]
+    public async Task A_config_file_of_root_is_read_inside_a_sandbox()
+    {
+        // The test's own uid plays the overflow uid: the file looks like root's file seen from a sandbox
+        var me = UnixOwner.CurrentUid();
+        var file = Path.Combine(_state, "hook.env");
+        await File.WriteAllTextAsync(file, "SYSMON_LISTEN=tcp://127.0.0.1:9\n", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var sandbox = Kernel($"{me + 1} 0 1\n", $"{me}\n");
+
+        Assert.Equal("tcp://127.0.0.1:9", HookConfigFile.Load(file, me + 2, sandbox)("SYSMON_LISTEN"));
+        Assert.Throws<HookException>(() => HookConfigFile.Load(file, me + 2, Kernel($"0 0 {me + 3}\n", $"{me}\n")));
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherWrite);
+        Assert.Throws<HookException>(() => HookConfigFile.Load(file, me + 2, sandbox));
+    }
+
     [Fact]
     public async Task Without_a_config_file_a_remote_address_is_refused()
     {
