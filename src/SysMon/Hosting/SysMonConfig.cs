@@ -1,6 +1,7 @@
 using System.Globalization;
 using SysMon.Metrics;
 using SysMon.Monitor;
+using SysMon.Protocol.Tools;
 using SysMon.Transports.Http;
 
 namespace SysMon.Hosting;
@@ -24,7 +25,8 @@ public sealed record SysMonConfig(
     IReadOnlyList<string> Warnings,
     string? StateDir = null,
     IReadOnlyList<WatchedCgroup>? Watched = null,
-    IReadOnlyList<string>? AllowedHosts = null)
+    IReadOnlyList<string>? AllowedHosts = null,
+    IReadOnlyList<string>? Tools = null)
 {
     /// <summary>The cgroups to watch (SYSMON_WATCH_CGROUPS); empty if none.</summary>
     public IReadOnlyList<WatchedCgroup> Watched { get; init; } = Watched ?? [];
@@ -36,7 +38,7 @@ public sealed record SysMonConfig(
 
     /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
     internal static readonly string[] EnvNames =
-        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_ALLOWED_HOSTS", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_WATCH_CGROUPS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_ALLOWED_HOSTS", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_WATCH_CGROUPS", "SYSMON_TOOLS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
 
     public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
     {
@@ -89,6 +91,16 @@ public sealed record SysMonConfig(
         // ---- allowed Host header values ----
         var (allowedHosts, hostErrors) = HostAllowList.Parse(Env("SYSMON_ALLOWED_HOSTS"));
         errors.AddRange(hostErrors);
+
+        // ---- advertised tools: a typo would silently hide a tool, so it is an error ----
+        IReadOnlyList<string>? tools = null;
+        if (Env("SYSMON_TOOLS") is { } toolsText)
+        {
+            var names = toolsText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var name in names)
+                if (!ToolRegistry.Names.Contains(name)) errors.Add($"SYSMON_TOOLS '{name}' is not a tool; the tools are: {string.Join(", ", ToolRegistry.Names)}");
+            if (names.Length > 0) tools = names;
+        }
 
         // ---- interval ----
         var interval = 1000;
@@ -145,7 +157,7 @@ public sealed record SysMonConfig(
         var token = Env("SYSMON_TOKEN");
 
         if (errors.Count > 0) return (null, errors);
-        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched, allowedHosts), errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched, allowedHosts, tools), errors);
     }
 
     private static bool TryParseOctalMode(string text, out int mode)

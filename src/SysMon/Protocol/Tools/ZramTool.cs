@@ -10,7 +10,9 @@ public sealed class ZramTool(MetricsReader reader) : ITool
 
     public string Title => "zram devices";
 
-    public string Description => "Per-device zram statistics: size, stored and compressed data, RAM used and compression ratio.";
+    public string Description => "zram devices: size, stored data, RAM used, compression ratio.";
+
+    public string Details => "Per-device zram statistics: size, stored and compressed data, RAM used and compression ratio.";
 
     public string InputSchema => Schemas.NoArgs;
 

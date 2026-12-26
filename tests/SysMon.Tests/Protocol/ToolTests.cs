@@ -28,7 +28,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void All_schemas_parse_and_input_schemas_are_objects()
     {
-        Assert.Equal(11, _rig.Registry.Tools.Count);
+        Assert.Equal(12, _rig.Registry.Tools.Count);
         foreach (var t in _rig.Registry.Tools)
         {
             using var input = JsonDocument.Parse(t.InputSchema);
@@ -48,9 +48,18 @@ public sealed class ToolTests : IDisposable
             var tool = _rig.Registry.Find(name)!;
             using var schema = JsonDocument.Parse(tool.OutputSchema);
             var declared = schema.RootElement.GetProperty("properties").EnumerateObject().Select(p => p.Name).Order().ToArray();
-            var actual = Payload(name).EnumerateObject().Select(p => p.Name).Order().ToArray();
-            Assert.Equal(declared, actual);
             var required = schema.RootElement.GetProperty("required").EnumerateArray().Select(e => e.GetString()!).Order().ToArray();
+            if (name is "health" or "containers" or "events")
+            {
+                // "truncated" only appears when it is true.
+                Assert.Equal(declared.Where(n => n != "truncated"), Payload(name, "{\"detail\":true}").EnumerateObject().Select(p => p.Name).Order());
+                var compact = Payload(name).EnumerateObject().Select(p => p.Name).ToArray();
+                Assert.All(compact, n => Assert.Contains(n, declared));
+                Assert.All(required, n => Assert.Contains(n, compact));
+                continue;
+            }
+
+            Assert.Equal(declared, Payload(name).EnumerateObject().Select(p => p.Name).Order().ToArray());
             Assert.Equal(declared, required);
         }
     }
@@ -269,7 +278,7 @@ public sealed class ToolTests : IDisposable
     [Fact]
     public void Containers_payload_is_sorted_by_memory_with_daemon_and_nulls()
     {
-        var p = Payload("containers");
+        var p = Payload("containers", "{\"detail\":true,\"limit\":20}");
         Assert.Equal(2, p.GetProperty("cgroup_version").GetInt32());
         Assert.Equal(11, p.GetProperty("containers_total").GetInt32());
         Assert.Equal(JsonValueKind.Null, p.GetProperty("note").ValueKind);
@@ -310,8 +319,8 @@ public sealed class ToolTests : IDisposable
     [InlineData("{\"limit\":0}", 1)]
     [InlineData("{\"limit\":-4}", 1)]
     [InlineData("{\"limit\":500}", 11)]
-    [InlineData("{\"limit\":null}", 11)]
-    [InlineData("{}", 11)]
+    [InlineData("{\"limit\":null}", 10)]
+    [InlineData("{}", 10)]
     public void Containers_limit_defaults_and_clamps_but_keeps_the_total(string args, int expected)
     {
         var p = Payload("containers", args);
@@ -350,7 +359,6 @@ public sealed class ToolTests : IDisposable
             using var d = JsonDocument.Parse(JsonOut.Write(Assert.IsType<ToolOk>(result).Write));
             Assert.Equal(0, d.RootElement.GetProperty("containers_total").GetInt32());
             Assert.Equal(0, d.RootElement.GetProperty("containers").GetArrayLength());
-            Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("cgroup_version").ValueKind);
             Assert.Contains("v1", d.RootElement.GetProperty("note").GetString(), StringComparison.Ordinal);
         }
         finally
@@ -371,8 +379,9 @@ public sealed class ToolTests : IDisposable
     public void Tools_have_stable_names_in_order()
     {
         Assert.Equal(
-            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events"],
+            ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events", "describe"],
             _rig.Registry.Tools.Select(t => t.Name));
+        Assert.Equal(ToolRegistry.Names, _rig.Registry.Tools.Select(t => t.Name)); // what SYSMON_TOOLS accepts
         Assert.Null(_rig.Registry.Find("nope"));
     }
 

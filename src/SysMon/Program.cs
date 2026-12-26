@@ -14,7 +14,7 @@ internal static class Program
         + "  --hook CLIENT EVENT  client hook: CLIENT is claude or copilot, EVENT is pre-tool-use or post-tool-use;\n"
         + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0\n"
         + "  --version        print the version\n"
-        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
+        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
         + "hook environment: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)

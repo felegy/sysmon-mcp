@@ -10,7 +10,9 @@ public sealed class MemoryTool(MetricsReader reader) : ITool
 
     public string Title => "Memory";
 
-    public string Description => "RAM and swap: totals, available/free amounts in MiB and as percentages.";
+    public string Description => "RAM and swap in MiB and percent.";
+
+    public string Details => "RAM and swap: totals, available/free amounts in MiB and as percentages.";
 
     public string InputSchema => Schemas.NoArgs;
 

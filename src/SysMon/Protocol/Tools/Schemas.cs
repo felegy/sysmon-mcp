@@ -10,11 +10,19 @@ internal static class Schemas
 
     public static readonly string NoArgs = Q("{'type':'object','properties':{},'additionalProperties':false}");
 
+    private const string Detail = "'detail':{'type':'boolean','description':'Return every field'}";
+
+    public static readonly string HealthInput = Q("{'type':'object','properties':{" + Detail + "},'additionalProperties':false}");
+
+    public static readonly string DescribeInput = Q("{'type':'object','properties':{'tool':{'type':'string'}},'required':['tool'],'additionalProperties':false}");
+
+    public static readonly string DescribeOutput = Q("{'type':'object','properties':{'tool':{'type':'string'},'description':{'type':'string'}},'required':['tool','description']}");
+
     public static readonly string TopInput = Q(
-        "{'type':'object','properties':{'n':{'type':'integer','description':'How many processes to return (clamped to 1..50).','default':10,'minimum':1,'maximum':50}},'additionalProperties':false}");
+        "{'type':'object','properties':{'n':{'type':'integer','default':10,'minimum':1,'maximum':50}},'additionalProperties':false}");
 
     public static readonly string PeaksInput = Q(
-        "{'type':'object','properties':{'window_s':{'type':'integer','description':'Look-back window in seconds (clamped to 1..3600).','default':300,'minimum':1,'maximum':3600}},'additionalProperties':false}");
+        "{'type':'object','properties':{'window_s':{'type':'integer','default':300,'minimum':1,'maximum':3600}},'additionalProperties':false}");
 
     private const string Status = "{'type':'string','enum':['ok','warn','critical']}";
 
@@ -31,6 +39,10 @@ internal static class Schemas
 
     private const string MemoryOrNull = "{'anyOf':[" + Memory + ",{'type':'null'}]}";
 
+    // health without detail has only some of the fields.
+    private const string MemoryPartOrNull =
+        "{'type':['object','null'],'properties':{'ram_total_mib':{'type':'integer'},'ram_available_mib':{'type':'integer'},'ram_available_pct':{'type':'number'},'swap_total_mib':{'type':'integer'},'swap_free_mib':{'type':'integer'},'swap_free_pct':{'type':['number','null']}}}";
+
     private const string WatchedNum = "{'type':['number','null']}";
 
     private const string WatchedPsi =
@@ -44,12 +56,12 @@ internal static class Schemas
         + ",'working_set_mib':" + WatchedNum + ",'memory_anon_mib':" + WatchedNum + ",'memory_file_mib':" + WatchedNum
         + ",'memory_high_mib':{'type':['number','null'],'description':'memory.high in MiB; null = max'},'memory_max_mib':{'type':['number','null'],'description':'memory.max in MiB; null = max'},'swap_current_mib':" + WatchedNum + ",'swap_max_mib':" + WatchedNum
         + ",'limit':{'type':['string','null'],'enum':['high','max',null],'description':'The limit pct_of_limit refers to: memory.high if set, else memory.max; null if both are max'},'pct_of_limit':{'type':['number','null'],'description':'Working set in percent of that limit'},'events':" + WatchedEventsSchema
-        + ",'psi_memory':" + WatchedPsi + ",'stall_rate_pct':{'type':['number','null'],'description':'Stall rate of the cgroup memory PSI full line in percent of wall time since the monitor previous sample (growth of its total counter); null when unknown (first sample, a tool call right after a sample, no counter). Used only to clear a stalled-cgroup critical that avg10 still shows, never to raise one'}},'required':['cgroup','name','present','memory_current_mib','working_set_mib','memory_anon_mib','memory_file_mib','memory_high_mib','memory_max_mib','swap_current_mib','swap_max_mib','limit','pct_of_limit','events','psi_memory','stall_rate_pct']}}";
+        + ",'psi_memory':" + WatchedPsi + ",'stall_rate_pct':{'type':['number','null'],'description':'Stall rate of the cgroup memory PSI full line in percent of wall time since the monitor previous sample (growth of its total counter); null when unknown (first sample, a tool call right after a sample, no counter). Used only to clear a stalled-cgroup critical that avg10 still shows, never to raise one'}},'required':['name']}}";
 
     public static readonly string HealthOutput = Q(
         "{'type':'object','properties':{'status':" + Status
         + ",'fresh_status':" + Status
-        + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'notes':{'type':'array','items':{'type':'string'},'description':'Informational lines that never change the status'},'memory':" + MemoryOrNull
+        + ",'monitor_status':{'anyOf':[" + Status + ",{'type':'null'}]},'reasons':{'type':'array','items':{'type':'string'}},'notes':{'type':'array','items':{'type':'string'},'description':'Informational lines that never change the status'},'memory':" + MemoryPartOrNull
         + ",'psi_memory':" + PsiResourceOrNull
         + ",'psi_memory_some_rate_pct':{'type':['number','null'],'description':'Stall rate of memory PSI some in percent of wall time over the last psi_fast_window_s (growth of total_us), null without enough history, without totals or with psi_fast_window_s=0. Used only to clear a memory PSI condition that avg10 still shows, never to raise one'},'psi_memory_full_rate_pct':{'type':['number','null'],'description':'Same for memory PSI full'}"
         + ",'psi_io':" + PsiResourceOrNull
@@ -57,7 +69,7 @@ internal static class Schemas
         + ",'disk_busy_pct':{'type':['number','null'],'description':'Utilisation 0..100 of the busiest bottom-layer block device (io_ticks), averaged over the last 10 s (or the standalone sample window), null without data'},'disk_queue_depth':{'type':['number','null'],'description':'Average queue depth (weighted I/O time per wall time) of the most loaded bottom-layer block device, averaged over the last 10 s (or the standalone sample window), null without data'},'disk_window_s':{'type':['number','null'],'description':'Length in seconds of the window behind disk_busy_pct and disk_queue_depth'},'io_psi_without_disk_activity':{'type':'boolean','description':'IO PSI is above io_full_warn but no disk is congested (queue depth below io_queue_min and utilisation below io_busy_min), so it is not counted; the name is kept for compatibility'},'last_kill_at':{'type':['string','null'],'description':'Journal timestamp of the newest earlyoom or kernel OOM kill the journal followers know; null when no follower is running or none saw a kill'}"
         + ",'watched':" + WatchedSchema
         + ",'disks':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'avail_pct':{'type':['number','null']},'avail_mib':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'docker_data':{'type':'boolean'}},'required':['mount','avail_pct','avail_mib','inodes_free_pct','docker_data']}}"
-        + ",'server_rss_mib':{'type':['number','null'],'description':'Resident memory (VmRSS) of this server process in MiB, from /proc/self/status; null if unreadable'},'server_rss_peak_mib':{'type':['number','null'],'description':'Peak resident memory (VmHWM) of this server process in MiB since it started; null if unreadable'},'sampled_at':{'type':'string','format':'date-time'}},'required':['status','fresh_status','monitor_status','reasons','notes','memory','psi_memory','psi_memory_some_rate_pct','psi_memory_full_rate_pct','psi_io','psi_cpu','disk_busy_pct','disk_queue_depth','disk_window_s','io_psi_without_disk_activity','last_kill_at','watched','disks','server_rss_mib','server_rss_peak_mib','sampled_at']}");
+        + ",'server_rss_mib':{'type':['number','null'],'description':'Resident memory (VmRSS) of this server process in MiB, from /proc/self/status; null if unreadable'},'server_rss_peak_mib':{'type':['number','null'],'description':'Peak resident memory (VmHWM) of this server process in MiB since it started; null if unreadable'},'sampled_at':{'type':'string','format':'date-time'}},'required':['status','reasons']}");
 
     public static readonly string MemoryOutput = Q(Memory);
 
@@ -87,7 +99,7 @@ internal static class Schemas
         "{'type':'object','properties':{'mounts':{'type':'array','items':{'type':'object','properties':{'mount':{'type':'string'},'fs_type':{'type':'string'},'visible':{'type':'boolean'},'size_mib':{'type':['integer','null']},'avail_mib':{'type':['integer','null']},'avail_pct':{'type':['number','null']},'inodes_total':{'type':['integer','null']},'inodes_free_pct':{'type':['number','null']},'bind_mounts':{'type':'integer'},'docker_data':{'type':'boolean'},'excluded':{'type':'boolean'},'error':{'type':['string','null']}},'required':['mount','fs_type','visible','size_mib','avail_mib','avail_pct','inodes_total','inodes_free_pct','bind_mounts','docker_data','excluded','error']}}},'required':['mounts']}");
 
     public static readonly string ContainersInput = Q(
-        "{'type':'object','properties':{'limit':{'type':'integer','description':'How many rows to return (clamped to 1..50).','default':20,'minimum':1,'maximum':50},'sort':{'type':'string','description':'Order of the rows: memory (current), cpu (cpu_pct) or io (read + write MiB/s).','enum':['memory','cpu','io'],'default':'memory'}},'additionalProperties':false}");
+        "{'type':'object','properties':{'limit':{'type':'integer','default':10,'minimum':1,'maximum':50},'sort':{'type':'string','enum':['memory','cpu','io'],'default':'memory'}," + Detail + "},'additionalProperties':false}");
 
     private const string Pressure =
         "{'type':['object','null'],'properties':{'some_avg10':{'type':['number','null']},'full_avg10':{'type':['number','null']}},'required':['some_avg10','full_avg10']}";
@@ -102,19 +114,19 @@ internal static class Schemas
         + ",'io_read_mib':" + ContainerNum + ",'io_write_mib':" + ContainerNum
         + ",'cpu_pct':" + ContainerNum + ",'cpu_throttled_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum
         + ",'psi':{'type':'object','properties':{'cpu':" + Pressure + ",'memory':" + Pressure + ",'io':" + Pressure + "},'required':['cpu','memory','io']},'main_process':{'type':['string','null']}},"
-        + "'required':['id','kind','runtime','cgroup','memory_current_mib','memory_anon_mib','memory_file_mib','memory_peak_mib','memory_max_mib','memory_pct_of_host','oom_events','oom_kills','pids','cpu_usage_sec','cpu_max_cores','cpu_nr_throttled','cpu_throttled_s','io_read_mib','io_write_mib','cpu_pct','cpu_throttled_pct','io_read_mib_s','io_write_mib_s','psi','main_process']}},'note':{'type':['string','null']}},'required':['cgroup_version','containers_total','rate_window_ms','rate_source','containers','note']}");
+        + "'required':['id']}},'note':{'type':['string','null']}},'required':['containers_total','containers']}");
 
     public static readonly string EventsInput = Q(
-        "{'type':'object','properties':{'window_s':{'type':'integer','description':'Look-back window in seconds (clamped to 1..retention_s, 172800).','default':86400,'minimum':1,'maximum':172800},'kind':{'type':'string','description':'Which events: status (health status changes), kill (OOM kills), service (service start and stop) or all.','enum':['status','kill','service','all'],'default':'all'},'limit':{'type':'integer','description':'How many events to return, newest first (clamped to 1..500).','default':50,'minimum':1,'maximum':500}},'additionalProperties':false}");
+        "{'type':'object','properties':{'window_s':{'type':'integer','default':86400,'minimum':1,'maximum':172800},'kind':{'type':'string','enum':['status','kill','service','all'],'default':'all'},'limit':{'type':'integer','default':10,'minimum':1,'maximum':500}," + Detail + "},'additionalProperties':false}");
 
     private const string NullableString = "{'type':['string','null']}";
 
     private const string EventKillSchema =
         "{'type':['object','null'],'properties':{'at':" + NullableString + ",'killer':{'type':'string','enum':['earlyoom','kernel']},'signal':{'type':'string','enum':['SIGTERM','SIGKILL']},'pid':{'type':'integer'},'name':{'type':'string'},'rss_mib':{'type':['integer','null']},'uid':{'type':['integer','null']},'user':" + NullableString
-        + ",'ppid':{'type':['integer','null']},'parent':" + NullableString + ",'cgroup':" + NullableString + ",'unit':" + NullableString + ",'container_id':" + NullableString + ",'identified_by':{'type':['string','null'],'enum':['live','snapshot','kernel',null]},'constraint':{'type':['string','null'],'enum':['memcg','global',null]},'memcg':" + NullableString + ",'memory_max_mib':{'type':['integer','null']},'oom_score_adj':{'type':['integer','null']}},'required':['at','killer','signal','pid','name','rss_mib','uid','user','ppid','parent','cgroup','unit','container_id','identified_by','constraint','memcg','memory_max_mib','oom_score_adj']}";
+        + ",'ppid':{'type':['integer','null']},'parent':" + NullableString + ",'cgroup':" + NullableString + ",'unit':" + NullableString + ",'container_id':" + NullableString + ",'identified_by':{'type':['string','null'],'enum':['live','snapshot','kernel',null]},'constraint':{'type':['string','null'],'enum':['memcg','global',null]},'memcg':" + NullableString + ",'memory_max_mib':{'type':['integer','null']},'oom_score_adj':{'type':['integer','null']}},'required':['killer','signal','pid','name']}";
 
     private const string EventServiceSchema =
-        "{'type':['object','null'],'description':'Set for kind service: the service started or stopped; to is the effective health status then','properties':{'action':{'type':'string','enum':['start','stop']},'version':" + NullableString + "},'required':['action','version']}";
+        "{'type':['object','null'],'description':'Set for kind service: the service started or stopped; to is the effective health status then','properties':{'action':{'type':'string','enum':['start','stop']},'version':" + NullableString + "},'required':['action']}";
 
     private const string EventSnapshotSchema =
         "{'type':'object','properties':{'ram_available_pct':" + ContainerNum + ",'swap_free_pct':" + ContainerNum + ",'psi_memory_some_avg10':" + ContainerNum + ",'psi_memory_full_avg10':" + ContainerNum
@@ -122,10 +134,10 @@ internal static class Schemas
         + ",'top_processes':{'type':'array','items':{'type':'object','properties':{'pid':{'type':'integer'},'name':{'type':'string'},'uid':{'type':['integer','null']},'rss_mib':{'type':'integer'},'container_id':" + NullableString + ",'unit':" + NullableString + "},'required':['pid','name','uid','rss_mib','container_id','unit']}}"
         + ",'top_containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string'},'memory_current_mib':" + ContainerNum + ",'memory_anon_mib':" + ContainerNum + ",'memory_file_mib':" + ContainerNum + ",'cpu_pct':" + ContainerNum + ",'cpu_throttled_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum
         + "},'required':['id','kind','memory_current_mib','memory_anon_mib','memory_file_mib','cpu_pct','cpu_throttled_pct','io_read_mib_s','io_write_mib_s']}}"
-        + ",'watched':{'type':'array','description':'Watched cgroups (SYSMON_WATCH_CGROUPS) that existed at the time','items':{'type':'object','properties':{'name':{'type':'string'},'working_set_mib':" + ContainerNum + ",'pct_of_limit':" + ContainerNum + "},'required':['name','working_set_mib','pct_of_limit']}}},'required':['ram_available_pct','swap_free_pct','psi_memory_some_avg10','psi_memory_full_avg10','psi_io_full_avg10','psi_cpu_some_avg10','top_processes','top_containers','watched']}";
+        + ",'watched':{'type':'array','description':'Watched cgroups (SYSMON_WATCH_CGROUPS) that existed at the time','items':{'type':'object','properties':{'name':{'type':'string'},'working_set_mib':" + ContainerNum + ",'pct_of_limit':" + ContainerNum + "},'required':['name','working_set_mib','pct_of_limit']}}}}";
 
     public static readonly string EventsOutput = Q(
         "{'type':'object','properties':{'persistent':{'type':'boolean','description':'Events are written to the state directory and survive a restart; false means memory only'},'retention_s':{'type':'integer'},'events':{'type':'array','items':{'type':'object','properties':{'at':{'type':'string','format':'date-time'},'kind':{'type':'string','enum':['status','kill','service']},'from':{'anyOf':[" + Status + ",{'type':'null'}]},'to':{'anyOf':[" + Status
         + ",{'type':'null'}]},'reasons':{'type':['array','null'],'items':{'type':'string'}},'kill':" + EventKillSchema + ",'service':" + EventServiceSchema + ",'snapshot':" + EventSnapshotSchema
-        + ",'dropped':{'type':'integer','description':'Events the rate limit (60 per minute) discarded just before this one'}},'required':['at','kind','from','to','reasons','kill','service','snapshot','dropped']}},'dropped_total':{'type':'integer'}},'required':['persistent','retention_s','events','dropped_total']}");
+        + ",'dropped':{'type':'integer','description':'Events the rate limit (60 per minute) discarded just before this one'}},'required':['at','kind']}},'dropped_total':{'type':'integer'},'truncated':{'type':'boolean','description':'Older events match too: raise limit to see them'}},'required':['events']}");
 }

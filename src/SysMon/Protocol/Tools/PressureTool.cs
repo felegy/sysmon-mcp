@@ -10,7 +10,9 @@ public sealed class PressureTool(MetricsReader reader) : ITool
 
     public string Title => "Pressure stall information";
 
-    public string Description =>
+    public string Description => "Linux PSI (stall times) for cpu, memory and io.";
+
+    public string Details =>
         "Linux PSI (pressure stall information) for cpu, memory and io: some/full averages over 10, 60 and 300 seconds.";
 
     public string InputSchema => Schemas.NoArgs;

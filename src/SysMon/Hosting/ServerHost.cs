@@ -79,7 +79,7 @@ public sealed class ServerHost : IDisposable
         _recorder = recorder = new EventRecorder(_events, reader, () => Monitor.Current?.Sample, Monitor.Containers?.Tracker, identifier, TimeProvider.System);
         Health = new HealthService(sampler, config.Thresholds, Monitor, () => NewestKill(_follower.LastKillAt, _kernelFollower.LastKillAt));
         var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier,
-            new KernelOomReader(new CommandRunner(), procFs, TimeProvider.System, _kernelFollower), describer), Health, Monitor, TimeProvider.System, events: _events);
+            new KernelOomReader(new CommandRunner(), procFs, TimeProvider.System, _kernelFollower), describer), Health, Monitor, TimeProvider.System, events: _events, listed: config.Tools);
         Server = new McpServer(tools, Health, AppInfo.Version);
         Hub = new SubscriberHub(log);
         Monitor.Changed += Hub.OnChanged;

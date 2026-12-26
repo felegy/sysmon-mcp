@@ -187,7 +187,7 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
     private Success ToolsList(bool includeOutputSchema, bool modern) => new(w =>
     {
         w.WriteStartArray("tools");
-        foreach (var t in tools.Tools)
+        foreach (var t in tools.Listed)
         {
             w.WriteStartObject();
             w.WriteString("name", t.Name);
@@ -300,7 +300,7 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
                 });
         }
 
-        var text = Encoding.UTF8.GetString(JsonOut.Write(health.WriteHealth));
+        var text = Encoding.UTF8.GetString(JsonOut.Write(health.WriteHealthCompact));
         return new Success(w =>
         {
             w.WriteStartArray("contents");

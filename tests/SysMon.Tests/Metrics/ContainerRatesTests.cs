@@ -153,8 +153,9 @@ public sealed class ContainersRateToolTests : IDisposable
 
     private static JsonElement Run(ContainersTool tool, string? args = null)
     {
-        using var doc = args is null ? null : JsonDocument.Parse(args);
-        var ok = Assert.IsType<ToolOk>(tool.Run(doc?.RootElement.Clone()));
+        // Every field: these tests are about the rates.
+        using var doc = JsonDocument.Parse(args is null ? "{\"detail\":true}" : "{\"detail\":true," + args[1..]);
+        var ok = Assert.IsType<ToolOk>(tool.Run(doc.RootElement.Clone()));
         using var result = JsonDocument.Parse(JsonOut.Write(ok.Write));
         return result.RootElement.Clone();
     }

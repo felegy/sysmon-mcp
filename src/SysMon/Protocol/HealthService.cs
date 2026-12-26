@@ -56,5 +56,9 @@ public sealed class HealthService(
         }
     }
 
+    /// <summary>What an agent needs to decide: the default of the health tool, and the resource.</summary>
+    public void WriteHealthCompact(Utf8JsonWriter w) => HealthPayload.WriteCompact(w, Check());
+
+    /// <summary>Every field (<c>detail=true</c>).</summary>
     public void WriteHealth(Utf8JsonWriter w) => HealthPayload.Write(w, Check());
 }

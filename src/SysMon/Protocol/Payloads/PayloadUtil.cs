@@ -16,6 +16,18 @@ internal static class PayloadUtil
         else w.WriteNull(name);
     }
 
+    /// <summary>Like <see cref="Number"/>, but an unknown value is left out.</summary>
+    public static void KnownNumber(Utf8JsonWriter w, string name, double? value, int digits = 1)
+    {
+        if (value is { } v && double.IsFinite(v)) w.WriteNumber(name, Math.Round(v, digits));
+    }
+
+    /// <summary>A string that is left out when unknown.</summary>
+    public static void KnownString(Utf8JsonWriter w, string name, string? value)
+    {
+        if (value is not null) w.WriteString(name, value);
+    }
+
     public static void Long(Utf8JsonWriter w, string name, long? value)
     {
         if (value is { } v) w.WriteNumber(name, v);

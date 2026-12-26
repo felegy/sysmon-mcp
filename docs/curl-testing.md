@@ -112,14 +112,21 @@ mcp() {  # mcp <tool> [arguments-json]
 ## 4. An example for every tool
 
 The arguments are the ones in the server's input schemas (`tools/list` shows them). A number out of range is clamped. A
-wrong `sort` or `kind` is a tool error.
+wrong `sort` or `kind` is a tool error. `health`, `containers` and `events` answer in a short form; `"detail":true` returns every
+field.
+
+### describe
+
+```bash
+mcp describe '{"tool":"health"}' | jq -r .description
+```
 
 ### health
 
 ```bash
 mcp health
-mcp health | jq '{status, reasons, notes}'
-mcp health | jq '{server_rss_mib, server_rss_peak_mib, last_kill_at}'
+mcp health | jq '{status, reasons}'
+mcp health '{"detail":true}' | jq '{psi_memory, disks, server_rss_mib, server_rss_peak_mib}'
 ```
 
 `server_rss_mib` and `server_rss_peak_mib` are the server's own resident memory and its peak (MiB). `last_kill_at` is
@@ -142,11 +149,11 @@ mcp top_memory_processes '{"n":5}'
 mcp top_memory_processes '{"n":20}' | jq -r '.processes[] | "\(.rss_mib)\t\(.name)\t\(.container_id // "-")"'
 ```
 
-### containers (`limit`, 1 to 50, default 20; `sort`: `memory`, `cpu` or `io`)
+### containers (`limit`, 1 to 50, default 10; `sort`: `memory`, `cpu` or `io`)
 
 ```bash
 mcp containers '{"limit":5,"sort":"cpu"}'
-mcp containers '{"limit":50}' | jq -r '.containers[] | "\(.id)\t\(.memory_current_mib) MiB\tmax \(.memory_max_mib)\toom_kills \(.oom_kills)"'
+mcp containers '{"limit":50}' | jq -r '.containers[] | "\(.id)\t\(.memory_current_mib) MiB\tmax \(.memory_max_mib)\toom_kills \(.oom_kills // 0)"'
 mcp containers '{"limit":50}' | jq '.containers[] | select(.oom_kills > 0)'
 ```
 
@@ -179,11 +186,11 @@ mcp peaks '{"window_s":3600}' | jq '{worst_status, min_ram_available_pct, max_ra
 mcp peaks '{"window_s":3600}' | jq '.containers[] | select(.oom_kills > 0)'
 ```
 
-### events (`window_s`, 1 to 172800, default 86400; `kind`: `status`, `kill` or `all`; `limit`, 1 to 500, default 50)
+### events (`window_s`, 1 to 172800, default 86400; `kind`: `status`, `kill` or `all`; `limit`, 1 to 500, default 10)
 
 ```bash
 mcp events '{"limit":10}'
-mcp events '{"limit":1}' | jq '{persistent, retention_s, count: (.events | length), dropped_total}'
+mcp events '{"limit":1,"detail":true}' | jq '{persistent, retention_s, snapshot: .events[0].snapshot, dropped_total}'
 mcp events '{"kind":"status","window_s":3600}' | jq -r '.events[] | "\(.at)  \(.from) -> \(.to)"'
 mcp events '{"kind":"kill","limit":20}' | jq '.events[] | {at, killer: .kill.killer, name: .kill.name, constraint: .kill.constraint}'
 ```

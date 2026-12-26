@@ -96,6 +96,53 @@ public static class HealthPayload
         w.WriteEndObject();
     }
 
+    /// <summary>
+    /// The status, why, and how much memory is left: the same field names as <see cref="Write"/>, without the figures that
+    /// already show up in a reason or a note when they matter, and without empty and unknown fields.
+    /// </summary>
+    public static void WriteCompact(Utf8JsonWriter w, HealthReport report)
+    {
+        w.WriteStartObject();
+        w.WriteString("status", report.Status.ToWire());
+        w.WriteStartArray("reasons");
+        foreach (var r in report.Reasons) w.WriteStringValue(r);
+        w.WriteEndArray();
+        if (report.Notes is { Count: > 0 } notes)
+        {
+            w.WriteStartArray("notes");
+            foreach (var n in notes) w.WriteStringValue(n);
+            w.WriteEndArray();
+        }
+
+        if (report.Sample.Memory is { } mem)
+        {
+            w.WriteStartObject("memory");
+            w.WriteNumber("ram_available_mib", PayloadUtil.ToMib(mem.AvailableBytes));
+            PayloadUtil.KnownNumber(w, "ram_available_pct", mem.AvailablePct);
+            PayloadUtil.KnownNumber(w, "swap_free_pct", mem.SwapFreePct);
+            w.WriteEndObject();
+        }
+
+        PayloadUtil.KnownString(w, "last_kill_at", report.LastKillAt);
+        var watched = report.Sample.Watched.Where(c => c.Present).ToList();
+        if (watched.Count > 0)
+        {
+            w.WriteStartArray("watched");
+            foreach (var c in watched)
+            {
+                w.WriteStartObject();
+                w.WriteString("name", c.Name);
+                PayloadUtil.KnownNumber(w, "working_set_mib", c.WorkingSetBytes / (1024.0 * 1024.0), 0);
+                PayloadUtil.KnownNumber(w, "pct_of_limit", c.PctOfLimit);
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray();
+        }
+
+        w.WriteEndObject();
+    }
+
     private static void WriteWatched(Utf8JsonWriter w, WatchedUsage c)
     {
         static double? Mib(long? bytes) => bytes is { } b ? b / (1024.0 * 1024.0) : null;

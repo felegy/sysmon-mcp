@@ -57,6 +57,11 @@ without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view
   | `earlyoom` | Recent kills by earlyoom and the kernel OOM killer, and who the victims were |
   | `peaks` | The worst values of the last seconds to one hour |
   | `events` | Status changes, kills and service starts of the last 48 h |
+  | `describe` | The full explanation of another tool |
+
+  The tool list and the default results are kept short, because they take up the agent's context: `detail: true` returns every
+  field of `health`, `containers` and `events`, `describe` explains the fields, and `SYSMON_TOOLS` limits the list. See
+  [`docs/tools.md`](docs/tools.md#tool-reference).
 
 - **Resource:** `sysmon://health` (`application/json`): the same payload as the `health` tool.
 - **Capabilities:** modern `server/discover` advertises `tools` and `resources.subscribe: true` (the closest match
@@ -126,6 +131,7 @@ value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 | `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](docs/health.md#threshold-tuning) |
 | `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that `health` and `peaks` ignore; see [Disk exclusion](docs/health.md#disk-exclusion). **Unlike the other variables an empty value counts**: it excludes nothing. An entry that is not an absolute path is a configuration error (exit 2). |
 | `SYSMON_WATCH_CGROUPS` | empty: nothing watched | Comma-separated cgroups to watch next to the host: an absolute path below the cgroup2 root (`/user.slice/user-1001.slice`) or a systemd slice name (`user-1001.slice`, expanded the systemd way; `-.slice` is the root). Anything else (`foo.service`, a `..` segment) is dropped with one warning at startup, never an error. See [Watching the agent slice](docs/health.md#watching-the-agent-slice). |
+| `SYSMON_TOOLS` | unset: all tools | Comma-separated tool names to list in `tools/list`, for example `health,containers,earlyoom`; `describe` is always listed. The other tools can still be called by name. An unknown name is a configuration error (exit 2). |
 | `STATE_DIRECTORY` | set by systemd | Directory of `events.jsonl` (with `StateDirectory=`; the first entry if several). Wins over `SYSMON_STATE_DIR`. See [Event history](docs/tools.md#event-history). |
 | `SYSMON_STATE_DIR` | unset: events in memory only | Absolute path of the state directory for `events.jsonl` when systemd does not set `STATE_DIRECTORY`; a relative path is a configuration error (exit 2). A directory that is missing or not writable at start is not an error: one `warn`, then memory only. |
 | `NOTIFY_SOCKET` | set by systemd | sd_notify: `READY=1` once the listener is bound (or, in stdio mode, once the transport starts) and `STOPPING=1` when shutdown begins. A path or `@abstract` name; unset means no notification. |
@@ -158,7 +164,7 @@ ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POS
 ### Client hooks
 
 `sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` runs as a tool-call hook of the client and asks the running
-service. At `warn` the agent gets a short context text, at `critical` a shell command that starts heavy work is refused
+service. At `warn` the agent gets a short context text once, at `critical` a shell command that starts heavy work is refused
 (looking at and stopping containers stays possible), and an OOM kill is explained once. It always exits 0 and fails open.
 This is the main way a warning reaches an agent, because no tested client opens a push stream. Rules, variables and
 installation: [`docs/hooks.md`](docs/hooks.md).
@@ -273,16 +279,17 @@ mcp() {
 curl -sS "$URL" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -H "MCP-Protocol-Version: $MV" -H 'Mcp-Method: tools/list' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{'"$META"'}}' | jq -r '.result.tools[].name'
-mcp health | jq '{status, reasons, notes, server_rss_mib, last_kill_at}'
+mcp health
+mcp health '{"detail":true}' | jq '{psi_memory, disks, server_rss_mib}'
 mcp top_memory_processes '{"n":5}'
 mcp containers '{"limit":50}' | jq '.containers[] | select(.oom_kills > 0)'
 mcp earlyoom | jq '{journal, kernel_journal, kills: [.kills[] | {at, killer, name, constraint, memory_max_mib}]}'
 mcp peaks '{"window_s":3600}' | jq '{worst_status, max_ram_drop_pp, max_server_rss_mib, kernel_oom_kills}'
-mcp events '{"kind":"kill","limit":20}' | jq '{persistent, kills: [.events[].kill.name]}'
+mcp events '{"kind":"kill","limit":20}' | jq '[.events[].kill.name]'
 /usr/local/bin/sysmon-mcp --version
 ```
 
-The full guide covers the examples for all eleven tools, a check of a container memory-limit (memcg) kill by the
+The full guide covers the examples for all twelve tools, a check of a container memory-limit (memcg) kill by the
 kernel OOM killer, a manual `--hook` run and the common errors (401, `-32020` header mismatch, connection refused):
 [`docs/curl-testing.md`](docs/curl-testing.md), or as one web page,
 [`docs/curl-testing.html`](docs/curl-testing.html) (download it and open it in a browser; it has no external
