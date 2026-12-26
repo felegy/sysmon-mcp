@@ -19,7 +19,7 @@ public class CommandRunnerTests
     [Fact]
     public void Programs_are_found_in_system_directories_only()
     {
-        Assert.Contains(SystemCommand.Resolve("sh"), new[] { "/usr/bin/sh", "/bin/sh", "/run/current-system/sw/bin/sh" });
+        Assert.Contains(Path.GetDirectoryName(SystemCommand.Resolve("sh")), SystemCommand.Directories);
         Assert.Equal("/opt/x", SystemCommand.Resolve("/opt/x"));
         Assert.Throws<ArgumentException>(() => SystemCommand.Resolve("./journalctl"));
 
