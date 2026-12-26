@@ -1,6 +1,6 @@
 # Deployment
 
-The container image, the systemd service and Kairos. Overview: [README](../README.md#deployment).
+The container image, the systemd service and Kairos. Overview: [README](../README.md#install).
 
 ## Container image
 
@@ -61,6 +61,7 @@ Install:
 ```bash
 sudo install -d -m 0755 -o root -g root /opt/sysmon
 sudo install -m 0755 -o root -g root sysmon-mcp /opt/sysmon/sysmon-mcp
+sudo ln -sfn /opt/sysmon/sysmon-mcp /usr/local/bin/sysmon-mcp   # the hook configs use this path
 sudo install -m 0644 deploy/systemd/sysmon-mcp.service /etc/systemd/system/sysmon-mcp.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now sysmon-mcp
@@ -74,8 +75,7 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/claude-managed-settings.jso
 sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/github-copilot/policy.d/sysmon-mcp.json
 ```
 
-The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`; with the `/opt/sysmon` path above, edit the command in
-both files.
+The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`; the link above provides it.
 
 Verify:
 

@@ -1,0 +1,91 @@
+# Development
+
+Building, testing and finding your way around. For using sysmon-mcp, see the [README](../README.md).
+
+## Background
+
+The target is an agent VM (Ubuntu, 8 GB RAM) with **zram** swap (~3.9 GiB) and **earlyoom**. earlyoom kills
+the largest process when available RAM is below 5% **and** free swap is below 10% (`-m 5 -s 10`). Agents often
+start many containers in parallel and cannot see the machine's memory state, so earlyoom kills their work
+without warning (exit 137, `OOMKilled=false`). sysmon-mcp gives agents that view and warns them before the kill.
+
+The original proof of concept (a single file, legacy MCP only, no tests) is kept in
+[`docs/poc/`](poc/Program.cs) for reference. The design brief is in
+[`sysmon-mcp-agent-prompt.md`](../sysmon-mcp-agent-prompt.md).
+
+## Build
+
+Requirements: the .NET SDK pinned in [`global.json`](../global.json) (`10.0.400`, `rollForward: latestPatch`, so any
+`10.0.4xx` works), `clang` and `zlib1g-dev` (the Native AOT toolchain).
+
+```bash
+dotnet publish src/SysMon/SysMon.csproj -c Release -r linux-x64     # also linux-arm64
+```
+
+The binary is `src/SysMon/bin/Release/net10.0/linux-x64/publish/sysmon-mcp` (next to a `.dbg` symbol file that you
+do not need to ship). The build has zero warnings (warnings are errors) and no reflection-based JSON.
+
+Measured on x64 (approximate): binary **4.6 MiB** (4,787,592 bytes, with the hook regex), idle **RSS about 7 MB** (HTTP mode, a few seconds after
+start, no clients). `--version` prints the version, plus `+<git commit>` when built in a git checkout. The images and bundles built by CI carry it too; a local `docker build` can pass `--build-arg SOURCE_REVISION=$(git rev-parse HEAD)` (without it the bare version is printed).
+
+```bash
+dotnet test        # unit tests (xUnit, Microsoft.Testing.Platform)
+```
+
+Prebuilt `linux-x64` and `linux-arm64` binaries are attached to each
+[GitHub Release](https://github.com/felegy/sysmon-mcp/releases) as `sysmon-mcp-<version>-linux-<arch>.tar.gz`,
+together with `SHA256SUMS`. Verify a download with `sha256sum -c --ignore-missing SHA256SUMS` and
+`gh attestation verify <tarball> --repo felegy/sysmon-mcp` (build provenance).
+
+## Tests
+
+| Command | Covers |
+|---|---|
+| `dotnet test` | The unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
+| `bash tests/integration.sh [binary]` | 78 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
+
+## Project layout
+
+```
+src/SysMon/
+  Program.cs, CheckCommand.cs   CLI entry point and the --check one-shot
+  Hosting/                      configuration, logfmt logger, listen addresses, sd_notify, service graph
+  Hooks/                        --hook: client hook input, decision, output, state file, tiny HTTP client
+  Metrics/                      /proc and /sys readers and parsers, earlyoom via systemctl/journalctl
+  Events/                       event history: records, JSON Lines store, recorder
+  Monitor/                      thresholds, assessment, hysteresis, monitor loop, peaks ring buffer
+  Protocol/                     JSON-RPC, era selection, MCP dispatcher, tools, payloads
+  Push/                         subscriber hub (bounded queues)
+  Transports/                   stdio and the hand-written HTTP server
+tests/
+  SysMon.Tests/                 unit tests with fixture files
+  integration.sh, pressure.sh   integration test and manual pressure test
+deploy/
+  systemd/sysmon-mcp.service    hardened unit (TCP active, Unix socket variant commented)
+  sysusers.d/sysmon.conf        static user for the Unix socket variant
+docs/                           tools, health rules, hooks, deployment, observed clients, curl guide
+docs/poc/                       the original proof of concept
+Dockerfile                      chiseled Ubuntu 24.04 image
+```
+
+## How it works
+
+- **Monitor loop:** one dedicated thread samples every `SYSMON_INTERVAL_MS`. It escalates at once and
+  de-escalates only after **5 consecutive calmer samples** (hysteresis), and then only down to the worst level seen
+  in that calm run. It feeds the `peaks` ring buffer (one hour of samples, at most 20000 samples, at most 256
+  transitions).
+- **Not implemented:** pushing at once on a real earlyoom kill and recording the victim in `peaks`. The server does
+  follow the earlyoom journal (one long-lived `journalctl -f` child, restarted with a 2 s to 60 s backoff, killed on
+  shutdown) to keep the last 50 lines for the `earlyoom` tool; if the follower is down, the tool falls back to a
+  cached one-shot read. A second follower with the same process handling (`journalctl -k -n 200 -f`, kernel messages of
+  this boot) keeps the kernel OOM kills; see [Kernel OOM kills](tools.md#kernel-oom-kills).
+
+## Contributing and releases
+
+- Changes start with an issue and go into `main` through a pull request. CI builds without warnings, runs the unit and integration
+  tests on x64 and arm64 and smoke-tests the container image and the Kairos bundle.
+- A release is a `vX.Y.Z` tag on `main`; it must match the version in
+  [`src/SysMon/SysMon.csproj`](../src/SysMon/SysMon.csproj). CI then attaches the binaries and `SHA256SUMS` and pushes both images.
+- With the version also change the pinned versions in the README, [`docs/deployment.md`](deployment.md) and
+  [`deploy/kairos-bundle/README.md`](../deploy/kairos-bundle/README.md).

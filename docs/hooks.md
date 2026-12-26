@@ -1,6 +1,6 @@
 # Client hooks
 
-How a health warning reaches Claude Code and Copilot CLI. Overview: [README](../README.md#client-hooks).
+How a health warning reaches Claude Code and Copilot CLI. Overview: [README](../README.md#hooks).
 
 ## Client hooks (`--hook`)
 
@@ -87,7 +87,7 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/gi
   hooks off. The config hooks `PreToolUse`, `PostToolUse` and `PostToolUseFailure` for every tool (`matcher` `*`).
 - **Copilot CLI** loads policy hooks from `/etc/github-copilot/policy.d/*.json`; each file must be owned by root and not be
   group- or world-writable. They cannot be disabled. The config hooks `preToolUse` and `postToolUse`.
-- The binary must be at `/usr/local/bin/sysmon-mcp`; change the path in both files otherwise. The files install the hooks
+- The binary (or a link to it) must be at `/usr/local/bin/sysmon-mcp`; change the path in both files otherwise. The files install the hooks
   for every user of the machine.
 
 **Token.** The files are world-readable, so they never contain a token. If the service has a token, put the same token

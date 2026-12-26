@@ -1,6 +1,6 @@
 # Health assessment and thresholds
 
-How `ok`, `warn` and `critical` are decided, and how to tune it. Overview: [README](../README.md#health-status).
+How `ok`, `warn` and `critical` are decided, and how to tune it. Overview: [README](../README.md#configure).
 
 ## Health assessment
 

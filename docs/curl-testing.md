@@ -3,8 +3,7 @@
 This guide calls a running sysmon-mcp over HTTP with `curl` and `jq`, without an MCP client. Every command was run
 against the published binary. All calls use the modern protocol era (`2026-07-28`), which is stateless: there is no
 `initialize` handshake and no session, so each call is one `curl`. The same guide as a single web page:
-[`curl-testing.html`](curl-testing.html). The short version is in the
-[README](../README.md#testing-from-the-command-line).
+[`curl-testing.html`](curl-testing.html).
 
 Contents:
 
