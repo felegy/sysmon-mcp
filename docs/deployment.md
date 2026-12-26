@@ -35,6 +35,8 @@ Limitations inside a container:
 
 - `/proc/meminfo`, PSI and zram describe the **host** (the numbers are right).
 - `top_memory_processes` only sees the container's own PIDs.
+- `containers` returns an empty list even when containers run on the host, because the container has its own cgroup namespace.
+- `disk` does not see the host's filesystems, only what is mounted into the container (such as `/etc/hosts`).
 - `earlyoom` reports `active: "unknown"` (no `systemctl`, no journal, and the host's earlyoom process is not visible).
 
 For the real VM use case, run the binary as a systemd service (below).
@@ -76,6 +78,9 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/gi
 
 The hook configs expect the binary at `/usr/local/bin/sysmon-mcp`. The unit file in the repo has
 `/opt/sysmon/sysmon-mcp`, so the `sed` above changes that path.
+
+If you installed to `/opt/sysmon` before, the old binary stays there. Change stdio client entries that point to
+`/opt/sysmon/sysmon-mcp`, then remove the directory.
 
 Verify:
 

@@ -118,8 +118,8 @@ docker run --rm -e SYSMON_LISTEN=tcp://0.0.0.0:8765 \
   -p 127.0.0.1:8765:8765 ghcr.io/felegy/sysmon-mcp:0.10.0                 # HTTP, loopback only
 ```
 
-> In a container, host memory and PSI are correct, but the processes of the host and the earlyoom journal are not visible. For
-> all features, run the systemd service.
+> In a container, host memory and PSI are correct, but the rest of the host is hidden: its processes, other containers
+> (`containers` returns an empty list), its disks and the earlyoom journal. For all features, run the systemd service.
 
 ---
 
@@ -142,7 +142,7 @@ Then run `sudo systemctl restart sysmon-mcp`.
 | `SYSMON_WATCH_CGROUPS` | none | Slices to watch next to the host ([below](#watch-an-agent-slice)) |
 | `SYSMON_TOOLS` | all | Tools to offer, for example `health,containers,earlyoom`. Saves context in clients that load every tool, such as Copilot CLI |
 | `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that do not count |
-| `SYSMON_LISTEN` | in the unit: `tcp://127.0.0.1:8765` | Address, or a Unix socket such as `unix:///run/sysmon/sysmon.sock` |
+| `SYSMON_LISTEN` | in the unit: `tcp://127.0.0.1:8765` | Address and port, for example `tcp://127.0.0.1:9000`. Hooks installed by hand need the same value ([how](docs/hooks.md#installing-the-hooks)). A Unix socket also needs [changes to the unit](docs/deployment.md#deployment-systemd) |
 | `SYSMON_TOKEN` | none | Bearer token that every request must send. Keep it in a root-only file, see [Token](docs/deployment.md#deployment-systemd) |
 
 All variables, the command line, exit codes and logs: [configuration reference](docs/configuration.md).
@@ -197,7 +197,8 @@ sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json \
 
 **On Kairos**, add `SYSMON_HOOKS=1` to `/usr/local/etc/sysmon-mcp.env` and reboot.
 
-The files apply to every user of the machine. If the service has a token, the hooks need it too. Token setup, the exact rules and
+The files apply to every user of the machine. If the service has a token or a non-default address, the hooks need it too; without
+it they silently do nothing. Token setup, the exact rules and
 the variables of the hooks: [hooks guide](docs/hooks.md).
 
 ### Watch an agent slice
