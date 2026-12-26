@@ -20,7 +20,43 @@ legacy path. Because none of the three clients subscribes, push alone reaches no
 [client hooks](hooks.md#client-hooks---hook) are therefore the main delivery channel, with the [agent guidance](../README.md#agent-guidance) as the
 fallback.
 
+### What reaches the model
+
+Measured on 2026-12-26 with v0.10.0. For Copilot CLI and Codex CLI a local stand-in for the model API recorded the request
+body of a `copilot -p` and a `codex exec` run; the Claude Code row was measured for #100, before the release:
+
+| Client | sysmon tools in the first request | Output schemas |
+|---|---|---|
+| Claude Code 2.1.358 | loaded on demand (tool search) | not sent |
+| Copilot CLI 1.0.129, custom model provider (`completions` and `responses` API) | all 12: name, description, input schema | not sent |
+| Codex CLI 0.174.0 (`responses` API) | all 12: name, description, input schema | not sent |
+
+So the output schemas (about 5500 tokens) take no context in these clients. Copilot CLI and Codex CLI send the whole tool
+list, so there `SYSMON_TOOLS` saves context directly. Copilot CLI with GitHub's own model routing was not recorded.
+
+To repeat it, use a local endpoint, an empty `COPILOT_HOME` or `CODEX_HOME` and no tokens in the environment: for Copilot CLI
+`COPILOT_OFFLINE=true`, `COPILOT_PROVIDER_BASE_URL` and `COPILOT_MODEL`, for Codex CLI `-c model_provider=...` with
+`-c 'model_providers.<name>={...}'`. Save only the request body, not the headers.
+
 ### Client hooks, measured live
+
+#### v0.10.0: forced states
+
+Runs on 2026-12-26 with Claude Code 2.1.335 (`claude -p`) and Copilot CLI 1.0.129 (`copilot -p`) on an 8 GB host without
+swap, against private servers with forced thresholds. Both clients behaved the same:
+
+| Step | Result |
+|---|---|
+| First shell command at `warn` (disk) | context text |
+| Next command, nothing changed | silent |
+| RAM problem joins, status still `warn` | context text once, then silent |
+| Shell command in a subagent | context text once, in the subagent's own context |
+| `docker run` at `critical` | refused with the reason |
+| `docker ps` at `critical` | runs, with the context text |
+
+Not covered: real memory pressure with this version, and interactive sessions.
+
+#### v0.3.0 to v0.3.3: forced states and real memory pressure
 
 Test VM: 2 vCPU, 8 GB RAM, 4 GB swap, earlyoom v1.7 (SIGTERM at 5 % free RAM and 10 % free swap), Kairos bundle install
 with `SYSMON_HOOKS=1` and the token file. Clients: Claude Code 2.1.335 and Copilot CLI 1.0.124/1.0.125 (upgraded during
