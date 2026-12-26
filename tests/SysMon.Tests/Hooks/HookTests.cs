@@ -19,7 +19,7 @@ public class HookInputTests
     public void Claude_bash_payload()
     {
         var i = Claude("""{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"docker run x","description":"d"},"extra":[1,2]}""");
-        Assert.Equal(new HookInput("PreToolUse", "Bash", "docker run x"), i);
+        Assert.Equal(new HookInput("PreToolUse", "Bash", "docker run x", "s"), i);
     }
 
     [Fact]
@@ -32,8 +32,9 @@ public class HookInputTests
     [Fact]
     public void Copilot_tool_args_as_an_object()
     {
-        var i = Copilot("""{"timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":{"command":"make -j8","description":"x"}}""");
+        var i = Copilot("""{"sessionId":"s","timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":{"command":"make -j8","description":"x"}}""");
         Assert.Equal("bash", i.ToolName);
+        Assert.Equal("s", i.SessionId);
         Assert.Equal("make -j8", i.Command);
     }
 
@@ -99,11 +100,11 @@ public class HookHeavyTests
     [InlineData("timeout 30m go test ./...", true)]
     [InlineData("nohup npm ci &", true)]
     [InlineData("exec docker run x", true)]
-    [InlineData("command docker ps", true)]
-    [InlineData("ls | xargs docker rm", true)]
+    [InlineData("command docker run x", true)]
+    [InlineData("ls | xargs docker start", true)]
     [InlineData("ls | xargs -n 1 -P 4 make", true)]
-    [InlineData("echo $(docker ps -q)", true)]
-    [InlineData("echo \"$(docker ps -q)\"", true)]
+    [InlineData("echo $(docker run x)", true)]
+    [InlineData("echo \"$(docker run x)\"", true)]
     [InlineData("echo `make -n`", true)]
     [InlineData("(cd x && make)", true)]
     [InlineData("echo hi\ndocker build .\necho done", true)]
@@ -112,20 +113,121 @@ public class HookHeavyTests
     [InlineData("#!/bin/bash\nset -e\n# docker is nice\necho start\nif true; then\n  echo make\nfi", false)]
     [InlineData("bash -c 'cd x && make'", true)]
     [InlineData("bash -c 'echo make'", false)]
-    [InlineData("/usr/bin/docker ps", true)]
+    [InlineData("/usr/bin/docker run x", true)]
     [InlineData("~/.cargo/bin/cargo build", true)]
     [InlineData("./node_modules/.bin/yarn install", true)]
-    [InlineData("\"/usr/bin/docker\" ps", true)]
+    [InlineData("\"/usr/bin/docker\" run x", true)]
     [InlineData("/usr/bin/sudo docker run x", true)]
     [InlineData("/opt/dockerish/tool run", false)]
     [InlineData("cat /usr/bin/docker", false)]
     [InlineData("ls ./make", false)]
     [InlineData("echo \"unterminated docker", false)]
-    [InlineData("echo ((( docker", true)] // a subshell opens: docker is a command
+    [InlineData("echo ((( make", true)] // a subshell opens: make is a command
     [InlineData("sudo", false)]
     [InlineData("sudo -u", false)]
     [InlineData("a=b", false)]
     public void Default_regex_matches_only_in_command_position(string command, bool heavy) =>
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
+
+    [Theory]
+    // looking and freeing memory must stay possible at critical
+    [InlineData("docker ps", false)]
+    [InlineData("docker stop abc", false)]
+    [InlineData("docker kill $(docker ps -q)", false)]
+    [InlineData("docker ps -q | xargs docker rm -f", false)]
+    [InlineData("docker logs run", false)]
+    [InlineData("docker compose -f a.yml down", false)]
+    [InlineData("docker-compose down", false)]
+    [InlineData("docker system prune", false)]
+    [InlineData("docker --version", false)]
+    [InlineData("podman stats --no-stream", false)]
+    // starting work is refused, whatever options come first
+    [InlineData("docker --context lab -D run x", true)]
+    [InlineData("docker container run x", true)]
+    [InlineData("docker buildx build .", true)]
+    [InlineData("docker start abc", true)]
+    [InlineData("docker compose -f a.yml --profile dev up -d", true)]
+    [InlineData("docker-compose up", true)]
+    [InlineData("podman pull x", true)]
+    [InlineData("docker compose scale web=3", true)]
+    [InlineData("docker service create x", true)]
+    [InlineData("docker service ls", false)]
+    [InlineData("docker stack deploy -c a.yml s", true)]
+    [InlineData("docker stack rm s", false)]
+    [InlineData("podman kube play a.yml", true)]
+    [InlineData("podman pod start p", true)]
+    // line continuations, substitutions and quoted option values do not hide the subcommand
+    [InlineData("docker compose -f a.yml \\\n  up -d", true)]
+    [InlineData("docker \\\r\n run x", true)]
+    [InlineData("docker compose -f a.yml \\\n  down", false)]
+    [InlineData("echo a \\\n make", false)]
+    [InlineData("docker compose -f \"$(pwd)/a.yml\" up -d", true)]
+    [InlineData("docker compose -f $(pwd)/a.yml up -d", true)]
+    [InlineData("docker compose -f `pwd`/a.yml up -d", true)]
+    [InlineData("docker compose -f \"$(pwd)/a.yml\" down", false)]
+    [InlineData("docker compose -f <(cat a.yml) up", true)]
+    [InlineData("docker compose --env-file \"my file.env\" up -d", true)]
+    [InlineData("docker compose --env-file 'my file.env' -f my\\ a.yml up", true)]
+    [InlineData("docker compose --env-file \"my up file\" down", false)]
+    [InlineData("docker stop \"$(docker ps -q | head -1)\" && make", true)]
+    [InlineData("FOO=$(date) make", true)]
+    [InlineData("echo $(date) make", false)]
+    [InlineData("docker compose -f \"$(pwd", false)]
+    [InlineData("make $(nproc", true)]
+    [InlineData("buildah bud .", true)]
+    // lookups and names that only begin alike
+    [InlineData("command -v docker", false)]
+    [InlineData("command -v make && echo yes", false)]
+    [InlineData("make --version", false)]
+    [InlineData("cargo -V", false)]
+    [InlineData("make-foo", false)]
+    [InlineData("make>log", true)]
+    [InlineData("make -v all", true)]
+    // launchers and wrappers scripts
+    [InlineData("uv run pytest -n 8", true)]
+    [InlineData("uv run --with x python -m pytest", true)]
+    [InlineData("python3.12 -m pytest", true)]
+    [InlineData("python script.py", false)]
+    [InlineData("uv run script.py", false)]
+    [InlineData("npx --yes jest", true)]
+    [InlineData("npx prettier .", false)]
+    [InlineData("./gradlew build", true)]
+    [InlineData("./mvnw package", true)]
+    [InlineData("bun test", true)]
+    [InlineData("ls | xargs -i docker run {}", true)]
+    public void Default_pattern_refuses_starting_work_but_not_looking_or_stopping(string command, bool heavy) =>
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
+
+    [Theory]
+    [InlineData("git commit -m \"$(cat <<'EOF'\nFix\n\nmake it's parser stricter\nEOF\n)\"", false)]
+    [InlineData("git commit -m \"$(cat <<'EOF'\nmake\nEOF\n)\" && make", true)]
+    [InlineData("cat > README.md <<EOF\ndocker run x\nEOF", false)]
+    [InlineData("cat > README.md <<EOF\ndocker run x\nEOF\ndocker run x", true)]
+    [InlineData("cat <<'EOF'\nmake", false)]                             // no end: the rest is the body
+    [InlineData("cat <<-EOF\n\tmake\n\tEOF\nls", false)]
+    [InlineData("cat <<EOF\r\nmake\r\nEOF\r\nls", false)]
+    [InlineData("cat <<A <<'B'\nmake\nA\nmake\nB\nls", false)]
+    [InlineData("cat <<A <<'B'\nmake\nA\nmake\nB\nmake", true)]
+    [InlineData("cat <<EOF | docker run -i x\nhello\nEOF", true)]        // the rest of the line still counts
+    [InlineData("cat <<EOF\n\"$(docker run x)\"\nEOF", true)]          // expanded in an unquoted body
+    [InlineData("cat <<EOF\na `make` b\nEOF", true)]
+    [InlineData("cat <<'EOF'\n$(docker run x)\nEOF", false)]            // but not in a quoted one
+    [InlineData("bash <<'EOF'\ncd x\nmake\nEOF", true)]                 // a shell runs its body
+    [InlineData("sudo bash -s <<EOF\necho make\nEOF", false)]
+    [InlineData("cat <<'EOF' | bash\nmake\nEOF", true)]                   // also at the end of a pipe
+    [InlineData("cat <<'EOF' | sudo bash -eo pipefail -s x\nmake\nEOF", true)]
+    [InlineData("bash > log <<'EOF'\nmake\nEOF", true)]
+    [InlineData("bash x.sh <<'EOF'\nmake\nEOF", false)]                   // here it is only the script's input
+    [InlineData("cat <<'EOF' | grep bash\nmake\nEOF", false)]
+    [InlineData("let x=1<<2\nmake", true)]
+    [InlineData("cat <<< make\nls", false)]
+    [InlineData("cat <<< x\nmake", true)]
+    [InlineData("n=$((1<<k))\nmake", true)]                               // a shift, not a here-document
+    [InlineData("echo \"$((1<<k))\"\nmake", true)]
+    [InlineData("echo \"$(date) make it\"", false)]                      // still the same quoted word
+    [InlineData("echo \"$(date)make it\"", false)]
+    [InlineData("echo \"`date` make it\"; make", true)]
+    public void Here_document_bodies_are_not_commands(string command, bool heavy) =>
         Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
 
     [Fact]
@@ -145,7 +247,7 @@ public class HookHeavyTests
     {
         Assert.Equal(["echo a", "docker ps", "x y"], ShellCommandSegments.Commands("echo a; sudo -E docker ps | FOO=1 x y"));
         Assert.Equal(["echo 'a;b' \"c|d\""], ShellCommandSegments.Commands("echo 'a;b' \"c|d\""));
-        Assert.Equal(["echo \"", "docker ps", "\""], ShellCommandSegments.Commands("echo \"$(docker ps)\""));
+        Assert.Equal(["docker ps", "echo \"$\""], ShellCommandSegments.Commands("echo \"$(docker ps)\""));
     }
 
     [Fact]
@@ -158,6 +260,9 @@ public class HookHeavyTests
             string.Concat(Enumerable.Repeat("a=b ", 50_000)), string.Concat(Enumerable.Repeat("sudo ", 50_000)) + "docker",
             string.Concat(Enumerable.Repeat("echo \"$(", 20_000)), new string(';', 100_000), string.Concat(Enumerable.Repeat("bash -c '", 5000)),
             new string('\\', 100_001), string.Concat(Enumerable.Repeat("docker\n", 20_000)),
+            string.Concat(Enumerable.Repeat("cat <<a\n", 20_000)), string.Concat(Enumerable.Repeat("bash <<a <<b\n$(", 5000)),
+            "docker" + string.Concat(Enumerable.Repeat(" -a b", 20_000)), "docker" + string.Concat(Enumerable.Repeat(" -a \"b c\"", 20_000)), "docker -" + new string('a', 20_000) + "\"",
+            string.Concat(Enumerable.Repeat("$(", 20_000)), string.Concat(Enumerable.Repeat("$(a <<b | bash\n", 5000)), "uv run" + string.Concat(Enumerable.Repeat(" -a", 20_000)),
         };
         var watch = System.Diagnostics.Stopwatch.StartNew();
         foreach (var input in inputs) _ = HookDecider.IsHeavy(heavy, input);
@@ -630,6 +735,26 @@ public sealed class HookStateTests : IDisposable
     }
 
     [Fact]
+    public void Each_session_has_its_own_state_and_old_files_are_removed()
+    {
+        var state = new HookState("warn", new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero), null);
+        new HookStateStore(HookClientKind.Claude, _root, Uid, "../../a").Save(state);
+        Assert.Equal(state, new HookStateStore(HookClientKind.Claude, _root, Uid, "../../a").Load());
+        Assert.Equal(HookState.Empty, new HookStateStore(HookClientKind.Claude, _root, Uid, "b").Load());
+        Assert.Equal(HookState.Empty, new HookStateStore(HookClientKind.Claude, _root, Uid).Load());
+
+        // The id is hashed, so it cannot leave the directory.
+        var dir = Path.Combine(_root, "sysmon-hook");
+        var file = Assert.Single(Directory.GetFiles(_root, "*", SearchOption.AllDirectories));
+        Assert.Equal(dir, Path.GetDirectoryName(file));
+
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow - HookStateStore.KeepFor - TimeSpan.FromMinutes(1));
+        new HookStateStore(HookClientKind.Claude, _root, Uid, "b").Save(state);
+        Assert.False(File.Exists(file));
+        Assert.Single(Directory.GetFiles(dir));
+    }
+
+    [Fact]
     public void Corrupt_file_is_ignored()
     {
         var dir = Path.Combine(_root, "sysmon-hook");
@@ -1049,6 +1174,22 @@ public sealed class HookCommandTests : IDisposable
         Assert.Equal((HookClientKind.Copilot, HookEvent.PostToolUse), (c, e));
         Assert.False(HookCommand.TryParseArgs(["--hook", "gemini", "pre-tool-use"], out _, out _));
         Assert.False(HookCommand.TryParseArgs(["--hook", "claude"], out _, out _));
+    }
+
+    [Fact]
+    public async Task Parallel_sessions_each_get_the_context_once_and_the_kill_once()
+    {
+        var kill = KillAt(5);
+        using var server = new FakeHookServer((tool, _) => tool == "earlyoom" ? EarlyOomReply(5)
+            : FakeHookServer.Ok($$"""{"status":"warn","reasons":["r"],"last_kill_at":"{{kill}}"}"""));
+        foreach (var session in new[] { "a", "b" })
+        {
+            var pre = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}""";
+            var post = $$$"""{"session_id":"{{{session}}}","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}""";
+            Assert.Contains("warn", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
+            Assert.Equal("", (await Run(HookClientKind.Claude, HookEvent.PreToolUse, pre, Env(server.Listen))).Out);
+            Assert.Contains("cc1plus", (await Run(HookClientKind.Claude, HookEvent.PostToolUse, post, Env(server.Listen))).Out);
+        }
     }
 
     // ---- end to end against the real server with forced thresholds ----

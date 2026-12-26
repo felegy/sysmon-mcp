@@ -7,8 +7,8 @@ namespace SysMon.Monitor;
 /// costly next to a 1 s tick, so it is cached and refreshed at most every <c>diskRefresh</c> (default 10 s), unless a
 /// caller asks for fresh data. Block device utilisation and queue depth come from /proc/diskstats: <see cref="Take()"/> (the monitor's
 /// tick) records an observation and measures against the previous one; <see cref="Take(bool)"/> (tool calls, --check)
-/// reuses a monitor observation younger than 3 s (its figures are averages over the last ~10 s), otherwise reads twice
-/// 2 s apart (weaker burst filtering than the running monitor). Thread-safe: the monitor thread
+/// reuses a monitor observation younger than 3 s (its figures are averages over the last ~10 s), measures from the monitor's
+/// older observations to now if there are any, and otherwise (no monitor) reads twice 2 s apart (weaker burst filtering). Thread-safe: the monitor thread
 /// and tool calls share one instance.
 /// </summary>
 public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? diskRefresh = null, Action<TimeSpan>? sleep = null,
@@ -80,6 +80,9 @@ public sealed class Sampler(MetricsReader reader, TimeProvider time, TimeSpan? d
     {
         var first = reader.DiskIo(now);
         if (first is null) return null;
+        // The monitor has older observations: they already span a window, so one read is enough. Never sleep then: a client
+        // hook gives a health call only 1 s.
+        if (_busy.Peek(first) is { } sinceMonitor) return sinceMonitor;
         _sleep(BusyWindow);
         var at = time.GetUtcNow();
         var second = reader.DiskIo(at);

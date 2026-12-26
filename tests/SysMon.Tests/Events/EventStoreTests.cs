@@ -245,6 +245,34 @@ public sealed class EventStoreTests : IDisposable
     }
 
     [Fact]
+    public void After_a_failed_write_the_file_is_retried_and_gets_the_events_it_missed()
+    {
+        var s = Create();
+        Record(s, Status(reason: "before"));
+        // A directory in the file's place fails every write, also for root.
+        File.Move(File_, File_ + ".aside");
+        Directory.CreateDirectory(Path.Combine(File_, "x"));
+        Record(s, Status(reason: "missed"));
+        Assert.False(s.Persistent);
+        Assert.Single(_warnings);
+
+        _time.Advance(EventStore.RetryEvery); // still broken: one more quiet try
+        Record(s, Status(reason: "missed too"));
+        Assert.False(s.Persistent);
+        Assert.Single(_warnings);
+
+        Directory.Delete(File_, recursive: true);
+        Record(s, Status(reason: "too early"));
+        Assert.False(s.Persistent);
+        _time.Advance(EventStore.RetryEvery);
+        Record(s, Status(reason: "after"));
+        Assert.True(s.Persistent);
+
+        Assert.Equal(["after", "too early", "missed too", "missed", "before"],
+            Create().Query(TimeSpan.FromHours(1), null, 10).Select(e => e.Reasons![0]));
+    }
+
+    [Fact]
     public void Query_filters_by_kind_window_and_limit_newest_first()
     {
         var s = Create();

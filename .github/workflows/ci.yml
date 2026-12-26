@@ -110,6 +110,9 @@ jobs:
           # Only the binary: the .dbg symbol files in out/ are not shipped.
           cp out/sysmon-mcp LICENSE README.md "dist/${name}/"
           cp -r deploy "dist/${name}/"
+          # The README links to these pages.
+          mkdir "dist/${name}/docs"
+          cp docs/*.md docs/*.html "dist/${name}/docs/"
           tar -C dist --owner=0 --group=0 --numeric-owner -czf "${name}.tar.gz" "${name}"
           tar -tzf "${name}.tar.gz"
 

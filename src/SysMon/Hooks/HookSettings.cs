@@ -8,8 +8,32 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
 {
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
 
+    // One shell word; a quoted part may hold spaces.
+    private const string Word = @"(?>(?:""(?:[^""\\]|\\[\s\S])*""|'[^']*'|\\[\s\S]|[^\s""'\\])+)";
+
+    // Options between the words of a command, each with an optional separate value: " -f 'my x.yml' --debug".
+    private const string Options = @"(?:\s+(?=-)" + Word + @"(?:\s+(?!-)" + Word + ")?)*";
+    private const string End = @"(?=[\s<>]|$)";
+
+    /// <summary>
+    /// What a critical status refuses: commands that start work. Of the container tools only the subcommands that start, build
+    /// or fetch something count, so an agent can always look (<c>ps</c>, <c>logs</c>) and free memory (<c>stop</c>, <c>kill</c>,
+    /// <c>rm</c>, <c>compose down</c>). Launchers (<c>uv run</c>, <c>npx</c>, ...) are looked through. A lone version or help
+    /// flag is never heavy.
+    /// </summary>
     public const string DefaultHeavy =
-        @"\b(docker|podman|buildah|nerdctl|make|ninja|cargo|go (build|test)|dotnet (build|test|publish)|npm (ci|install|test|run)|pnpm|yarn|pytest|mvn|gradle)\b";
+        @"(?:(?:(?:uv|poetry|pipenv|pdm)" + Options + @"\s+run|npx|bunx)" + Options + @"\s+)?(?:"
+        + @"(?:docker|podman|nerdctl)" + Options + @"\s+(?:(?:container|image|builder|buildx|pod)" + Options + @"\s+)?"
+        + @"(?:run|build|bake|create|start|restart|unpause|exec|pull|push|load|import|commit)" + End
+        + @"|(?:docker|podman|nerdctl)" + Options
+        + @"\s+(?:service\s+(?:create|scale|update)|stack\s+(?:deploy|up)|kube\s+play|play\s+kube)" + End
+        + @"|(?:(?:docker|podman|nerdctl)" + Options + @"\s+compose|docker-compose|podman-compose)" + Options
+        + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch|scale)" + End
+        + @"|buildah" + Options + @"\s+(?:build|bud|run|from|pull|push|commit)" + End
+        + @"|(?:go\s+(?:build|test)|dotnet\s+(?:build|test|publish)|(?:npm|bun)\s+(?:ci|install|test|run)"
+        + @"|python[0-9.]*\s+-m\s+(?:pytest|tox|build)"
+        + @"|make|ninja|cargo|pnpm|yarn|pytest|tox|jest|vitest|mvnw?|gradlew?)" + End
+        + @"(?!\s+(?:--version|--help|-[vVh])\s*$))";
 
     /// <summary>The default pattern anchored at the start of a command; the default is only ever matched in command position.</summary>
     public static readonly Regex AnchoredDefault = new("^(?:" + DefaultHeavy + ")", RegexOptions.CultureInvariant, MatchTimeout);
@@ -36,7 +60,8 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
 
     /// <summary>
     /// The normal backtracking engine (NonBacktracking adds about 1.1 MB to the AOT binary) with a short match
-    /// timeout; an empty or invalid pattern gives the default, which has no nested quantifiers.
+    /// timeout; an empty or invalid pattern gives the default. Its option loops start each round at a new
+    /// "-" word, so they cannot backtrack exponentially.
     /// </summary>
     public static Regex CompileHeavy(string? pattern)
     {

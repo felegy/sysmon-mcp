@@ -1,0 +1,104 @@
+# Client hooks
+
+How a health warning reaches Claude Code and Copilot CLI. Overview: [README](../README.md#client-hooks).
+
+## Client hooks (`--hook`)
+
+`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` is a one-shot for a client's tool-call hooks. It reads
+the hook JSON on stdin, asks the **running service** (`SYSMON_LISTEN`, default `tcp://127.0.0.1:8765`; `SYSMON_TOKEN`, or
+the file named by `SYSMON_TOKEN_FILE`) for `health` (and, after a tool, sometimes `earlyoom`), and prints one JSON object
+or nothing.
+
+- `ok`: no output. `warn`: a short context text (Claude before the tool, Copilot after it), repeated only when the status
+  changes or after `SYSMON_HOOK_REPEAT_S` seconds (default 120).
+- The state behind "repeated" and "not reported yet" is one small file per client **session** under
+  `$XDG_RUNTIME_DIR/sysmon-hook/` (the hashed `session_id` of Claude Code, `sessionId` of Copilot CLI if it sends one), so
+  parallel sessions each get the warning and the kill explanation. Without a session id the runs of a client share one file.
+  Files untouched for 2 days are removed.
+- `critical`: a shell command that **starts** something heavy is denied with the reasons; any other tool or command gets the
+  context text. The default covers `make`, `ninja`, `cargo`, `go build/test`, `dotnet build/test/publish`,
+  `npm`/`bun ci/install/test/run`, `pnpm`, `yarn`, `pytest`, `tox`, `jest`, `vitest`, `mvn`, `gradle` (also `./mvnw`,
+  `./gradlew`), also behind `uv run`, `poetry run`, `npx`, `python -m` and the like.
+  - **Containers:** of `docker`, `podman`, `nerdctl`, `buildah` and `compose` only the subcommands that start, build or fetch
+    something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, `service create`, ...). `ps`, `logs`,
+    `stats`, `stop`, `kill`, `rm`, `prune` and `compose down` always pass: at `critical` they are how an agent finds and stops
+    what fills the memory or the disk.
+  - **Command position:** the command line is cut into its simple commands at `;`, `&&`, `||`, `|`, `&`, newlines, `(`, `$(`
+    and backticks (text inside quotes does not split and is never a command), leading `VAR=value` assignments and wrappers
+    (`sudo` with its options, `env`, `time`, `nice`, `ionice`, `timeout <duration>`, `nohup`, `exec`, `command`, `xargs` with
+    options) are skipped, and the default pattern must match at the start of what is left. So `cd x && docker build .`,
+    `sudo -E docker run x`, `FOO=1 make -j8`, `ls | xargs docker start` and `echo $(docker run x)` (a command substitution is a
+    command) are denied; `echo docker is great`, `git commit -m "make it work"` and `grep -r "npm install" .` are not.
+  - **Here-documents:** the body is data, so a commit message or a file written with `<<'EOF'` may hold any line. Two parts of
+    it still count: command substitutions in an unquoted body, and the whole body when a shell reads it (`bash <<EOF`,
+    `cat <<EOF | bash`).
+  - A line continued with `\`, a substitution in an argument (`-f "$(pwd)/a.yml"`) and a quoted option value with spaces do not
+    hide the subcommand that follows.
+  - `command -v docker` and a lone `--version` or `--help` are lookups and pass. `bash -c '...'` is looked into. It is a
+    heuristic lexer, not a shell: it never throws and only the first 8 KiB are examined.
+- After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
+  and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal (about 0.4 s
+  before v0.3.3, from the follower's memory since), so the post hook calls it **only when it can matter**. `health`
+  carries `last_kill_at`, the newest kill the server's journal follower knows: the post hook calls `earlyoom` whenever that
+  is newer than the last kill the hook reported and within the last 120 s, **whatever the status** (so a background
+  container killed during a long command is not missed). When `last_kill_at` is absent (an older server, or the follower is
+  not running) the earlier gate applies: the health status is not `ok`, or a hook saw a non-ok status within the last 120 s
+  (kills usually happen while the status is critical or shortly before it recovers). Every hook, pre or post, of either
+  client, records "non-ok seen at" in its state file. With no new kill (or ok health and no recent non-ok on the fallback),
+  the post hook makes one fast call and prints nothing. The explanation names the victim and, when known, who it was, for
+  example `earlyoom killed "bash" (pid 4978, 1661 MiB, uid 0 root, parent "containerd-shim", container eff86e7b774b) at ...`;
+  unknown parts are left out (the unit stands in for a missing container id). Process and unit names are untrusted text: they are quoted, with `"` and `\` escaped and control and invisible characters removed. A kernel kill is told apart: `the kernel killed "python" (pid 23508, 203 MiB, uid 0 root, container 6782d927aa7e) because its container hit its memory limit (200 MiB); this is not a bug in the code: raise the container's --memory or reduce what runs in it.` (a memcg kill of a cgroup that is not a container says `its cgroup` and advises the `MemoryMax` limit; the limit is left out when unknown), and a global one `the kernel OOM killer killed "foo" (...) at ... because the machine ran out of memory; this is not a bug in the code. Reduce parallelism and retry.` Claude's post hook uses `health` only for this gating and
+  injects no warn context (Claude gets it before the tool); Copilot's post hook injects it, throttled as above.
+- A CPU warning (`cpu_warn`, off by default) is a plain `warn`: it only adds context text and can never make a hook deny, because CPU is never `critical`.
+- Fail open: a timeout, a refused connection or a bad reply gives empty stdout, one line on stderr and **exit code 0,
+  always** (Copilot fails closed on a non-zero preToolUse exit). The `earlyoom` call has its own budget; if it times out or
+  fails, the rest of the post hook (for example Copilot's warn context) is still printed and one line goes to stderr.
+
+| Hook variable | Default | Meaning |
+|---|---|---|
+| `SYSMON_HOOK_TIMEOUT_MS` | `1000` | Deadline of the `health` call (connect, send and receive together). Normal calls take about 10 ms; the default only matters when the service is slow, as it can be under heavy memory pressure (it exceeded the earlier 300 ms in 3 of about 30 samples at `critical`). |
+| `SYSMON_HOOK_EARLYOOM_TIMEOUT_MS` | `2000` | Separate deadline of the `earlyoom` call (journal lookup). |
+| `SYSMON_HOOK_REPEAT_S` | `120` | How long a repeated `warn` is held back; `0` repeats every time. |
+| `SYSMON_HOOK_HEAVY` | built-in regex | Which shell commands a `critical` status denies. A custom pattern is applied **unanchored to each simple command** (after the segment split and with assignments and wrappers stripped, see above), not to the whole line and not only at its start: anchor it with `^` if it must match the program name (`^(docker|zip)\b`). A pattern that does not compile falls back to the default. |
+| `SYSMON_TOKEN_FILE` | unset | File holding the bearer token (at most 4 KiB). |
+
+The Copilot payload shape (`toolName`, `toolArgs` as an object or a JSON string) is taken from the documentation. It was
+not captured directly, but a live `copilot -p` shell call was denied by the installed policy hook (see
+[Client hooks, measured live](clients.md#client-hooks-measured-live)).
+
+The hooks are the main way a health warning reaches an agent, because no tested client opens a push stream (see
+[Observed client behavior](clients.md#observed-client-behavior)). The push path stays for clients that do subscribe.
+
+## Installing the hooks
+
+Two ready-made configs are in [`deploy/hooks/`](../deploy/hooks). They run `/usr/local/bin/sysmon-mcp --hook ...` with a
+client-side timeout of 5 s as a backstop (the hook's own deadlines are 1 s for `health` and 2 s for `earlyoom`, so 3 s at most plus the 1 s stdin guard, under the 5 s; it always exits 0). Install them as the
+machine-wide, agent-proof locations of the clients:
+
+```bash
+sudo install -D -m 0644 -o root -g root deploy/hooks/claude-managed-settings.json /etc/claude-code/managed-settings.d/50-sysmon-mcp.json
+sudo install -D -m 0644 -o root -g root deploy/hooks/copilot-policy.json /etc/github-copilot/policy.d/sysmon-mcp.json
+```
+
+- **Claude Code** reads managed settings from `/etc/claude-code/managed-settings.json` and the drop-ins in
+  `/etc/claude-code/managed-settings.d/*.json` (merged alphabetically); a user's `disableAllHooks` cannot switch managed
+  hooks off. The config hooks `PreToolUse`, `PostToolUse` and `PostToolUseFailure` for every tool (`matcher` `*`).
+- **Copilot CLI** loads policy hooks from `/etc/github-copilot/policy.d/*.json`; each file must be owned by root and not be
+  group- or world-writable. They cannot be disabled. The config hooks `preToolUse` and `postToolUse`.
+- The binary must be at `/usr/local/bin/sysmon-mcp`; change the path in both files otherwise. The files install the hooks
+  for every user of the machine.
+
+**Token.** The files are world-readable, so they never contain a token. If the service has a token, put the same token
+alone into a file the agent user can read but not change, for example `/usr/local/etc/sysmon-mcp-hook.token`
+(`root:<agent group>`, mode 0640), and give the hook the path in `SYSMON_TOKEN_FILE`: for Claude Code with an env prefix in
+the command string (the command runs in a shell), for Copilot CLI in the `env` field:
+
+```json
+{ "type": "command", "command": "SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token /usr/local/bin/sysmon-mcp --hook claude pre-tool-use", "timeout": 5 }
+{ "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use", "env": { "SYSMON_TOKEN_FILE": "/usr/local/etc/sysmon-mcp-hook.token" }, "timeoutSec": 5 }
+```
+
+Set it only if the file exists: a `SYSMON_TOKEN_FILE` that cannot be read makes the hook fail (fail open: no context, exit
+0). The same way, pass `SYSMON_LISTEN` if the service listens elsewhere than `tcp://127.0.0.1:8765`. The service itself
+never reads `SYSMON_TOKEN_FILE`. On Kairos the bundle does all of this at boot, opt-in: see
+[Kairos](deployment.md#kairos-immutable-os).

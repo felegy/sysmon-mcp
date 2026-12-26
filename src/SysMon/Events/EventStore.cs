@@ -17,6 +17,8 @@ namespace SysMon.Events;
 /// line is skipped on load).</item>
 /// <item>Permissions: the file and its compaction temp file are created with mode 0600 whatever the umask; an existing file
 /// that is wider is tightened to 0600 when opened (best effort, one warning if it fails).</item>
+/// <item>A failed write (a full disk) keeps the events in memory; the first event at least <see cref="RetryEvery"/> later
+/// rewrites the file from memory, so nothing within the bounds is lost once there is space again.</item>
 /// <item>Without a usable directory the events live in memory only, with the same bounds (<see cref="Persistent"/> is false).</item>
 /// </list>
 /// Thread-safe (monitor thread, journal follower thread and tool calls). Never throws.
@@ -26,6 +28,8 @@ public sealed class EventStore
     public const string FileName = "events.jsonl";
     public const int MaxPerMinute = 60;
     public static readonly TimeSpan DefaultRetention = TimeSpan.FromHours(48);
+    /// <summary>How long after a failed write the next event tries the file again.</summary>
+    public static readonly TimeSpan RetryEvery = TimeSpan.FromMinutes(1);
     public static readonly TimeSpan CompactEvery = TimeSpan.FromHours(1);
     public const long DefaultMaxBytes = 1024 * 1024;
 
@@ -42,6 +46,7 @@ public sealed class EventStore
     private int _pendingDropped;
     private bool _writable;
     private bool _writeWarned;
+    private DateTimeOffset? _retryAt; // set only after a failed append: then memory holds the whole history
     private bool _modeWarned;
 
     public TimeSpan Retention { get; }
@@ -188,12 +193,30 @@ public sealed class EventStore
                 catch (Exception ex)
                 {
                     _writable = false;
-                    if (!_writeWarned) Warn("writing the event file failed, events are kept in memory only", ex.Message);
+                    _retryAt = _time.GetUtcNow() + RetryEvery;
+                    if (!_writeWarned) Warn("writing the event file failed, events are kept in memory only until it works again", ex.Message);
                     _writeWarned = true;
                 }
             }
 
             var now = _time.GetUtcNow();
+            if (_retryAt is { } retry && (now >= retry || now < retry - RetryEvery))
+            {
+                _writable = true; // Compact writes the whole kept history, including the events the file missed
+                if (Compact(trim: _bytes > MaxBytes))
+                {
+                    _retryAt = null;
+                    _writeWarned = false; // a later failure is news again
+                }
+                else
+                {
+                    _writable = false;
+                    _retryAt = now + RetryEvery;
+                }
+
+                return;
+            }
+
             if (_fileBytes > MaxBytes || _bytes > MaxBytes) Compact(trim: true);
             else if (now - _lastCompact >= CompactEvery || now < _lastCompact)
             {
@@ -203,8 +226,8 @@ public sealed class EventStore
         }
     }
 
-    /// <summary>Drops expired events (and, with <paramref name="trim"/>, the oldest down to 75 % of the cap), then rewrites the file. Holds <c>_gate</c>.</summary>
-    private void Compact(bool trim)
+    /// <summary>Drops expired events (and, with <paramref name="trim"/>, the oldest down to 75 % of the cap), then rewrites the file. False when the rewrite failed. Holds <c>_gate</c>.</summary>
+    private bool Compact(bool trim)
     {
         var now = _time.GetUtcNow();
         var drop = 0;
@@ -217,7 +240,7 @@ public sealed class EventStore
         if (!_writable || _path is null)
         {
             _fileBytes = _bytes;
-            return;
+            return true;
         }
 
         var tmp = _path + ".tmp";
@@ -241,12 +264,14 @@ public sealed class EventStore
 
             File.Move(tmp, _path, overwrite: true);
             _fileBytes = _bytes;
+            return true;
         }
         catch (Exception ex)
         {
             try { File.Delete(tmp); } catch (Exception) { /* best effort */ }
             if (!_writeWarned) Warn("compacting the event file failed", ex.Message);
             _writeWarned = true;
+            return false;
         }
     }
 

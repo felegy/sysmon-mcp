@@ -39,7 +39,7 @@ public sealed class HealthMonitor(
 
     /// <summary>
     /// Raised synchronously on the tick thread, once per effective status change. Handlers must not block (the push
-    /// hub enqueues to bounded queues). A throwing handler is reported to onError and does not affect the others.
+    /// hub enqueues to bounded queues). <see cref="Current"/> is already the new snapshot. A throwing handler is reported to onError and does not affect the others.
     /// </summary>
     public event Action<HealthChange>? Changed;
 
@@ -77,6 +77,10 @@ public sealed class HealthMonitor(
                 _heldAdvice = raw.Reasons.Where(HealthAssessor.IsAdvice).ToList();
             var snapshot = new HealthSnapshot(s, raw, effective, now) { HeldAdvice = _heldAdvice };
 
+            // Published before the events: a client that reads the health right after a push must see the new status, since
+            // no second push would correct a stale answer.
+            _current = snapshot;
+
             if (_first)
             {
                 _first = false;
@@ -92,8 +96,6 @@ public sealed class HealthMonitor(
             // Kills only happen under pressure: keep the top-process snapshot only while not ok, so an idle host does not
             // scan /proc every tick.
             if (effective != HealthStatus.Ok) TakeProcessSnapshot(snapshot.At);
-
-            _current = snapshot;
         }
         catch (Exception ex)
         {

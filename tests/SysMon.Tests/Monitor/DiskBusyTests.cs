@@ -577,11 +577,22 @@ public sealed class DiskBusySamplerTests : IDisposable
         Assert.Equal(sleeps, _sleeps);
         Assert.Equal(80, viaMonitor.DiskBusy!.Latest, 6);
 
-        _time.Advance(TimeSpan.FromSeconds(30)); // the monitor went quiet
+        // The monitor is late (a long interval, a stalled tick): one read against its observations, no 2 s sleep, because a
+        // hook allows a health call only 1 s.
+        Pass(5, 200);
         var measured = sampler.Take(freshDisks: false);
-        Assert.Equal(sleeps + 1, _sleeps);
-        Assert.Equal(80, measured.DiskBusy!.Latest, 6);
+        Assert.Equal(sleeps, _sleeps);
+        Assert.InRange(measured.DiskBusy!.Latest, 20, 40);
+        Assert.InRange(measured.DiskBusy.WindowSeconds!.Value, 5, 7);
         Assert.Equal(80, measured.DiskBusy.Max60, 6); // keeps the monitor's history in range
+    }
+
+    [Fact]
+    public void Without_a_monitor_a_tool_call_measures_its_own_window()
+    {
+        var sampler = MakeSampler(800);
+        Assert.Equal(80, sampler.Take(freshDisks: false).DiskBusy!.Latest, 6);
+        Assert.Equal(1, _sleeps);
     }
 
     [Fact]

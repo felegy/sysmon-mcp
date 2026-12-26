@@ -16,13 +16,14 @@ public enum HookEvent
 }
 
 /// <summary>What the hook needs from the payload. Everything is optional; unknown fields are ignored.</summary>
-public sealed record HookInput(string? EventName, string? ToolName, string? Command)
+public sealed record HookInput(string? EventName, string? ToolName, string? Command, string? SessionId = null)
 {
     public static HookInput Empty { get; } = new(null, null, null);
 
     /// <summary>
     /// Claude: <c>hook_event_name</c>, <c>tool_name</c>, <c>tool_input.command</c>. Copilot: <c>toolName</c> and
     /// <c>toolArgs</c>, which is a JSON object or a string holding JSON; the command is its <c>command</c> field.
+    /// The session is <c>session_id</c> (Claude) or <c>sessionId</c> (Copilot); null when the client sends none.
     /// Never throws: anything unreadable gives <see cref="Empty"/> or the fields found so far.
     /// </summary>
     public static HookInput Parse(HookClientKind client, ReadOnlySpan<byte> json)
@@ -44,7 +45,7 @@ public sealed record HookInput(string? EventName, string? ToolName, string? Comm
     {
         string? command = null;
         if (root.TryGetProperty("tool_input", out var ti)) command = CommandOf(ti);
-        return new HookInput(Str(root, "hook_event_name"), Str(root, "tool_name"), command);
+        return new HookInput(Str(root, "hook_event_name"), Str(root, "tool_name"), command, Str(root, "session_id"));
     }
 
     private static HookInput ParseCopilot(JsonElement root)
@@ -69,7 +70,8 @@ public sealed record HookInput(string? EventName, string? ToolName, string? Comm
             }
         }
 
-        return new HookInput(Str(root, "hook_event_name") ?? Str(root, "hookEventName"), Str(root, "toolName"), command);
+        return new HookInput(Str(root, "hook_event_name") ?? Str(root, "hookEventName"), Str(root, "toolName"), command,
+            Str(root, "sessionId") ?? Str(root, "session_id"));
     }
 
     private static string? CommandOf(JsonElement e) => e.ValueKind == JsonValueKind.Object ? Str(e, "command") : null;
