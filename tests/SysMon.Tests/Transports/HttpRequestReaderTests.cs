@@ -262,46 +262,59 @@ public class HttpRequestReaderTests
     [Fact]
     public async Task Body_over_the_shared_budget_is_503_and_takes_nothing()
     {
-        var budget = new ByteBudget(1000);
-        using var held = budget.TryRent(900);
+        var budget = new ByteBudget(20_000);
+        using var held = budget.TryRent(19_900);
         var s = new DuplexStream();
-        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 200\r\n\r\n");
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 20000\r\n\r\n");
         var r = await new HttpRequestReader(s, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.Equal(503, r.ErrorStatus);
         Assert.Equal(100, budget.Available);
     }
 
     [Fact]
-    public async Task Budget_is_held_by_the_lease_and_returned_on_dispose()
+    public async Task A_small_body_is_read_although_the_budget_is_exhausted()
     {
         var budget = new ByteBudget(1000);
+        using var held = budget.TryRent(1000);
         var s = new DuplexStream();
         await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
         var r = await new HttpRequestReader(s, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("hello", Encoding.UTF8.GetString(r.Request!.Body.Span));
+        Assert.Null(r.Lease);
+    }
+
+    [Fact]
+    public async Task Budget_is_held_by_the_lease_and_returned_on_dispose()
+    {
+        var budget = new ByteBudget(50_000);
+        var hello = "hello" + new string('x', HttpRequestReader.FreeBodyBytes);
+        var s = new DuplexStream();
+        await s.FeedAsync($"POST /mcp HTTP/1.1\r\nContent-Length: {hello.Length}\r\n\r\n{hello}");
+        var r = await new HttpRequestReader(s, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.NotNull(r.Request);
-        Assert.Equal(995, budget.Available);
+        Assert.Equal(50_000 - hello.Length, budget.Available);
         Assert.Same(r.Lease!.Buffer, System.Runtime.InteropServices.MemoryMarshal.TryGetArray(r.Request.Body, out var seg) ? seg.Array : null);
-        Assert.Equal("hello", Encoding.UTF8.GetString(r.Request.Body.Span));
+        Assert.Equal(hello, Encoding.UTF8.GetString(r.Request.Body.Span));
         r.Lease!.Dispose();
-        Assert.Equal(1000, budget.Available);
+        Assert.Equal(50_000, budget.Available);
     }
 
     [Fact]
     public async Task Budget_is_returned_when_the_body_never_completes()
     {
-        var budget = new ByteBudget(1000);
+        var budget = new ByteBudget(20_000);
         var s = new DuplexStream();
-        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc");
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 17000\r\n\r\nabc");
         var timedOut = await new HttpRequestReader(s, Fast, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.Equal(408, timedOut.ErrorStatus);
-        Assert.Equal(1000, budget.Available);
+        Assert.Equal(20_000, budget.Available);
 
         var closed = new DuplexStream();
-        await closed.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc");
+        await closed.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 17000\r\n\r\nabc");
         closed.Complete();
         var eof = await new HttpRequestReader(closed, Patient, budget).ReadAsync(TestContext.Current.CancellationToken);
         Assert.Null(eof.Request);
-        Assert.Equal(1000, budget.Available);
+        Assert.Equal(20_000, budget.Available);
     }
 
     [Fact]

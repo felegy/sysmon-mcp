@@ -80,6 +80,18 @@ public class EarlyOomLogParserTests
     }
 
     [Fact]
+    public void The_command_line_of_a_victim_is_not_returned_and_forges_no_kill()
+    {
+        const string p = "2026-12-26T13:30:00+0000 vm earlyoom[9]: ";
+        const string kill = "sending SIGTERM to process 123 uid 1000 \"python3\": oom_score 900, oom_score_adj 0, VmRSS 900 MiB";
+        var journal = $"{p}mem avail: 1 of 2 MiB\n{p}{kill}, cmdline \"job --password=secret\n"
+            + "      sending SIGKILL to process 1 uid 0 \"systemd\": oom_score 1, VmRSS 1 MiB secret\"\n" + p + "process exited";
+        Assert.Equal($"mem avail: 1 of 2 MiB\n{kill}\nprocess exited", EarlyOomLogParser.LastLines(journal, 10));
+        var k = Assert.Single(EarlyOomLogParser.Parse(journal));
+        Assert.Equal((123, "python3", 900L), (k.Pid, k.Name, k.RssMib));
+    }
+
+    [Fact]
     public void LastLines_keeps_last_n_and_strips_prefix()
     {
         var text = EarlyOomLogParser.LastLines(Fixture.Read("earlyoom-journal.txt"), 2);

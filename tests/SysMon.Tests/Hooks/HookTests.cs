@@ -1246,12 +1246,92 @@ public sealed class HookCommandTests : IDisposable
     [Fact]
     public void Arguments()
     {
-        Assert.True(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use"], out var c, out var e));
+        Assert.True(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use"], out var c, out var e, out var config));
         Assert.Equal((HookClientKind.Claude, HookEvent.PreToolUse), (c, e));
-        Assert.True(HookCommand.TryParseArgs(["--hook", "copilot", "post-tool-use"], out c, out e));
+        Assert.True(HookCommand.TryParseArgs(["--hook", "copilot", "post-tool-use"], out c, out e, out _));
         Assert.Equal((HookClientKind.Copilot, HookEvent.PostToolUse), (c, e));
-        Assert.False(HookCommand.TryParseArgs(["--hook", "gemini", "pre-tool-use"], out _, out _));
-        Assert.False(HookCommand.TryParseArgs(["--hook", "claude"], out _, out _));
+        Assert.False(HookCommand.TryParseArgs(["--hook", "gemini", "pre-tool-use"], out _, out _, out _));
+        Assert.False(HookCommand.TryParseArgs(["--hook", "claude"], out _, out _, out _));
+        Assert.Null(config);
+        Assert.True(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use", "--config", "/etc/x.env"], out _, out _, out config));
+        Assert.Equal("/etc/x.env", config);
+        Assert.False(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use", "--config", "x.env"], out _, out _, out _));
+        Assert.False(HookCommand.TryParseArgs(["--hook", "claude", "pre-tool-use", "--config"], out _, out _, out _));
+    }
+
+    private async Task<(string Out, string Err)> RunWithConfig(string file, Dictionary<string, string> env, uint? owner = null)
+    {
+        var o = new StringWriter();
+        var e = new StringWriter();
+        var code = await HookCommand.RunAsync(HookClientKind.Claude, HookEvent.PreToolUse, new MemoryStream(Encoding.UTF8.GetBytes(ClaudeDocker)), o, e,
+            n => env.GetValueOrDefault(n), TimeProvider.System, _state, file, owner ?? UnixOwner.CurrentUid());
+        Assert.Equal(0, code);
+        return (o.ToString(), e.ToString());
+    }
+
+    [Fact]
+    public async Task With_a_config_file_the_environment_is_ignored()
+    {
+        using var service = new FakeHookServer((_, _) => FakeHookServer.Ok(CritHealth));
+        using var foreign = new FakeHookServer((_, _) => FakeHookServer.Ok("""{"status":"ok"}"""));
+        var token = Path.Combine(_state, "token");
+        var file = Path.Combine(_state, "hook.env");
+        await File.WriteAllTextAsync(token, "good", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(file, $"# comment\n\nSYSMON_LISTEN=\"{service.Listen}\"\nSYSMON_TOKEN_FILE={token}\nSYSMON_HOOK_TIMEOUT_MS={PatientMs}\nSYSMON_TOKEN=ignored\n",
+            TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+
+        var (output, _) = await RunWithConfig(file, new() { ["SYSMON_LISTEN"] = foreign.Listen, ["SYSMON_HOOK_HEAVY"] = "^$", ["SYSMON_TOKEN"] = "bad" });
+        Assert.Contains("\"deny\"", output);
+        Assert.Equal(["Bearer good"], service.Authorizations);
+        Assert.Empty(foreign.Authorizations);
+    }
+
+    [Fact]
+    public async Task A_config_file_others_can_write_is_refused()
+    {
+        var file = Path.Combine(_state, "hook.env");
+        await File.WriteAllTextAsync(file, "SYSMON_LISTEN=tcp://127.0.0.1:1\n", TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupWrite);
+        Assert.Contains("only root can write", (await RunWithConfig(file, [])).Err);
+        File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Assert.Contains("belongs to root", (await RunWithConfig(file, [], UnixOwner.CurrentUid() + 1)).Err);
+        Assert.Contains("cannot reach", (await RunWithConfig(file, [])).Err);
+        Assert.Null(HookConfigFile.Load(Path.Combine(_state, "missing"))("SYSMON_LISTEN"));
+    }
+
+    [Fact]
+    public async Task Without_a_config_file_a_remote_address_is_refused()
+    {
+        var (_, output, err) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeDocker, Env("tcp://192.0.2.1:8765"));
+        Assert.Equal("", output);
+        Assert.Contains("must be a loopback address", err);
+    }
+
+    [Fact]
+    public async Task Reasons_reach_the_agent_without_control_characters()
+    {
+        using var server = new FakeHookServer((_, _) => FakeHookServer.Ok("""{"status":"warn","reasons":["a\nb\u202ec"]}"""));
+        var (_, output, _) = await Run(HookClientKind.Claude, HookEvent.PreToolUse, ClaudeLs, Env(server.Listen));
+        Assert.Contains("is warn: abc.", output);
+    }
+
+    [Fact]
+    public void Listener_of_a_loopback_port_is_found_and_judged()
+    {
+        const string head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        static string Line(string local, string state, int uid) => $"   0: {local} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000 {uid,5}        0 1 1\n";
+        var at = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 8765); // 223D
+
+        Assert.Equal(1001u, LoopbackPeer.ListenerUid(at, head + Line("00000000:223D", "0A", 5) + Line("0100007F:223D", "0A", 1001), null));
+        Assert.Equal(5u, LoopbackPeer.ListenerUid(at, head + Line("00000000:223D", "0A", 5), null));
+        Assert.Equal(7u, LoopbackPeer.ListenerUid(at, head, head + Line(new string('0', 32) + ":223D", "0A", 7)));
+        Assert.Equal(8u, LoopbackPeer.ListenerUid(at, null, Line("0000000000000000FFFF00000100007F:223D", "0A", 8)));
+        // another port, another address, a connection
+        Assert.Null(LoopbackPeer.ListenerUid(at, head + Line("0100007F:223E", "0A", 9) + Line("0200007F:223D", "0A", 9) + Line("0100007F:223D", "01", 9), null));
+
+        Assert.All(new uint[] { 0, 999, 61184, 65519, 65534, 1000 }, u => Assert.True(LoopbackPeer.IsTrusted(u, 1000)));
+        Assert.False(LoopbackPeer.IsTrusted(1001, 1000));
     }
 
     [Fact]

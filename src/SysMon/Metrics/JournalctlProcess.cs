@@ -27,11 +27,7 @@ public sealed class JournalctlProcess : IJournalProcess
 
     private static JournalctlProcess? Start(string[] args)
     {
-        var psi = new ProcessStartInfo("journalctl") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        CommandRunner.ScrubEnvironment(psi.Environment);
-
-        var proc = Process.Start(psi);
+        var proc = Process.Start(SystemCommand.StartInfo("journalctl", args));
         if (proc is null) return null;
         var result = new JournalctlProcess(proc);
         // stderr must be drained or a chatty child would block on a full pipe; only the no-access notice is used.

@@ -19,18 +19,22 @@ public static partial class UnixOwner
     private static partial int Statx(int dirfd, string path, int flags, uint mask, ref byte buffer);
 
     /// <summary>True if the path (symlinks followed) is a regular file; false if not or unreadable.</summary>
-    public static bool IsRegularFile(string path)
+    public static bool IsRegularFile(string path) => StatFile(path) is not null;
+
+    /// <summary>The owner uid and the mode of a regular file (symlinks followed); null if it is none or unreadable.</summary>
+    public static (uint Uid, int Mode)? StatFile(string path)
     {
         try
         {
             Span<byte> buffer = stackalloc byte[256];
             buffer.Clear();
-            if (Statx(AtFdCwd, path, 0, StatxBasicStats, ref MemoryMarshal.GetReference(buffer)) != 0) return false;
-            return (BinaryPrimitives.ReadUInt16LittleEndian(buffer[ModeOffset..]) & 0xF000) == 0x8000;
+            if (Statx(AtFdCwd, path, 0, StatxBasicStats, ref MemoryMarshal.GetReference(buffer)) != 0) return null;
+            var mode = BinaryPrimitives.ReadUInt16LittleEndian(buffer[ModeOffset..]);
+            return (mode & 0xF000) == 0x8000 ? (BinaryPrimitives.ReadUInt32LittleEndian(buffer[UidOffset..]), mode & 0xFFF) : null;
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            return false;
+            return null;
         }
     }
 

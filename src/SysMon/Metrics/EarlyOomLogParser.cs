@@ -20,6 +20,10 @@ public sealed record EarlyOomKill(string? At, string Signal, int Pid, string Nam
 public static class EarlyOomLogParser
 {
     private const string Marker = "sending ";
+    private const string CommandLineKey = "cmdline \"";
+
+    // journalctl indents the further lines of a message; nothing in them comes from earlyoom's own format.
+    private static bool IsContinuation(string line) => line[0] is ' ' or '\t';
 
     /// <summary>
     /// Kill events in line order. Matches <c>sending SIGTERM|SIGKILL to process PID [uid UID] "NAME": ... [VmRSS N MiB]</c>
@@ -37,11 +41,25 @@ public static class EarlyOomLogParser
         return kills;
     }
 
-    /// <summary>The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed.</summary>
+    /// <summary>
+    /// The last <paramref name="count"/> non-empty lines, with the short-iso "time host unit[pid]: " prefix removed. The
+    /// victim's command line, which earlyoom logs since 1.8 (<c>, cmdline "..."</c>), may hold secrets and is cut off, with
+    /// its continuation lines if it holds a line break.
+    /// </summary>
     public static string LastLines(string? journal, int count)
     {
         if (string.IsNullOrEmpty(journal) || count <= 0) return "";
-        var lines = journal.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
+        var lines = new List<string>();
+        var inCommandLine = false;
+        foreach (var raw in journal.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0 || (inCommandLine && IsContinuation(line))) continue;
+            var cut = line.IndexOf(CommandLineKey, StringComparison.Ordinal);
+            inCommandLine = cut >= 0;
+            lines.Add(inCommandLine ? line[..cut].TrimEnd(' ', ',') : line);
+        }
+
         return string.Join('\n', lines.Skip(Math.Max(0, lines.Count - count)).Select(StripPrefix));
     }
 
@@ -60,7 +78,7 @@ public static class EarlyOomLogParser
         try
         {
             var m = line.IndexOf(Marker, StringComparison.Ordinal);
-            if (m < 0) return null;
+            if (m < 0 || IsContinuation(line)) return null;
             var p = m + Marker.Length;
             string signal;
             if (string.CompareOrdinal(line, p, "SIGTERM", 0, 7) == 0) signal = "SIGTERM";

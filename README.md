@@ -136,7 +136,7 @@ value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 | `SYSMON_STATE_DIR` | unset: events in memory only | Absolute path of the state directory for `events.jsonl` when systemd does not set `STATE_DIRECTORY`; a relative path is a configuration error (exit 2). A directory that is missing or not writable at start is not an error: one `warn`, then memory only. |
 | `NOTIFY_SOCKET` | set by systemd | sd_notify: `READY=1` once the listener is bound (or, in stdio mode, once the transport starts) and `STOPPING=1` when shutdown begins. A path or `@abstract` name; unset means no notification. |
 
-The commands the `earlyoom` tool runs (`systemctl`, `journalctl`) get a copy of the environment without `NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`, so a child cannot send sd_notify datagrams (with `NotifyAccess=main` systemd logs "Got notification message from PID ..., but reception only permitted for main PID") or take over the service's sockets. Everything else is passed on unchanged.
+The commands the `earlyoom` tool runs (`systemctl`, `journalctl`; from `/usr/bin`, `/bin` or, on NixOS, `/run/current-system/sw/bin`) get a copy of the environment without `NOTIFY_SOCKET`, `WATCHDOG_USEC`, `WATCHDOG_PID`, `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`, so a child cannot send sd_notify datagrams (with `NotifyAccess=main` systemd logs "Got notification message from PID ..., but reception only permitted for main PID") or take over the service's sockets. `SYSMON_TOKEN` is removed too. Everything else is passed on unchanged.
 
 **Logs** go to stderr only, as logfmt: `ts=... level=... msg=... key=value`. At `info` every handled request is
 one line with these fields (absent values are omitted):
@@ -163,7 +163,7 @@ ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POS
 
 ### Client hooks
 
-`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use>` runs as a tool-call hook of the client and asks the running
+`sysmon-mcp --hook <claude|copilot> <pre-tool-use|post-tool-use> [--config FILE]` runs as a tool-call hook of the client and asks the running
 service. At `warn` the agent gets a short context text once, at `critical` a shell command that starts heavy work is refused
 (looking at and stopping containers stays possible), and an OOM kill is explained once. It always exits 0 and fails open.
 This is the main way a warning reaches an agent, because no tested client opens a push stream. Rules, variables and
@@ -331,8 +331,8 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
   | Request headers | 16 KiB (431 above) |
   | Header deadline | 10 s for the whole header block (408), so trickling bytes does not hold a connection |
   | Body deadline / write timeout | 10 s / 5 s |
-  | Concurrent connections | 64; more get an immediate 503 |
-  | Request body bytes held at once | 8 MiB across all connections, in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
+  | Concurrent connections | 64; then the connection that has waited longest for its request is dropped, or, if all are being served, the new one gets 503 |
+  | Request body bytes held at once | 8 MiB across all connections (bodies up to 16 KiB do not count), in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
   | Push subscribers | 32, each with a queue of 16 messages (overflow drops the subscriber) |
   | Stdio line | 1 MiB; a longer line is skipped with an error response |
   | SSE keepalive | every 15 s |
@@ -345,12 +345,19 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 - **No sessions:** the server never creates an `Mcp-Session-Id`. Legacy state exists only for a stdio process.
 - The server reads only the variables listed above and never enumerates the environment.
 - **Event history:** `events.jsonl` (always created 0600, whatever the umask, and tightened to 0600 if found wider; in the 0700 state directory) holds status changes, kill identities and host snapshots (names, uids, ids and numbers), never command lines or environments. It is the only file the service writes.
-- **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](docs/tools.md#identifying-killed-processes)).
+- **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](docs/tools.md#identifying-killed-processes)). The command line that earlyoom (1.8 and later) writes into its kill log is cut from `recent_log`.
 - **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and
   nothing more; it only talks to the service and writes a small state file per client session under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
   It can only add context text or deny a tool call (a heavy shell command at `critical`); it cannot run or change
-  anything. The managed-settings and policy locations are root-owned, so the agent cannot disable the hooks. It always
-  exits 0 and fails open. The token reaches it through `SYSMON_TOKEN_FILE`, never through the world-readable config.
+  anything. The installed hooks take their settings from a root-owned file (`--config`), not from the environment, which a
+  project can set. They guard against mistakes, not against a hostile agent: whoever controls the environment of the client can
+  still stop a program from working. It always exits 0 and fails open. The token reaches it through `SYSMON_TOKEN_FILE`, never
+  through the world-readable config.
+- **Who answers the hooks:** over loopback TCP a hook talks only to a listener of root, a system or systemd dynamic user, or its own
+  user, because any user can listen on port 8765 while the service is down. On shared machines prefer the
+  [Unix socket variant](docs/deployment.md#deployment-systemd).
+- **Child programs:** `journalctl` and `systemctl` are started from fixed system directories with `/` as the working directory,
+  never from `PATH` or the project directory, and without the token in their environment.
 - **The `docker` group is root-equivalent.** "The agent cannot stop or change the service" holds only if the agent user
   is not in the `docker` group. On VMs where agents run containers it is, so the service then guards against mistakes,
   not against a hostile agent (the same holds for the hooks: such an agent can also stop them from asking).
@@ -360,7 +367,7 @@ hooks (Codex CLI), machines where the hooks are not installed, and the moments b
 | Command | Covers |
 |---|---|
 | `dotnet test` | The unit tests (xUnit): `/proc`, `/proc/diskstats` and cgroup fixture parsers, thresholds, hysteresis, health assessment, peaks ring, header validation (including the base64 sentinel), era selection, MCP dispatch and tools, HTTP reader and server, stdio transport, push hub, event store and recorder, configuration, listen addresses, logging, sd_notify, client hooks |
-| `bash tests/integration.sh [binary]` | 78 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
+| `bash tests/integration.sh [binary]` | 80 checks against the published AOT binary (default path under `src/SysMon/bin/Release/net10.0/linux-x64/publish/`): `SYSMON_WATCH_CGROUPS` (`watched` empty by default, the cgroup2 root present), TCP, Unix socket and TCP with token (both eras, error codes, Origin, token, push streams, keepalive), stdio (modern and legacy), sd_notify (`READY=1`, `STOPPING=1`), `--hook` (deny, context, fail open), the GC budget (a 20 s `top_memory_processes` loop keeps VmHWM under 40 MiB, with and without an emulated 128 MiB gen0 budget; `health` and `peaks` report the server RSS). Needs `bash`, `curl`, `jq`; the sd_notify part needs `socat` and is skipped without it |
 | `bash tests/pressure.sh [--containers N] [--mb MIB] [--duration S] [--yes] [--dry-run] [--help]` | **Manual, on the target VM only.** Starts memory hogs in Docker containers until earlyoom acts, records both push streams and a per-second `health` sample, then prints a timeline: first `warn`/`critical` push, earlyoom kills, minimum RAM %, and whether sysmon-mcp survived. Reads `SYSMON_URL` and `SYSMON_TOKEN`. Use `--dry-run` first. Each hog holds base64 of `/dev/urandom` (zram cannot compress it away). If the user cannot read the system journal, the kill lines come from the `earlyoom` tool. Results from the test VM: see Deployment |
 
 ## Project layout

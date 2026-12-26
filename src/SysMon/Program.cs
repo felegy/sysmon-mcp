@@ -12,10 +12,11 @@ internal static class Program
         + "  --http [ADDR]    serve MCP over HTTP on tcp://IP:PORT or unix:///PATH (default tcp://127.0.0.1:8765)\n"
         + "  --check          print the health JSON once; exit 1 if critical\n"
         + "  --hook CLIENT EVENT  client hook: CLIENT is claude or copilot, EVENT is pre-tool-use or post-tool-use;\n"
-        + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0\n"
+        + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0;\n"
+        + "                   with --config FILE at the end the settings come from that root-owned file, not from the environment\n"
         + "  --version        print the version\n"
         + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
-        + "hook environment: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
+        + "hook environment or --config file: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)
     {
@@ -36,14 +37,14 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--hook")
         {
             // A bad hook command line must not fail a client's tool call either: usage on stderr, exit 0.
-            if (!HookCommand.TryParseArgs(args, out var hookClient, out var hookEvent))
+            if (!HookCommand.TryParseArgs(args, out var hookClient, out var hookEvent, out var hookConfig))
             {
-                Console.Error.WriteLine("sysmon-mcp hook: expected --hook <claude|copilot> <pre-tool-use|post-tool-use>");
+                Console.Error.WriteLine("sysmon-mcp hook: expected --hook <claude|copilot> <pre-tool-use|post-tool-use> [--config /ABSOLUTE/FILE]");
                 return 0;
             }
 
             return await HookCommand.RunAsync(hookClient, hookEvent, Console.OpenStandardInput(), Console.Out, Console.Error,
-                Environment.GetEnvironmentVariable, TimeProvider.System).ConfigureAwait(false);
+                Environment.GetEnvironmentVariable, TimeProvider.System, configFile: hookConfig).ConfigureAwait(false);
         }
 
         var (config, errors) = SysMonConfig.Load(args, Environment.GetEnvironmentVariable);

@@ -27,9 +27,12 @@ public sealed record HttpServerOptions
 
     public int MaxConnections { get; init; } = 64;
 
+    /// <summary>At the connection limit: how long a new connection waits for the place of a dropped one.</summary>
+    public TimeSpan EvictionWait { get; init; } = TimeSpan.FromMilliseconds(250);
+
     /// <summary>
     /// Request body bytes held at once across all connections (8 MiB). A request that would exceed it gets 503 with
-    /// Retry-After. Never less than one maximum body (1,000,000 bytes), so a single request always fits.
+    /// Retry-After. Bodies up to <see cref="HttpRequestReader.FreeBodyBytes"/> do not count. Never less than one maximum body (1,000,000 bytes), so a single request always fits.
     /// </summary>
     public long MaxBodyBytesInFlight { get; init; } = 8 * 1024 * 1024;
 
@@ -63,6 +66,8 @@ public sealed class McpHttpServer(
     private readonly CancellationTokenSource _forceClose = new();
     private readonly ConcurrentDictionary<Task, byte> _tasks = new();
     private readonly ConcurrentDictionary<Socket, byte> _sockets = new();
+    private readonly ConcurrentDictionary<Socket, long> _waiting = new(); // connections without a complete request, by age
+    private long _accepted;
     private readonly SemaphoreSlim _rejectSlots = new(16, 16);
     private ByteBudget? _bodyBudget;
     private SemaphoreSlim? _slots;
@@ -89,7 +94,8 @@ public sealed class McpHttpServer(
                 var socket = new Socket(tcp.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                 try
                 {
-                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    // No ReuseAddress: .NET would also set SO_REUSEPORT, and a second server of the same user could then share
+                    // the port unnoticed. .NET sets the plain SO_REUSEADDR (a quick restart) by itself.
                     socket.Bind(new IPEndPoint(tcp.Address, tcp.Port));
                     socket.Listen(_options.Backlog);
                 }
@@ -211,13 +217,17 @@ public sealed class McpHttpServer(
                     continue;
                 }
 
-                if (!slots.Wait(0, CancellationToken.None))
+                // Clients that hold a connection without finishing a request must not lock the others out (the hooks fail
+                // open on 503), so the one that has waited longest makes room.
+                if (!slots.Wait(0, CancellationToken.None)
+                    && !(DropLongestWaiting() && await slots.WaitAsync(_options.EvictionWait, CancellationToken.None).ConfigureAwait(false)))
                 {
                     Track(RejectAsync(client));
                     continue;
                 }
 
                 _sockets[client] = 0;
+                _waiting[client] = Interlocked.Increment(ref _accepted);
                 Track(Task.Run(() => HandleConnectionAsync(client), CancellationToken.None));
             }
         }
@@ -237,6 +247,22 @@ public sealed class McpHttpServer(
             await _forceClose.CancelAsync().ConfigureAwait(false);
             foreach (var s in _sockets.Keys) s.Dispose();
         }
+    }
+
+    /// <summary>Closes the oldest connection whose request has not arrived completely; false when there is none.</summary>
+    private bool DropLongestWaiting()
+    {
+        while (!_waiting.IsEmpty)
+        {
+            var oldest = _waiting.MinBy(kv => kv.Value).Key;
+            if (oldest is null) return false;
+            if (!_waiting.TryRemove(oldest, out _)) continue; // its request has just arrived
+            log.Debug("connection dropped", ("reason", "limit"));
+            oldest.Dispose();
+            return true;
+        }
+
+        return false;
     }
 
     private void Track(Task task)
@@ -286,6 +312,11 @@ public sealed class McpHttpServer(
             var writer = new HttpResponseWriter(ns, _options.WriteTimeout);
             var read = await new HttpRequestReader(ns, new HttpReaderOptions(_options.HeaderTimeout, _options.BodyTimeout), _bodyBudget)
                 .ReadAsync(ct).ConfigureAwait(false);
+            if (!_waiting.TryRemove(client, out _))
+            {
+                read.Lease?.Dispose();
+                return; // dropped to make room
+            }
 
             if (read.Request is { } request)
             {
@@ -320,6 +351,7 @@ public sealed class McpHttpServer(
             {
             }
 
+            _waiting.TryRemove(client, out _);
             _sockets.TryRemove(client, out _);
             client.Dispose();
             try

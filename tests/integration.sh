@@ -533,6 +533,26 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
+# Programs and the port of others: a journalctl in the working directory never runs; a second server cannot share the port.
+echo
+echo "== Isolation =="
+mkdir -p "$TMP/project"
+for p in journalctl systemctl; do printf '#!/bin/sh\necho %s >> "%s/planted"\n' "$p" "$TMP" > "$TMP/project/$p"; chmod +x "$TMP/project/$p"; done
+ABSBIN=$(realpath "$BIN")
+(cd "$TMP/project"
+  { jq -cn '{jsonrpc:"2.0",id:1,method:"initialize",params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"it",version:"1"}}}'
+    jq -cn '{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"earlyoom",arguments:{}}}'
+    sleep 1; } | env -u SYSMON_LISTEN PATH="$TMP/project:$PATH" timeout 20 "$ABSBIN" >"$TMP/planted.out" 2>/dev/null) || true
+if grep -q '"id":2' "$TMP/planted.out" && [[ ! -e $TMP/planted ]]; then ok "programs in the working directory or PATH are not run"
+else bad "programs in the working directory or PATH are not run" "$(cat "$TMP/planted" 2>/dev/null) $(head -c 200 "$TMP/planted.out")"; fi
+
+start_p1() { SYSMON_LISTEN="tcp://127.0.0.1:$1" "$BIN" >/dev/null 2>"$TMP/p1.log" & LAST_PID=$!; PIDS+=("$LAST_PID"); }
+if start_ready p1 P1PORT start_p1; then
+  rc=0; SYSMON_LISTEN="tcp://127.0.0.1:$P1PORT" timeout 5 "$BIN" >/dev/null 2>&1 || rc=$?
+  ((rc == 1)) && ok "a second server on the same port exits 1" || bad "a second server on the same port exits 1" "rc=$rc"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))

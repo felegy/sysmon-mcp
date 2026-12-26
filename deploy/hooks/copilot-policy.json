@@ -2,10 +2,10 @@
   "version": 1,
   "hooks": {
     "preToolUse": [
-      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use", "timeoutSec": 5 }
+      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot pre-tool-use --config /etc/sysmon-mcp-hook.env", "timeoutSec": 5 }
     ],
     "postToolUse": [
-      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot post-tool-use", "timeoutSec": 5 }
+      { "type": "command", "bash": "/usr/local/bin/sysmon-mcp --hook copilot post-tool-use --config /etc/sysmon-mcp-hook.env", "timeoutSec": 5 }
     ]
   }
 }

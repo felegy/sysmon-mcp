@@ -163,10 +163,14 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
             EndPoint endpoint = address switch
             {
                 ListenAddress.Unix u => new UnixDomainSocketEndPoint(u.Path),
-                ListenAddress.Tcp t => new IPEndPoint(t.Address, t.Port),
+                ListenAddress.Tcp t => new IPEndPoint(ConnectAddress(t.Address), t.Port),
                 _ => throw new HookException("unsupported listen address"),
             };
+            // Before and after: a listener that appears in between, or that closes once it has the connection, is seen by one.
+            var loopback = endpoint is IPEndPoint { Address: var ip } && IPAddress.IsLoopback(ip) ? (IPEndPoint)endpoint : null;
+            if (loopback is not null) LoopbackPeer.Require(loopback, UnixOwner.CurrentUid());
             await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
+            if (loopback is not null) LoopbackPeer.Require(loopback, UnixOwner.CurrentUid());
 
             var head = new StringBuilder()
                 .Append("POST /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\n")
@@ -188,6 +192,10 @@ public sealed class HookClient(ListenAddress address, string? token, TimeSpan ti
             throw new HookException("cannot reach the service (" + e.SocketErrorCode + ")");
         }
     }
+
+    /// <summary>A service that listens on every address is reached over loopback.</summary>
+    internal static IPAddress ConnectAddress(IPAddress listen) =>
+        listen.Equals(IPAddress.Any) ? IPAddress.Loopback : listen.Equals(IPAddress.IPv6Any) ? IPAddress.IPv6Loopback : listen;
 
     private static async Task SendAllAsync(Socket socket, byte[] data, CancellationToken ct)
     {
