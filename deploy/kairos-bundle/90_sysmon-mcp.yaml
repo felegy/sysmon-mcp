@@ -68,7 +68,8 @@ stages:
             NoNewPrivileges=yes
             CapabilityBoundingSet=
             ProtectSystem=strict
-            ProtectHome=yes
+            # read-only, not yes: "yes" hides /home, and a full /home on a filesystem of its own would go unnoticed.
+            ProtectHome=read-only
             PrivateTmp=yes
             PrivateDevices=yes
             ProtectKernelModules=yes

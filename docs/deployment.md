@@ -110,10 +110,12 @@ sudo install -m 0644 deploy/sysusers.d/sysmon.conf /etc/sysusers.d/sysmon.conf
 sudo systemd-sysusers
 ```
 
-**Hardening.** The spec lines: `NoNewPrivileges`, empty `CapabilityBoundingSet`, `ProtectSystem=strict`, `ProtectHome`,
+**Hardening.** The spec lines: `NoNewPrivileges`, empty `CapabilityBoundingSet`, `ProtectSystem=strict`, `ProtectHome=read-only`,
 `PrivateTmp`, `PrivateDevices`, `ProtectKernelModules`, `ProtectControlGroups`,
 `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, plus `OOMScoreAdjust=-500`, `MemoryMax=128M`,
-`Restart=on-failure`. Extra lines, none of which touch `/proc`, `/sys`, the journal or `systemctl`:
+`Restart=on-failure`. `ProtectHome` is `read-only` and not `yes`, because `yes` hides `/home`: if it is a filesystem of its own,
+the service could not see that it is full. The service reads no files there, but with `read-only` it could read those that are open to
+every user. If you prefer `yes`, set it in a drop-in; `health` then names the hidden filesystem in `notes`. Extra lines, none of which touch `/proc`, `/sys`, the journal or `systemctl`:
 
 | Line | Reason |
 |---|---|

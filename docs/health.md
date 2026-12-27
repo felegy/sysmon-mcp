@@ -151,7 +151,9 @@ disk or a slow SD card at 100% with a queue of 0.9 is saturated).
 The comparisons are strict (`>` for PSI, `<` for RAM, swap and disks). The status is the worst of all matching rows.
 Reasons show one decimal rounded away from the limit, so the text never contradicts the rule (for example
 `disk /usr/local available 4.9% (< 5%)` for 4.96). Disk rules look only at the filesystems of the `disk` tool
-that are `visible` and have no `error`: hidden filesystems (`visible: false`) and failed `statvfs` calls are ignored.
+that are `visible` and have no `error`; failed `statvfs` calls are ignored. A hidden filesystem (`visible: false`) cannot
+be measured and never changes the status, but `notes` names it: `disk /home not checked: hidden from the service (for example
+by ProtectHome=yes)`. If that is intended, put the mount on the [exclusion list](#disk-exclusion).
 Each disk is checked on its own and named in the reason.
 
 For a status other than `ok`, the last reasons are advice lines, one per category that raised, in this order:

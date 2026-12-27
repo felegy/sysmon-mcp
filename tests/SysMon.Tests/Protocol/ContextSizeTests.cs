@@ -95,7 +95,8 @@ public sealed class ContextSizeTests : IDisposable
     public void Health_is_compact_unless_detail_is_asked_for()
     {
         var p = Payload("health");
-        Assert.Equal(["status", "reasons", "memory"], Names(p));
+        Assert.Equal(["status", "reasons", "notes", "memory"], Names(p));
+        Assert.StartsWith("disk /root not checked", Assert.Single(p.GetProperty("notes").EnumerateArray()).GetString()); // hidden in the fixture
         Assert.Equal(["ram_available_mib", "ram_available_pct", "swap_free_pct"], Names(p.GetProperty("memory")));
         Assert.True(Payload("health", """{"detail":true}""").TryGetProperty("server_rss_mib", out _));
         Assert.Contains("'detail' must be a boolean", Error("health", """{"detail":"yes"}"""));
