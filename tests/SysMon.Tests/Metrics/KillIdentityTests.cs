@@ -261,8 +261,8 @@ public class KillParsingTests
     {
         var kills = EarlyOomLogParser.Parse(Fixture.Read("earlyoom-journal.txt"));
         Assert.Equal(1000, kills[0].Uid);
-        Assert.Null(kills[2].Uid);
-        Assert.Equal(0, kills[3].Uid);
+        Assert.Null(kills[1].Uid);
+        Assert.Equal(0, kills[2].Uid);
     }
 
     [Theory]

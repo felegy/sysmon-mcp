@@ -22,19 +22,19 @@ public static class EarlyOomLogParser
     private const string Marker = "sending ";
 
     /// <summary>
-    /// Kill events in line order. Matches <c>sending SIGTERM|SIGKILL to process PID [uid UID] "NAME": ... [VmRSS N MiB]</c>
+    /// Kills in the order of their first lines; the lines of one kill are joined (see <see cref="KillMerger"/>). Matches <c>sending SIGTERM|SIGKILL to process PID [uid UID] "NAME": ... [VmRSS N MiB]</c>
     /// (the uid, badness/oom_score and any extra fields are optional or ignored); other lines are skipped.
     /// </summary>
     public static IReadOnlyList<EarlyOomKill> Parse(string? journal)
     {
-        var kills = new List<EarlyOomKill>();
-        if (string.IsNullOrEmpty(journal)) return kills;
+        if (string.IsNullOrEmpty(journal)) return [];
+        var kills = new KillMerger();
         foreach (var line in Lines(journal))
         {
             var kill = ParseLine(line);
             if (kill is not null) kills.Add(kill);
         }
-        return kills;
+        return [.. kills.Kills];
     }
 
     /// <summary>

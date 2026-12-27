@@ -154,6 +154,24 @@ public class EarlyOomJournalFollowerTests
     }
 
     [Fact]
+    public async Task A_second_signal_to_the_same_process_reports_the_same_kill_again_and_keeps_LastKillAt()
+    {
+        var seen = new List<EarlyOomKill>();
+        var rig = new Rig(k => { lock (seen) seen.Add(k); });
+        var proc = rig.Enqueue();
+        rig.Follower.Start();
+        proc.Emit(FreshKillLine);
+        proc.Emit(FreshKillLine.Replace("11:59:50", "11:59:56", StringComparison.Ordinal).Replace("SIGTERM", "SIGKILL", StringComparison.Ordinal));
+        proc.Emit("after");
+        await UntilAsync(() => rig.Follower.TryGetLines(out var t) && t.EndsWith("after", StringComparison.Ordinal));
+
+        lock (seen)
+            Assert.Equal([("2026-07-28T11:59:50+0000", "SIGTERM"), ("2026-07-28T11:59:50+0000", "SIGKILL")], seen.Select(k => (k.At!, k.Signal)));
+        Assert.Equal("2026-07-28T11:59:50+0000", rig.Follower.LastKillAt);
+        rig.Follower.Dispose();
+    }
+
+    [Fact]
     public async Task A_throwing_OnKill_does_not_stop_the_follower()
     {
         var rig = new Rig(_ => throw new InvalidOperationException());

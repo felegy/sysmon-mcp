@@ -250,4 +250,35 @@ public sealed class EventRecorderTests : IDisposable
         var e = Assert.Single(_store.Query(TimeSpan.FromHours(1), "kill", 10));
         Assert.Equal((22, "new", 7L), (e.Kill!.Pid, e.Kill.Name, e.Kill.RssMib));
     }
+
+    [Fact]
+    public async Task A_sigkill_after_the_sigterm_updates_the_event_in_memory_and_in_the_file()
+    {
+        var dir = Path.Combine(_root, "state");
+        Directory.CreateDirectory(dir);
+        Proc(22, "new", 0, 7 * 1024, DockerScope);
+        var store = new EventStore(dir, _time);
+        var recorder = new EventRecorder(store, _reader, () => null, null, _identifier, _time);
+        var journal = new FakeJournal();
+        using var follower = new EarlyOomJournalFollower(() => journal, _time,
+            onKill: k => { _identifier.Record(k); recorder.OnKill(k); });
+        follower.Start();
+        journal.Emit("2025-12-31T23:59:50+0000 vm earlyoom[1]: sending SIGTERM to process 22 uid 0 \"new\": badness 1, VmRSS 7 MiB");
+        journal.Emit("2025-12-31T23:59:52+0000 vm earlyoom[1]: sending SIGTERM to process 33 uid 0 \"other\": badness 1, VmRSS 7 MiB");
+        journal.Emit("2025-12-31T23:59:56+0000 vm earlyoom[1]: sending SIGKILL to process 22 uid 0 \"new\": badness 1, VmRSS 6 MiB");
+        journal.Emit("done");
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!(follower.TryGetLines(out var t) && t.EndsWith("done", StringComparison.Ordinal)))
+        {
+            Assert.True(DateTime.UtcNow < until, "journal lines not read in time");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+
+        foreach (var s in new[] { store, new EventStore(dir, _time) }) // the second one reads the file
+        {
+            var kills = s.Query(TimeSpan.FromHours(1), "kill", 10).Select(e => e.Kill!).OrderBy(k => k.Pid).ToList();
+            Assert.Equal([(22, "SIGKILL"), (33, "SIGTERM")], kills.Select(k => (k.Pid, k.Signal)));
+            Assert.Equal(("2025-12-31T23:59:50+0000", 7L, "eff86e7b774b", "live"), (kills[0].At, kills[0].RssMib, kills[0].ContainerId, kills[0].IdentifiedBy));
+        }
+    }
 }

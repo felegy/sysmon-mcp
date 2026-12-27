@@ -28,6 +28,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
     private readonly Queue<string> _lines = new(Capacity + 1);
     private readonly JournalChildLoop _loop;
     private EarlyOomLineFilter _filter = new();
+    private KillMerger _kills = new();
     private string? _lastKillAt;
 
     /// <param name="start">Starts one child; may return null or throw when it cannot.</param>
@@ -36,7 +37,8 @@ public sealed class EarlyOomJournalFollower : IDisposable
     /// <param name="onKill">
     /// Called synchronously on the read loop for each kill line that is new (its timestamp is at most
     /// <see cref="FreshKill"/> old, so the replayed backlog of a new child is not included); must be quick and not throw
-    /// (a throw is swallowed).
+    /// (a throw is swallowed). A further line of the same kill (see <see cref="KillMerger"/>) calls it again with the time
+    /// of the first line and the signal so far.
     /// </param>
     public EarlyOomJournalFollower(
         Func<IJournalProcess?> start, TimeProvider? time = null,
@@ -72,7 +74,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
 
     /// <summary>
     /// The journal timestamp (as written) of the newest earlyoom kill in the buffer; null when no child is following or
-    /// the buffer has no kill.
+    /// the buffer has no kill. A further line of a known kill does not change it.
     /// </summary>
     public string? LastKillAt
     {
@@ -91,6 +93,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
     {
         _lines.Clear(); // a new child replays the last 50 lines itself
         _filter = new EarlyOomLineFilter();
+        _kills = new KillMerger();
         _lastKillAt = null;
     }
 
@@ -101,8 +104,12 @@ public sealed class EarlyOomJournalFollower : IDisposable
         var kill = line.Contains("sending ", StringComparison.Ordinal) ? ParseKill(line) : null;
         _lines.Enqueue(line);
         while (_lines.Count > Capacity) _lines.Dequeue();
-        if (kill?.At is { } at) _lastKillAt = at;
-        return kill is not null && _onKill is not null && IsFresh(kill) ? () => _onKill(kill) : null;
+        if (kill is null) return null;
+
+        var (whole, isNew) = _kills.Add(kill);
+        _kills.KeepNewest(Capacity);
+        if (isNew && kill.At is { } at) _lastKillAt = at;
+        return _onKill is not null && IsFresh(kill) ? () => _onKill(whole) : null; // fresh by its latest line
     }
 
     private static EarlyOomKill? ParseKill(string line)

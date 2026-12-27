@@ -383,15 +383,15 @@ public sealed class EventStoreTests : IDisposable
     }
 
     [Fact]
-    public void HasKill_matches_pid_and_journal_timestamp()
+    public void UpdateKill_matches_pid_and_journal_timestamp()
     {
         var s = Create();
         Record(s, Kill(42, "2026-12-10T12:00:00+0000"));
-        Assert.True(s.HasKill(42, "2026-12-10T12:00:00+0000"));
-        Assert.False(s.HasKill(43, "2026-12-10T12:00:00+0000"));
-        Assert.False(s.HasKill(42, "2026-12-10T12:00:01+0000"));
-        Assert.False(s.HasKill(42, null));
-        Assert.True(Create().HasKill(42, "2026-12-10T12:00:00+0000"));
+        Assert.True(s.UpdateKill(42, "2026-12-10T12:00:00+0000", "SIGTERM"));
+        Assert.False(s.UpdateKill(43, "2026-12-10T12:00:00+0000", "SIGTERM"));
+        Assert.False(s.UpdateKill(42, "2026-12-10T12:00:01+0000", "SIGTERM"));
+        Assert.False(s.UpdateKill(42, null, "SIGTERM"));
+        Assert.True(Create().UpdateKill(42, "2026-12-10T12:00:00+0000", "SIGTERM"));
     }
 
     [Fact]

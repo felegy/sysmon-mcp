@@ -139,11 +139,27 @@ public sealed class EventStore
         }
     }
 
-    /// <summary>True if a kill event with this pid and journal timestamp is already kept (a restart replays a fresh kill).</summary>
-    public bool HasKill(int pid, string? at)
+    /// <summary>
+    /// True if a kill event with this pid and journal timestamp is already kept (a restart replays a fresh kill). When
+    /// SIGKILL followed the stored SIGTERM, the event takes the new signal and the file is rewritten.
+    /// </summary>
+    public bool UpdateKill(int pid, string? at, string signal)
     {
         if (at is null) return false;
-        lock (_gate) return _events.Any(e => e.Event.Kill is { } k && k.Pid == pid && k.At == at);
+        lock (_gate)
+        {
+            var i = _events.FindLastIndex(e => e.Event.Kill is { } k && k.Pid == pid && k.At == at);
+            if (i < 0) return false;
+            var (e, bytes) = _events[i];
+            if (e.Kill!.Signal == signal || e.Kill.Signal == "SIGKILL") return true;
+
+            var updated = e with { Kill = e.Kill with { Signal = signal } };
+            var size = JsonOut.Write(w => EventJson.Write(w, updated)).Length + 1;
+            _events[i] = (updated, size);
+            _bytes += size - bytes;
+            Compact(trim: false);
+            return true;
+        }
     }
 
     /// <summary>
