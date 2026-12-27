@@ -79,7 +79,7 @@ public static class HealthAssessor
                 Raise(HealthStatus.Warn, $"RAM available {Down(avail)}% (< {Thresholds.Fmt(t.RamWarnPct)}%)");
                 ramLevel = HealthStatus.Warn;
             }
-            else if (t.RamDropPp > 0 && ramSpan is { } fall && fall.DropPp >= t.RamDropPp
+            else if (t.RamDropPp > 0 && t.RamWarnPct > 0 && ramSpan is { } fall && fall.DropPp >= t.RamDropPp
                 && (avail - t.RamWarnPct) / fall.RatePerSecond <= t.RamDropHorizonS)
             {
                 // Still above ram_warn, but falling so fast that it gets there within ram_drop_horizon_s: warn early.

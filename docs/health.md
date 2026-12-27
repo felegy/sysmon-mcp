@@ -203,7 +203,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `io_queue_min` | 1 | IO PSI counts while a block device's average queue depth is at least this (decimals allowed, 0..1000); 0 disables this criterion. Both at 0 turn the IO gate off |
 | `cpu_note` | 50 | Add a note when host CPU PSI `some avg10` is at or above this; 0 disables the note. Never changes the status |
 | `cpu_warn` | 0 (off) | Opt-in: `warn` when host CPU PSI `some avg60` is at or above this; 0 disables the rule (the default, see [CPU pressure](#health-assessment)). Never `critical` |
-| `ram_drop_pp` | 15 | Fast-fall rule: `warn` when RAM available fell at least this many percentage points over the window and would reach `ram_warn` within the horizon; 0 disables it. Never `critical` |
+| `ram_drop_pp` | 15 | Fast-fall rule: `warn` when RAM available fell at least this many percentage points over the window and would reach `ram_warn` within the horizon; 0 disables it, and so does `ram_warn=0`. Never `critical` |
 | `ram_drop_window_s` | 10 | The window of the fast-fall rule in seconds (1..300) |
 | `ram_drop_horizon_s` | 30 | Warn only if, at the current rate, RAM would reach `ram_warn` within this many seconds (1..3600) |
 | `psi_fast_window_s` | 2 | Window in seconds of the memory PSI stall rate that clears a memory PSI condition `avg10` still shows after the stalls stopped (0..60); 0 disables it |
@@ -222,9 +222,14 @@ warning.
 
 - An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands (`ram_band`, `swap_band`, `slice_band`), 0..60 for `psi_fast_window_s`, 0..100000 for `disk_crit_gib`) is skipped.
 - If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
-  `disk_crit` and `disk_warn`.
+  `disk_crit` and `disk_warn`. A warn limit of 0 is off and not part of this check.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
   they are printed to stderr. A bad `SYSMON_THRESHOLDS` never stops the server and never gives exit code 2.
+
+**Switching rules off.** 0 switches off `ram_warn`, `ram_crit`, `swap_warn`, `disk_warn`, `disk_crit` and `inode_warn`, each on its own:
+`disk_warn=0,disk_crit=0` turns the free space rule off, `disk_warn=0` alone leaves only `critical`. Without `ram_warn` there is
+no fast-fall warning either. The PSI limits `psi_some_warn`, `psi_full_crit` and `io_full_warn` work the other way round: 100
+switches them off and 0 is the strictest value.
 
 Choosing values: earlyoom with `-m 5 -s 10` acts below 5% available RAM and below 10% free swap. Keep `ram_crit`
 clearly above 5 (the agent needs time to react: the default leaves 5 points) and `swap_warn` above 10. A smaller

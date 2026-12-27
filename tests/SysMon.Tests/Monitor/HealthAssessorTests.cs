@@ -480,6 +480,28 @@ public sealed class HealthAssessorTests
         Assert.Equal(HealthStatus.Critical, A(Make(disks: [disk with { AvailBytes = null }])).Status); // unknown: the percentage decides
     }
 
+    [Theory]
+    [InlineData("disk_warn=0,disk_crit=0", HealthStatus.Ok)]
+    [InlineData("disk_warn=0", HealthStatus.Critical)]
+    [InlineData("disk_crit=0", HealthStatus.Warn)]
+    public void A_disk_limit_of_0_switches_that_rule_off(string spec, HealthStatus expected) =>
+        Assert.Equal(expected, HealthAssessor.Assess(Make(disks: [Disk("/d", 0)]), Thresholds.Parse(spec).Value, false).Status);
+
+    [Theory]
+    [InlineData("ram_warn=0,ram_crit=0", HealthStatus.Ok)]
+    [InlineData("ram_warn=0", HealthStatus.Critical)]
+    [InlineData("ram_crit=0", HealthStatus.Warn)]
+    public void A_ram_limit_of_0_switches_that_rule_off(string spec, HealthStatus expected) =>
+        Assert.Equal(expected, HealthAssessor.Assess(Make(availablePct: 1), Thresholds.Parse(spec).Value, false).Status);
+
+    [Fact]
+    public void Without_a_ram_warning_there_is_no_fast_fall_warning_either()
+    {
+        var fall = new RamFall(40, 10);
+        Assert.Equal(HealthStatus.Warn, HealthAssessor.Assess(Make(availablePct: 30), Thresholds.Default, false, ramSpan: fall).Status);
+        Assert.Equal(HealthStatus.Ok, HealthAssessor.Assess(Make(availablePct: 30), Thresholds.Parse("ram_warn=0,ram_crit=0").Value, false, ramSpan: fall).Status);
+    }
+
     [Fact]
     public void Hidden_disks_are_named_in_one_note()
     {
