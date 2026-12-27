@@ -15,25 +15,66 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
     private const string Options = @"(?:\s+(?=-)" + Word + @"(?:\s+(?!-)" + Word + ")?)*";
     private const string End = @"(?=[\s<>]|$)";
 
+    // Nothing but redirections up to the end of the command.
+    private const string Rest = @"(?:\s*(?>[0-9]*[<>]+\s*(?:" + Word + @")?))*\s*$";
+    private const string HelpOnly = @"\s+(?:--help|-h|--version|-V)" + Rest;
+
+    // Subcommands that clean, list or explain. They are read with the options that take a value (OptionsOf), so that
+    // the value cannot pass for the subcommand: "pnpm --filter list build" is a build.
+    private const string OptionsOf = @"(?>(?:\s+(?>(?:";
+    private const string OptionsEnd = @")\s+" + Word + "|(?=-)" + Word + "))*)";
+    private const string LightCargo =
+        @"(?:\s+\+" + Word + ")?" + OptionsOf + "-C|-Z|--config|--color|--explain" + OptionsEnd
+        + @"(?:\s+(?:clean|fmt|tree|metadata|search|info|help|version|locate-project|pkgid|read-manifest|uninstall)" + End
+        + @"|\s+" + Word + HelpOnly + "|" + Rest + ")";
+    private const string LightPnpm =
+        OptionsOf + "-C|--dir|-F|--filter|--filter-prod|--reporter|--loglevel|--workspace-concurrency" + OptionsEnd
+        + @"(?:\s+(?:store\s+(?:prune|status|path)|cache|ls|ll|la|list|why|outdated|licenses|audit|root|bin|config|help)" + End
+        + @"|\s+" + Word + HelpOnly + ")";
+    private const string LightYarn =
+        OptionsOf + "--cwd" + OptionsEnd + @"(?:\s+workspace\s+" + Word + ")?"
+        + @"(?:\s+(?:cache|why|explain|list|info|outdated|licenses|bin|config|help)" + End
+        + @"|\s+" + Word + HelpOnly + ")";
+
+    // Build tools take several goals in one command; every one of them has to be harmless.
+    private const string Goal = @"\s+(?:(?:dist|mostly|real|very)?clean|maintainer-clean|help)" + End;
+    private const string NoGoal =
+        @"\s+(?>(?:-C|-f|-I|-o|-W|--directory|--file|--makefile|-p|-pl|--projects|--project-dir)\s+" + Word
+        + @"|-[jl]\s+(?:[0-9.]+|\$)" + End + "|(?=-|[A-Za-z_][A-Za-z0-9_]*[:+?]?=)" + Word + ")";
+    private const string LightGoals = "(?:" + NoGoal + ")*" + Goal + "(?:" + Goal + "|" + NoGoal + ")*" + Rest;
+    private const string AnyWords = @"(?:\s+" + Word + @")*?\s+";
+
     /// <summary>
     /// What a critical status refuses: commands that start work. Of the container tools only the subcommands that start, build
     /// or fetch something count, so an agent can always look (<c>ps</c>, <c>logs</c>) and free memory (<c>stop</c>, <c>kill</c>,
-    /// <c>rm</c>, <c>compose down</c>). Launchers (<c>uv run</c>, <c>npx</c>, ...) are looked through. A lone version or help
-    /// flag is never heavy.
+    /// <c>rm</c>, <c>compose down</c>). The build tools and package managers pass when they only clean, list or explain, or
+    /// run dry. Launchers (<c>uv run</c>, <c>npx</c>, ...) are looked through. A lone version or help flag is never heavy.
     /// </summary>
     public const string DefaultHeavy =
-        @"(?:(?:(?:uv|poetry|pipenv|pdm)" + Options + @"\s+run|npx|bunx)" + Options + @"\s+)?(?:"
+        @"(?:(?:(?:uv|poetry|pipenv|pdm)" + Options + @"\s+run|npm" + Options + @"\s+(?:exec|x)|npx|bunx|uvx)" + Options + @"\s+)?(?:(?:"
         + @"(?:docker|podman|nerdctl)" + Options + @"\s+(?:(?:container|image|builder|buildx|pod)" + Options + @"\s+)?"
-        + @"(?:run|build|bake|create|start|restart|unpause|exec|pull|push|load|import|commit)" + End
+        + @"(?:run|build|bake|create|start|restart|unpause|exec|pull|push|load|import|commit)"
         + @"|(?:docker|podman|nerdctl)" + Options
-        + @"\s+(?:service\s+(?:create|scale|update)|stack\s+(?:deploy|up)|kube\s+play|play\s+kube)" + End
+        + @"\s+(?:service\s+(?:create|scale|update)|stack\s+(?:deploy|up)|kube\s+play|play\s+kube)"
         + @"|(?:(?:docker|podman|nerdctl)" + Options + @"\s+compose|docker-compose|podman-compose)" + Options
-        + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch|scale)" + End
-        + @"|buildah" + Options + @"\s+(?:build|bud|run|from|pull|push|commit)" + End
-        + @"|(?:go\s+(?:build|test)|dotnet\s+(?:build|test|publish)|(?:npm|bun)\s+(?:ci|install|test|run)"
-        + @"|python[0-9.]*\s+-m\s+(?:pytest|tox|build)"
-        + @"|make|ninja|cargo|pnpm|yarn|pytest|tox|jest|vitest|mvnw?|gradlew?)" + End
-        + @"(?!\s+(?:--version|--help|-[vVh])\s*$))";
+        + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch|scale)"
+        + @"|buildah" + Options + @"\s+(?:build|bud|run|from|pull|push|commit)"
+        + @"|go" + Options + @"\s+(?:build|test|run|install)"
+        + @"|dotnet" + Options + @"\s+(?:build|test|publish|run|restore|pack)"
+        + @"|(?:npm|bun)" + Options
+        + @"\s+(?:ci|clean-install|install|i|add|install-test|it|install-ci-test|cit|test|tst|t|run|run-script|start|restart|rebuild|update|build)"
+        + @"|python[0-9.]*" + Options + @"\s+-m\s+(?:pytest|tox|build|unittest)"
+        + @"|playwright" + Options + @"\s+test"
+        + @"|cmake\s+--build(?!" + AnyWords + @"(?:--target|-t)\s+clean" + Rest + ")"
+        + @"|ctest(?!" + AnyWords + "(?:-N|--show-only)" + End + ")"
+        + @"|make(?!" + LightGoals + "|" + AnyWords + "(?:-n|--dry-run|--just-print|--recon|-q|--question)" + End + @"|\s+-v" + Rest + ")"
+        + @"|ninja(?!" + LightGoals + "|" + AnyWords + "(?:-n|-t)" + End + ")"
+        + @"|(?:mvnw?|gradlew?)(?!" + LightGoals + @"|\s+(?:--stop|-v)" + Rest + ")"
+        + @"|cargo(?!" + LightCargo + ")"
+        + @"|pnpm(?!" + LightPnpm + @"|\s+-v" + Rest + ")"
+        + @"|yarn(?!" + LightYarn + @"|\s+-v" + Rest + ")"
+        + @"|(?:jest|vitest)(?!\s+-v" + Rest + ")"
+        + @"|pytest|tox)" + End + "(?!" + HelpOnly + "))";
 
     /// <summary>The default pattern anchored at the start of a command; the default is only ever matched in command position.</summary>
     public static readonly Regex AnchoredDefault = new("^(?:" + DefaultHeavy + ")", RegexOptions.CultureInvariant, MatchTimeout);
