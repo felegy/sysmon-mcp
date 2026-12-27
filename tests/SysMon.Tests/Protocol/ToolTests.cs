@@ -151,12 +151,13 @@ public sealed class ToolTests : IDisposable
             SysMon.Protocol.Payloads.EarlyOomPayload.Write(w, "active", 7, journal, "read");
         using var doc = JsonDocument.Parse(ms.ToArray());
         var p = doc.RootElement;
-        Assert.Equal(5, p.GetProperty("kills_in_log").GetInt32());
+        Assert.Equal(4, p.GetProperty("kills_in_log").GetInt32());
         var kills = p.GetProperty("kills");
-        Assert.Equal(5, kills.GetArrayLength());
+        Assert.Equal(4, kills.GetArrayLength());
+        Assert.Equal("SIGKILL", kills[0].GetProperty("signal").GetString()); // SIGTERM and SIGKILL, one kill
         Assert.Equal("stress-ng", kills[0].GetProperty("name").GetString());
-        Assert.Equal(JsonValueKind.Null, kills[4].GetProperty("at").ValueKind);
-        Assert.Equal(JsonValueKind.Null, kills[3].GetProperty("rss_mib").ValueKind);
+        Assert.Equal(JsonValueKind.Null, kills[3].GetProperty("at").ValueKind);
+        Assert.Equal(JsonValueKind.Null, kills[2].GetProperty("rss_mib").ValueKind);
         var lines = p.GetProperty("recent_log").GetString()!.Split('\n');
         Assert.Equal(9, lines.Length);
         Assert.Equal("process 1234 exited", lines[^1]);

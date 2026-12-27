@@ -52,12 +52,15 @@ public sealed class EventRecorder(
         }
     }
 
-    /// <summary>Call after <see cref="KillIdentifier.Record"/> so the victim is already identified (a kernel kill carries its own identity).</summary>
+    /// <summary>
+    /// Call after <see cref="KillIdentifier.Record"/> so the victim is already identified (a kernel kill carries its own identity).
+    /// A kill that is already stored is not stored again; only its signal is brought up to date.
+    /// </summary>
     public void OnKill(EarlyOomKill kill)
     {
         try
         {
-            if (store.HasKill(kill.Pid, kill.At)) return;
+            if (store.UpdateKill(kill.Pid, kill.At, kill.Signal)) return;
             var id = kill.Identity ?? identifier?.Resolve(kill);
             store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.KillKind, null, null, null,
                 new EventKill(kill.At, kill.Signal, kill.Pid, kill.Name, kill.RssMib, id?.Uid ?? kill.Uid, id?.User, id?.Ppid,
