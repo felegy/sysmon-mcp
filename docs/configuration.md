@@ -75,3 +75,16 @@ ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POS
 the `journalctl` child ended or could not be started. The service tries again after 2 s, then less often, up to once per
 60 s. Not every retry is logged: a reason gets one line, and another one only after a different reason or after a child
 that ran for at least 30 s.
+
+`error dropped` (`warn`; `place`, `error`) means that a step failed that the service can do without, and that its result
+is lost. The service goes on. `error` is only the type of the error, because its text may hold a path or data. Each place
+logs its first failure, then at most one per hour, so one line can stand for many failures.
+
+| `place` | What is lost |
+|---|---|
+| `container_rates` | container rates and the container rows of `peaks`, for that sample |
+| `status_event`, `service_event`, `kill_event` | an event of the `events` tool |
+| `top_processes` | the processes in the snapshot of an event |
+| `process_snapshot` | the process list that identifies a victim which is already gone |
+| `kill_identity` | who a process killed by earlyoom was |
+| `earlyoom_kill`, `kernel_kill` | the rest of the work for a new kill |

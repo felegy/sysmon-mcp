@@ -44,13 +44,15 @@ public sealed class ServerHost : IDisposable
         var interval = TimeSpan.FromMilliseconds(config.IntervalMs);
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));
 
-        var identifier = new KillIdentifier(reader, TimeProvider.System);
+        var dropped = new DroppedErrors(TimeProvider.System,
+            (place, error) => log.Warn("error dropped", ("place", place), ("error", error)));
+        var identifier = new KillIdentifier(reader, TimeProvider.System, dropped);
         var limits = new CgroupLimitCache();
         var describer = new KernelKillDescriber(reader, limits);
         _events = new EventStore(config.StateDir, TimeProvider.System, (msg, detail) => log.Warn(msg, ("detail", detail)));
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
             onError: ex => log.Warn("monitor error", ("error", ex.Message)),
-            containers: new ContainerWatcher(reader, interval, peaks.Containers, limits),
+            containers: new ContainerWatcher(reader, interval, peaks.Containers, limits, dropped),
             killIdentifier: identifier);
         EventRecorder? recorder = null; // assigned below; the follower only calls back after Start()
         _follower = new EarlyOomJournalFollower(journalStarter ?? JournalctlProcess.Start, TimeProvider.System,
@@ -60,7 +62,8 @@ public sealed class ServerHost : IDisposable
             {
                 identifier.Record(kill);
                 recorder?.OnKill(kill);
-            });
+            },
+            dropped: dropped);
         // A test that fakes only the earlyoom journal must not start a real kernel journalctl either.
         _kernelFollower = new KernelOomFollower(kernelJournalStarter ?? (journalStarter is null ? JournalctlProcess.StartKernel : () => null),
             TimeProvider.System,
@@ -75,8 +78,9 @@ public sealed class ServerHost : IDisposable
                     var peak = limits.Get(described.Memcg!)?.PeakBytes;
                     peaks.Containers.RecordOomKill(TimeProvider.System.GetUtcNow(), c.Id, "container", c.Runtime, peak);
                 }
-            });
-        _recorder = recorder = new EventRecorder(_events, reader, () => Monitor.Current?.Sample, Monitor.Containers?.Tracker, identifier, TimeProvider.System);
+            },
+            dropped: dropped);
+        _recorder = recorder = new EventRecorder(_events, reader, () => Monitor.Current?.Sample, Monitor.Containers?.Tracker, identifier, TimeProvider.System, dropped);
         Health = new HealthService(sampler, config.Thresholds, Monitor, () => NewestKill(_follower.LastKillAt, _kernelFollower.LastKillAt));
         var tools = ToolRegistry.Create(reader, new EarlyOomReader(new CommandRunner(), procFs, TimeProvider.System, _follower, identifier,
             new KernelOomReader(new CommandRunner(), procFs, TimeProvider.System, _kernelFollower), describer), Health, Monitor, TimeProvider.System, events: _events, listed: config.Tools);

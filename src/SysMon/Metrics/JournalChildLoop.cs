@@ -11,10 +11,12 @@ namespace SysMon.Metrics;
 /// together) and may return an action that runs after the lock is released.
 /// <c>onRestart</c> (for the log) gets the reason and the wait before the next start, but not at every retry: only when the
 /// cause differs from the last reported one, or after a child that ran for 30 s. Without journalctl the retries never end.
+/// <c>onDropped</c> gets what the action after a line threw; it must not throw.
 /// </summary>
 internal sealed class JournalChildLoop(
     Func<IJournalProcess?> start, TimeProvider time, Func<TimeSpan, CancellationToken, Task>? delay,
-    Action<string, TimeSpan>? onRestart, Action onChildStarted, Func<string, Action?> onLine) : IDisposable
+    Action<string, TimeSpan>? onRestart, Action onChildStarted, Func<string, Action?> onLine,
+    Action<Exception>? onDropped = null) : IDisposable
 {
     public static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
@@ -198,9 +200,10 @@ internal sealed class JournalChildLoop(
         {
             after();
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // identifying the victim is best effort and must not stop the follower
+            onDropped?.Invoke(e);
         }
     }
 }

@@ -7,7 +7,8 @@ namespace SysMon.Monitor;
 /// the default 1 s tick that is every tick, with a faster tick every n-th one), feeds the rate tracker and the
 /// per-container peaks. Never throws.
 /// </summary>
-public sealed class ContainerWatcher(MetricsReader reader, TimeSpan tickInterval, ContainerPeaks peaks, CgroupLimitCache? limits = null)
+public sealed class ContainerWatcher(MetricsReader reader, TimeSpan tickInterval, ContainerPeaks peaks, CgroupLimitCache? limits = null,
+    DroppedErrors? dropped = null)
 {
     public static readonly TimeSpan MinInterval = TimeSpan.FromSeconds(1);
 
@@ -53,9 +54,10 @@ public sealed class ContainerWatcher(MetricsReader reader, TimeSpan tickInterval
             _lastPeak = peakNow;
             _primed = true;
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // best effort: container data must never disturb the health tick
+            dropped?.Report("container_rates", e);
         }
     }
 }

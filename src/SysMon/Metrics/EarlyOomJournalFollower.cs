@@ -37,17 +37,18 @@ public sealed class EarlyOomJournalFollower : IDisposable
     /// <param name="onKill">
     /// Called synchronously on the read loop for each kill line that is new (its timestamp is at most
     /// <see cref="FreshKill"/> old, so the replayed backlog of a new child is not included); must be quick and not throw
-    /// (a throw is swallowed). A further line of the same kill (see <see cref="KillMerger"/>) calls it again with the time
-    /// of the first line and the signal so far.
+    /// (a throw goes to <paramref name="dropped"/> only). A further line of the same kill (see <see cref="KillMerger"/>)
+    /// calls it again with the time of the first line and the signal so far.
     /// </param>
     public EarlyOomJournalFollower(
         Func<IJournalProcess?> start, TimeProvider? time = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null, Action<string, TimeSpan>? onRestart = null,
-        Action<EarlyOomKill>? onKill = null)
+        Action<EarlyOomKill>? onKill = null, DroppedErrors? dropped = null)
     {
         _onKill = onKill;
         _time = time ?? TimeProvider.System;
-        _loop = new JournalChildLoop(start, _time, delay, onRestart, OnChildStarted, Add);
+        _loop = new JournalChildLoop(start, _time, delay, onRestart, OnChildStarted, Add,
+            e => dropped?.Report("earlyoom_kill", e));
     }
 
     /// <summary>Starts the read loop once; later calls do nothing.</summary>

@@ -13,6 +13,7 @@ public sealed class KernelOomFollower : IDisposable
 
     private readonly TimeProvider _time;
     private readonly Action<KernelOomKill>? _onKill;
+    private readonly DroppedErrors? _dropped;
     private readonly List<KernelOomKill> _kills = [];
     private readonly KernelOomJoiner _joiner = new();
     private readonly JournalChildLoop _loop;
@@ -24,14 +25,17 @@ public sealed class KernelOomFollower : IDisposable
     /// <param name="onRestart">Called with the reason and the wait before the next start (for the warn log), once per reason and not at every retry.</param>
     /// <param name="onKill">
     /// Called on the read loop for each kill that is new (its timestamp at most <see cref="EarlyOomJournalFollower.FreshKill"/>
-    /// old, so the replayed backlog of a new child is not included); must be quick; a throw is swallowed.
+    /// old, so the replayed backlog of a new child is not included); must be quick; a throw goes to <paramref name="dropped"/> only.
     /// </param>
     public KernelOomFollower(
         Func<IJournalProcess?> start, TimeProvider? time = null, Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Action<string, TimeSpan>? onRestart = null, Action<KernelOomKill>? onKill = null)
+        Action<string, TimeSpan>? onRestart = null, Action<KernelOomKill>? onKill = null,
+        DroppedErrors? dropped = null)
     {
         _time = time ?? TimeProvider.System;
         _onKill = onKill;
+        _dropped = dropped;
+        // No onDropped: Run reports a failing callback itself, also for the kills that the timer emits.
         _loop = new JournalChildLoop(start, _time, delay, onRestart, OnChildStarted, OnLine);
     }
 
@@ -149,7 +153,7 @@ public sealed class KernelOomFollower : IDisposable
         return after;
     }
 
-    private static void Run(List<Action>? actions)
+    private void Run(List<Action>? actions)
     {
         if (actions is null) return;
         foreach (var a in actions)
@@ -158,9 +162,10 @@ public sealed class KernelOomFollower : IDisposable
             {
                 a();
             }
-            catch (Exception)
+            catch (Exception e)
             {
                 // identifying the victim is best effort and must not stop the follower
+                _dropped?.Report("kernel_kill", e);
             }
         }
     }

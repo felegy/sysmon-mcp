@@ -109,7 +109,8 @@ public sealed class EventStore
     /// Records an event unless the rate limit is exhausted (then it only counts the drop and <paramref name="build"/> is not
     /// called). <paramref name="build"/> runs outside any lock, so it may scan /proc.
     /// </summary>
-    public bool Record(Func<SysEvent> build)
+    /// <param name="onError">Receives the exception that lost the event; it must not throw.</param>
+    public bool Record(Func<SysEvent> build, Action<Exception>? onError = null)
     {
         int dropped;
         lock (_rateGate)
@@ -132,9 +133,10 @@ public sealed class EventStore
             Append(build() with { Dropped = dropped });
             return true;
         }
-        catch (Exception)
+        catch (Exception e)
         {
             lock (_rateGate) _pendingDropped += dropped;
+            onError?.Invoke(e);
             return false;
         }
     }
