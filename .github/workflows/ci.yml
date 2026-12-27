@@ -48,10 +48,12 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends "${missing[@]}"
           fi
 
+      # Not for a release: NuGet checks a package when it downloads it, not when it comes from the cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         with:
           path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj') }}
+          key: nuget-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('global.json', '**/packages.lock.json', '**/*.csproj', 'src/SysMon/PackageDownloads.targets') }}
           restore-keys: nuget-${{ runner.os }}-${{ matrix.arch }}-
 
       - name: Build
@@ -139,6 +141,8 @@ jobs:
     env:
       # Push only from main and v* tags; everything else (PRs, other branches) builds and smoke-tests locally.
       PUBLISH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+      # A release is built from scratch, not from layers that another run has cached.
+      USE_CACHE: ${{ !startsWith(github.ref, 'refs/tags/') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,8 +213,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: SOURCE_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=image-${{ matrix.arch }}
-          cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+          cache-from: ${{ env.USE_CACHE == 'true' && format('type=gha,scope=image-{0}', matrix.arch) || '' }}
+          cache-to: ${{ env.USE_CACHE == 'true' && format('type=gha,scope=image-{0},mode=max', matrix.arch) || '' }}
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
@@ -271,9 +275,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: SOURCE_REVISION=${{ github.sha }}
           cache-from: |
-            type=gha,scope=image-${{ matrix.arch }}
-            type=gha,scope=bundle-${{ matrix.arch }}
-          cache-to: type=gha,scope=bundle-${{ matrix.arch }},mode=max
+            ${{ env.USE_CACHE == 'true' && format('type=gha,scope=image-{0}', matrix.arch) || '' }}
+            ${{ env.USE_CACHE == 'true' && format('type=gha,scope=bundle-{0}', matrix.arch) || '' }}
+          cache-to: ${{ env.USE_CACHE == 'true' && format('type=gha,scope=bundle-{0},mode=max', matrix.arch) || '' }}
           outputs: type=image,name=${{ steps.name.outputs.bundle }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export the bundle digest

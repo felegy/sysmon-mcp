@@ -69,6 +69,6 @@ specification leaves open:
 - **`logging/setLevel` and `ping`** are accepted in the legacy era and do nothing.
 - **List-changed flags in `subscriptions/listen` are never honored** (the tool and resource lists are static).
 - **Stretch goal not implemented:** pushing on an earlyoom kill (the journal is followed only to serve the `earlyoom` tool; see [How it works](development.md#how-it-works)).
-- **No `-aot` runtime-deps tag:** the Dockerfile uses `10.0-noble-chiseled` because `10.0-noble-chiseled-aot` does not exist.
+- **No `-aot` runtime-deps tag:** the Dockerfile uses the plain `noble-chiseled` tag because .NET 10 has no `noble-chiseled-aot` one.
 - **Version string:** `--version` includes `+<commit>` in a git checkout.
 - Verified on a test VM and with Claude Code, Copilot CLI and Codex CLI: see [Deployment](deployment.md) and [Observed client behavior](clients.md).

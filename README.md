@@ -276,7 +276,7 @@ More: [security](docs/security.md).
 
 ## Development
 
-You need the .NET SDK from [`global.json`](global.json) (`10.0.4xx`), `clang` and `zlib1g-dev`.
+You need the .NET SDK from [`global.json`](global.json), exactly that version ([how to get it](docs/development.md#sdk-version)), `clang` and `zlib1g-dev`.
 
 ```bash
 dotnet test                                                        # unit tests

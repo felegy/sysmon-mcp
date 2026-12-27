@@ -1,6 +1,7 @@
 # Allow-list: nothing goes into the build context unless it is re-included below.
 *
 !global.json
+!nuget.config
 !Directory.Build.props
 !Directory.Packages.props
 !src/

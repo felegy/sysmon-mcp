@@ -6,5 +6,12 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
+
+    <!-- Lock files (docs/development.md#packages). CI fails when they do not match; locally a restore updates them. Dependabot also
+         sets GITHUB_ACTIONS, but it has to be able to rewrite them. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(GITHUB_ACTIONS)' == 'true' and '$(DEPENDABOT)' != 'true' and '$(DEPENDABOT_JOB_ID)' == ''">true</RestoreLockedMode>
+    <!-- SDKs from Linux distributions bring own builds of the compiler packages, with other hashes than those on nuget.org. -->
+    <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
   </PropertyGroup>
 </Project>

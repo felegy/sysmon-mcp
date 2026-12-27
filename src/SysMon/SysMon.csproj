@@ -18,6 +18,8 @@
 
     <!-- Linux only: /proc, /sys, systemd, Unix sockets -->
     <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
+    <!-- Otherwise the unused ASP.NET Core runtime is downloaded too -->
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
   </PropertyGroup>
 
   <ItemGroup>
@@ -40,5 +42,8 @@
     </AssemblyAttribute>
     <InternalsVisibleTo Include="SysMon.Tests" />
   </ItemGroup>
+
+  <!-- Hashes of the packages that packages.lock.json does not cover -->
+  <Import Project="PackageDownloads.targets" />
 
 </Project>

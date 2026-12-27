@@ -15,8 +15,8 @@ The original proof of concept (a single file, legacy MCP only, no tests) is kept
 
 ## Build
 
-Requirements: the .NET SDK pinned in [`global.json`](../global.json) (`10.0.400`, `rollForward: latestPatch`, so any
-`10.0.4xx` works), `clang` and `zlib1g-dev` (the Native AOT toolchain).
+Requirements: exactly the .NET SDK version in [`global.json`](../global.json) (see [SDK version](#sdk-version)), `clang` and
+`zlib1g-dev` (the Native AOT toolchain).
 
 ```bash
 dotnet publish src/SysMon/SysMon.csproj -c Release -r linux-x64     # also linux-arm64
@@ -36,6 +36,66 @@ Prebuilt `linux-x64` and `linux-arm64` binaries are attached to each
 [GitHub Release](https://github.com/felegy/sysmon-mcp/releases) as `sysmon-mcp-<version>-linux-<arch>.tar.gz`,
 together with `SHA256SUMS`. Verify a download with `sha256sum -c --ignore-missing SHA256SUMS` and
 `gh attestation verify <tarball> --repo felegy/sysmon-mcp` (build provenance).
+
+## SDK version
+
+The SDK is pinned to one exact version, in `global.json` (`rollForward: disable`) and as version and digest in both Dockerfiles. A build of a
+commit therefore uses the same compiler everywhere, and an update is a change that can be reviewed and reverted.
+
+It also decides what users run: Native AOT compiles the .NET runtime into the binary. **A security fix in the .NET runtime reaches users only
+through a new SDK and a new release of sysmon-mcp**, not through updating .NET on their machine.
+
+- **Patches** (monthly, second Tuesday): Dependabot proposes `global.json` and the images in one pull request. Merged within a week, at once if a
+  CVE affects the server or the hooks; such a fix gets its own release.
+- **Feature bands** (10.0.4xx to 10.0.5xx) and **new .NET versions** are planned, with an issue; Dependabot ignores them. We stay on LTS versions; .NET 10 is supported until
+  2028-11-14.
+- **All pins agree.** The build stage of the images reads `global.json`, so a wrong image fails the image job in CI. The lock file and the hashes
+  below belong to one SDK too. Dependabot cannot update them, so its SDK pull request stays red until `update-locks.sh` has run on its branch.
+
+How to do and test an update is in the [`update-sdk`](../.claude/skills/update-sdk/SKILL.md) skill. `sdk-status.sh` there shows what is pinned and what is newer.
+
+**Getting that version.** Distribution packages often have another one. Without root, next to other SDKs:
+
+```bash
+curl -fsSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+bash dotnet-install.sh --jsonfile global.json          # into ~/.dotnet
+export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH"
+```
+
+Or without installing anything, in the image that CI uses:
+
+```bash
+sdk=$(sed -n 's/^FROM \(.*\) AS build$/\1/p' Dockerfile)
+docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$sdk" dotnet test -c Release
+```
+
+## Packages
+
+The server has no NuGet dependencies of its own, but the SDK downloads the compiler and the runtime that end up in the binary. Their content is
+checked against hashes in the repository:
+
+| Where | Covers | Checked by |
+|---|---|---|
+| `src/SysMon/packages.lock.json` | the Native AOT compiler, the trimmer | NuGet |
+| `tests/SysMon.Tests/packages.lock.json` | xUnit, the test SDK and everything they bring | NuGet |
+| `src/SysMon/PackageDownloads.targets` | what the SDK downloads for itself and NuGet does not lock: **the runtime that is linked into the binary**, the app hosts, the compiler for the build machine | a target in the same file, before compiling |
+
+- CI and the image builds restore in locked mode: a lock file that does not match fails the build. Locally a restore updates the lock file, so look
+  at the diff before you commit it.
+- `nuget.config` allows nuget.org only, and the package folder of the SDK is switched off, because distributions put own builds with other
+  hashes there.
+- Restore without `-r`: it changes the runtime identifiers of the project, and the lock file no longer matches. `dotnet publish -r` is fine.
+- After an SDK update: `bash .claude/skills/update-sdk/scripts/update-locks.sh`. After a change in `Directory.Packages.props`: `dotnet restore`.
+- **Limit:** a package is checked when it is downloaded and unpacked. Files that somebody changes later in the package cache are not noticed. CI
+  therefore builds a release (a tag) without the caches that other runs can write, neither for packages nor for image layers.
+
+Dependabot ([`.github/dependabot.yml`](../.github/dependabot.yml)):
+
+| Group | When | Waits after a release | Completed by hand |
+|---|---|---|---|
+| `dotnet`: SDK and images | Thursday, after the Tuesday of the .NET releases | no, or the fix would come a week later | `update-locks.sh` on its branch |
+| `tests`: test packages | weekly | 7 days | nothing, it updates the lock file |
+| `actions` | weekly | 3 days (the default) | nothing |
 
 ## Tests
 
@@ -92,6 +152,7 @@ there, and Codex CLI and Copilot CLI through the link `.agents/skills`.
 | `run-checks` | The checks of CI on your machine, red CI, flaky tests |
 | `mcp-surface` | Tools, fields, settings, health rules, hook texts |
 | `cut-release` | Version, release notes, verifying a release |
+| `update-sdk` | The pinned .NET SDK and base images: status, update, tests |
 | `security-audit` | Reviewing the repo or a change for security |
 | `live-client-test` | Forced states and measurements with real clients |
 
