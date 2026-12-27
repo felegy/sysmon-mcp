@@ -53,6 +53,23 @@ public sealed class JsonRpcTests
     }
 
     [Theory]
+    [InlineData('"')]
+    [InlineData('1')]
+    public void An_id_of_more_than_256_bytes_is_refused_and_not_echoed(char quoteOrDigit)
+    {
+        string Id256(string more) => quoteOrDigit + new string('1', 254) + more + quoteOrDigit;
+
+        using var longest = Parse("{\"id\":" + Id256("") + ",\"method\":\"x\"}");
+        Assert.Equal(256, Assert.IsType<JsonRpcRequest>(longest).RawId.Length);
+
+        using var tooLong = Parse("{\"id\":" + Id256("1") + ",\"method\":\"x\"}");
+        var i = Assert.IsType<JsonRpcInvalid>(tooLong);
+        Assert.Equal(McpErrors.InvalidRequest, i.ErrorCode);
+        Assert.Contains("256 bytes", i.Message);
+        Assert.Null(i.RawId);
+    }
+
+    [Theory]
     [InlineData("""{"id":1}""")]
     [InlineData("""{"id":1,"method":5}""")]
     [InlineData("""{"id":1,"method":null}""")]
