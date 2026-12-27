@@ -7,7 +7,7 @@ namespace SysMon;
 internal static class Program
 {
     private const string Usage =
-        "usage: sysmon-mcp [--http [ADDR]] | --check | --hook CLIENT EVENT | --version\n"
+        "usage: sysmon-mcp [--http [ADDR]] | --check | --hook CLIENT EVENT | --version | --help\n"
         + "  (no arguments)   speak MCP over stdin/stdout\n"
         + "  --http [ADDR]    serve MCP over HTTP on tcp://IP:PORT or unix:///PATH (default tcp://127.0.0.1:8765)\n"
         + "  --check          print the health JSON once; exit 1 if critical\n"
@@ -15,7 +15,8 @@ internal static class Program
         + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0;\n"
         + "                   with --config FILE at the end the settings come from that root-owned file, not from the environment\n"
         + "  --version        print the version\n"
-        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_DISK_CRITICAL, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
+        + "  --help, -h       print this text\n"
+        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_DISK_CRITICAL, SYSMON_WATCH_CGROUPS, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
         + "hook environment or --config file: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)
@@ -23,6 +24,12 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--version")
         {
             Console.Out.WriteLine($"sysmon-mcp {AppInfo.Version}");
+            return 0;
+        }
+
+        if (args.Length == 1 && args[0] is "--help" or "-h")
+        {
+            Console.Out.WriteLine(Usage);
             return 0;
         }
 

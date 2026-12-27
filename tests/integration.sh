@@ -553,6 +553,25 @@ if start_ready p1 P1PORT start_p1; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
+# The usage text: --help is not an error, and the text names every SYSMON_ variable that the configuration guide lists.
+echo
+echo "== Usage text =="
+rc=0; timeout 5 "$BIN" --help >"$TMP/help.out" 2>"$TMP/help.err" </dev/null || rc=$?
+if ((rc == 0)) && grep -q '^usage: sysmon-mcp' "$TMP/help.out" && [[ ! -s $TMP/help.err ]]; then ok "--help prints the usage text on stdout and exits 0"
+else bad "--help prints the usage text on stdout and exits 0" "rc=$rc stderr: $(head -c 200 "$TMP/help.err")"; fi
+
+# verify-release.sh runs this script without the repository around it.
+if [[ -f $ROOT/docs/configuration.md ]]; then
+  sed -n 's/^| `\(SYSMON_[A-Z_]*\)` |.*/\1/p' "$ROOT/docs/configuration.md" | sort -u >"$TMP/vars.docs"
+  { grep -oE 'SYSMON_[A-Z_]+' "$TMP/help.out" || true; } | sort -u >"$TMP/vars.usage"
+  missing=$(comm -23 "$TMP/vars.docs" "$TMP/vars.usage" | paste -sd' ')
+  if [[ -s $TMP/vars.docs && -z $missing ]]; then ok "the usage text lists every variable of docs/configuration.md"
+  else bad "the usage text lists every variable of docs/configuration.md" "missing: ${missing:-no variables found in the guide}"; fi
+else
+  echo "SKIP  usage text: no docs/configuration.md next to the script"
+fi
+
+# ---------------------------------------------------------------------------------------------------------------
 echo
 echo "Summary: $PASS passed, $FAIL failed"
 ((FAIL == 0))
