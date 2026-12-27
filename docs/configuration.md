@@ -10,14 +10,15 @@ sysmon-mcp                 # stdio transport (the agent spawns it)
 sysmon-mcp --http [ADDR]   # HTTP transport; ADDR overrides SYSMON_LISTEN (default tcp://127.0.0.1:8765)
 sysmon-mcp --check         # print one health JSON and exit; exit code 1 on critical
 sysmon-mcp --version
+sysmon-mcp --help          # print the usage text; -h is the same
 ```
 
-`--version` and `--check` must be the only argument. `--http` takes an optional address (an argument starting with
-`--` is not taken as the address). Any other argument is an error.
+`--version`, `--help` and `--check` must be the only argument. `--http` takes an optional address (an argument
+starting with `--` is not taken as the address). Any other argument is an error.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Normal stop (SIGTERM/SIGINT, or stdin EOF in stdio mode); `--check` with status `ok` or `warn`; `--version` |
+| 0 | Normal stop (SIGTERM/SIGINT, or stdin EOF in stdio mode); `--check` with status `ok` or `warn`; `--version`; `--help` (usage text on stdout) |
 | 1 | HTTP mode: cannot listen (address in use, path is not a socket, permission denied). `--check`: status is `critical` |
 | 2 | Configuration error (bad argument or environment value); the error and the usage text go to stderr |
 

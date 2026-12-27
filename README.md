@@ -56,7 +56,7 @@ reduce parallel containers/jobs. Stop starting new work; wait until health is ok
 | Kairos bundle | `ghcr.io/felegy/sysmon-mcp-bundle` | Immutable [Kairos](https://kairos.io) nodes |
 | OCI image | `ghcr.io/felegy/sysmon-mcp` | Containers, stdio use |
 
-The server is a single .NET Native AOT binary (4.6 MiB, about 7 MB of memory) with no runtime dependencies.
+The server is a single .NET Native AOT binary (5.2 MiB, about 15 MiB of memory) with no runtime dependencies.
 
 ### By hand, as a systemd service
 

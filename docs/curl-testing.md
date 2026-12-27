@@ -74,8 +74,9 @@ curl -sS "$URL" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{'"$META"'}}' | jq -r '.result.tools[].name'
 ```
 
-This prints the 11 tool names (`health`, `memory`, `pressure`, `zram`, `load`, `top_memory_processes`, `containers`,
-`disk`, `earlyoom`, `peaks`, `events`, in the server's order). Use `jq '.result.tools[] | {name, inputSchema}'` to see the arguments.
+This prints the 12 tool names (`health`, `memory`, `pressure`, `zram`, `load`, `top_memory_processes`, `earlyoom`,
+`peaks`, `disk`, `containers`, `events`, `describe`, in the server's order; fewer if the service sets `SYSMON_TOOLS`).
+Use `jq '.result.tools[] | {name, inputSchema}'` to see the arguments.
 
 ## 3. A raw `tools/call` and the `mcp` helper
 
@@ -129,8 +130,8 @@ mcp health '{"detail":true}' | jq '{psi_memory, disks, server_rss_mib, server_rs
 ```
 
 `server_rss_mib` and `server_rss_peak_mib` are the server's own resident memory and its peak (MiB). `last_kill_at` is
-the timestamp of the newest earlyoom or kernel OOM kill the journal followers know, or `null`. `notes` are
-informational lines that never change the status.
+the timestamp of the newest earlyoom or kernel OOM kill the journal followers know, or `null`; the short form
+leaves it out if there is none. `notes` are informational lines that never change the status.
 
 ### memory, pressure, zram, load
 
@@ -185,7 +186,7 @@ mcp peaks '{"window_s":3600}' | jq '{worst_status, min_ram_available_pct, max_ra
 mcp peaks '{"window_s":3600}' | jq '.containers[] | select(.oom_kills > 0)'
 ```
 
-### events (`window_s`, 1 to 172800, default 86400; `kind`: `status`, `kill` or `all`; `limit`, 1 to 500, default 10)
+### events (`window_s`, 1 to 172800, default 86400; `kind`: `status`, `kill`, `service` or `all`; `limit`, 1 to 500, default 10)
 
 ```bash
 mcp events '{"limit":10}'
@@ -195,7 +196,7 @@ mcp events '{"kind":"kill","limit":20}' | jq '.events[] | {at, killer: .kill.kil
 ```
 
 `persistent` is `true` when the events are kept in the state directory and survive a restart, and `false` when they
-are in memory only.
+are in memory only. The short form shows it only when it is `false`.
 
 ## 5. The version of the binary
 
@@ -260,8 +261,9 @@ or the token is wrong, the hook prints one line on stderr, nothing on stdout, an
 | Symptom | Cause and fix |
 |---|---|
 | HTTP 401, the body is empty and `jq` prints nothing | The token is missing or wrong. Check `TOKEN` is set (`[ -n "$TOKEN" ] && echo set`), and that the hook token file matches the service's `SYSMON_TOKEN`. Use `curl -i` to see the status line. |
-| HTTP 400, error code `-32020` | A header does not match the body: `Mcp-Method` differs from `method`, `Mcp-Name` differs from `params.name` (a typo, or the helper was called with another tool name), a header is missing, or `MCP-Protocol-Version` is sent without the `_meta` version. |
+| HTTP 400, error code `-32020` | A header does not match the body: `Mcp-Method` differs from `method`, `Mcp-Name` differs from `params.name` (a typo), a header is missing, or `MCP-Protocol-Version` is sent without the `_meta` version. |
 | HTTP 400, error code `-32022` | The version is not supported. Use `MV=2026-07-28`. |
+| HTTP 200, error code `-32602`, `Unknown tool` | No tool has this name. `tools/list` shows the names. |
 | HTTP 404, error code `-32601` | Unknown method. Check the spelling (`tools/call`, `tools/list`, `server/discover`). |
 | `curl: (7) Failed to connect` | The service is not running, or listens elsewhere. Check `systemctl status sysmon-mcp` and `SYSMON_LISTEN` (a Unix socket needs `--unix-socket`). |
 | HTTP 403 | The request has an `Origin` header (CLI clients do not send one), or its `Host` is not `localhost`, `127.0.0.1`, `[::1]` or the bound address: add the name to `SYSMON_ALLOWED_HOSTS`. |
