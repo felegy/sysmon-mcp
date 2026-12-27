@@ -315,7 +315,7 @@ bundle `ghcr.io/felegy/sysmon-mcp-bundle` puts the binary into `/usr/local/bin` 
 `/usr/local/cloud-config`, which writes the unit and starts the service at every boot:
 
 ```bash
-sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.1
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.2
 ```
 
 The event history (`events.jsonl`) is kept in `/usr/local/var/lib/sysmon-mcp` (persistent), because `/var/lib` is not
