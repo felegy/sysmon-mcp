@@ -33,7 +33,7 @@ flowchart LR
 | Status | When (defaults) | What the agent should do |
 |---|---|---|
 | `ok` | | Carry on |
-| `warn` | RAM below 20% or falling fast, swap below 15%, memory or IO stalls, a disk below 10% | Reduce parallelism |
+| `warn` | RAM below 20% or falling fast, swap below 15% while RAM is below 40%, memory or IO stalls, a disk below 10% | Reduce parallelism |
 | `critical` | RAM below 10%, heavy memory stalls, a disk that work depends on below 5% and 5 GiB | Start no new heavy work. Hooks deny heavy shell commands |
 
 What an agent gets for `docker run` on a machine that is almost full:

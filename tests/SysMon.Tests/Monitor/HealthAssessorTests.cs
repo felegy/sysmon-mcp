@@ -48,7 +48,7 @@ public sealed class HealthAssessorTests
 
     [Fact]
     public void Swap_reason_never_rounds_up_to_the_threshold() =>
-        Assert.Equal("swap free 14.9% (< 15%)", A(Make(swapFreePct: 14.99)).Reasons[0]);
+        Assert.Equal("swap free 14.9% (< 15%)", A(Make(availablePct: 30, swapFreePct: 14.99)).Reasons[0]);
 
     [Theory]
     [InlineData(10.01, "memory PSI full avg10=10.1 (> 10)")]
@@ -64,12 +64,12 @@ public sealed class HealthAssessorTests
     [InlineData(15.0, HealthStatus.Ok)]
     [InlineData(14.9, HealthStatus.Warn)]
     public void Swap_boundaries(double pct, HealthStatus expected) =>
-        Assert.Equal(expected, A(Make(swapFreePct: pct)).Status);
+        Assert.Equal(expected, A(Make(availablePct: 30, swapFreePct: pct)).Status);
 
     [Fact]
     public void Swap_reason_text()
     {
-        var a = A(Make(swapFreePct: 12.0));
+        var a = A(Make(availablePct: 30, swapFreePct: 12.0));
         Assert.Equal("swap free 12.0% (< 15%)", a.Reasons[0]);
     }
 

@@ -163,15 +163,38 @@ public static class HealthAssessor
         }
     }
 
+    // Swap. Linux leaves pages in swap that nobody needs, so swap can stay full for a long time on a machine with plenty of
+    // free RAM. Low free swap therefore only counts while RAM available is below twice ram_warn; otherwise it is a note.
+    // With ram_warn off there is no such limit and swap counts on its own. The RAM limit has the band of the RAM rule, so
+    // RAM that bounces around it does not flap. Above the band no swap warning is held, whatever the free swap.
     private static void CheckSwap(MemInfo mem, Thresholds t, bool swapWarnActive, Findings found)
     {
         if (mem.SwapFreePct is not { } swap) return;
+        var avail = mem.AvailablePct;
+        var ramLimit = 2 * t.RamWarnPct;
+        var ramLow = t.RamWarnPct <= 0 || avail < ramLimit;
+        var ramInBand = !ramLow && swapWarnActive && t.RamBand > 0 && avail < ramLimit + t.RamBand;
         if (swap < t.SwapWarnPct)
         {
-            found.Raise(HealthStatus.Warn, $"swap free {Down(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)");
-            found.SwapLevel = true;
+            var text = $"swap free {Down(swap)}% (< {Thresholds.Fmt(t.SwapWarnPct)}%)";
+            if (ramLow)
+            {
+                found.Raise(HealthStatus.Warn, text);
+                found.SwapLevel = true;
+            }
+            else if (ramInBand)
+            {
+                found.HoldAt(HealthStatus.Warn);
+                found.SwapLevel = true;
+                found.Notes.Add($"{text} and RAM available {Down(avail)}% is within {Thresholds.Fmt(t.RamBand)} pp of the RAM limit of swap_warn "
+                    + $"({Thresholds.Fmt(ramLimit)}%): not counted as recovered yet");
+            }
+            else
+            {
+                found.Notes.Add($"{text} but RAM available {Down(avail)}% (>= {Thresholds.Fmt(ramLimit)}%): not counted");
+            }
         }
-        else if (swapWarnActive && t.SwapBand > 0 && swap < t.SwapWarnPct + t.SwapBand)
+        else if (swapWarnActive && (ramLow || ramInBand) && t.SwapBand > 0 && swap < t.SwapWarnPct + t.SwapBand)
         {
             found.HoldAt(HealthStatus.Warn);
             found.SwapLevel = true;

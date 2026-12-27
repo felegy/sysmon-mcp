@@ -20,7 +20,7 @@ public sealed record Assessment(
     /// </summary>
     public HealthStatus RamLevel { get; init; }
 
-    /// <summary>Like <see cref="RamLevel"/> for swap: true if swap free is below swap_warn, or inside the band while that warning is in effect.</summary>
+    /// <summary>Like <see cref="RamLevel"/> for swap: true if low free swap counts (RAM available is below twice ram_warn too), or a band still holds that warning.</summary>
     public bool SwapWarning { get; init; }
 
     /// <summary>
