@@ -131,7 +131,7 @@ public sealed class KernelOomFollower : IDisposable
         {
             _kills.Add(kill);
             if (_kills.Count > Capacity) _kills.RemoveAt(0);
-            var parsed = Hooks.HookDecider.TryParseAt(kill.At, out var at);
+            var parsed = JournalTime.TryParse(kill.At, out var at);
             if (parsed && kill.At is { } text && (_lastKillTime is null || at > _lastKillTime))
             {
                 _lastKillAt = text;

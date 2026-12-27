@@ -850,18 +850,6 @@ public class HookDeciderTests
     // ---- earlyoom ----
 
     [Fact]
-    public void Journal_timestamps_without_a_colon_in_the_offset_parse()
-    {
-        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:06+0000", out var a));
-        Assert.Equal(new DateTimeOffset(2026, 12, 10, 12, 15, 6, TimeSpan.Zero), a);
-        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:12.345678+0200", out var b));
-        Assert.Equal(TimeSpan.FromHours(2), b.Offset);
-        Assert.True(HookDecider.TryParseAt("2026-12-10T12:15:06Z", out _));
-        Assert.False(HookDecider.TryParseAt(null, out _));
-        Assert.False(HookDecider.TryParseAt("yesterday-ish", out _));
-    }
-
-    [Fact]
     public void Recent_kill_is_explained_after_the_tool_with_name_pid_rss_and_time()
     {
         var kill = new EarlyOomKill("2026-12-10T11:59:30+0000", "SIGKILL", 1234, "stress-ng", 3100);

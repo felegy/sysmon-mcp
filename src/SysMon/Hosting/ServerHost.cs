@@ -183,8 +183,8 @@ public sealed class ServerHost : IDisposable
     internal static string? NewestKill(string? a, string? b)
     {
         if (a is null || b is null) return a ?? b;
-        var pa = Hooks.HookDecider.TryParseAt(a, out var ta);
-        var pb = Hooks.HookDecider.TryParseAt(b, out var tb);
+        var pa = JournalTime.TryParse(a, out var ta);
+        var pb = JournalTime.TryParse(b, out var tb);
         if (pa && pb) return tb > ta ? b : a;
         return pb ? b : a;
     }

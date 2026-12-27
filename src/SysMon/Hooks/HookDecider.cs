@@ -66,7 +66,7 @@ public static class HookDecider
     public static bool NeedsEarlyOom(HookEvent evt, HookHealth? health, HookState state, DateTimeOffset now)
     {
         if (evt != HookEvent.PostToolUse) return false;
-        if (health?.LastKillAt is { } text && TryParseAt(text, out var kill))
+        if (health?.LastKillAt is { } text && JournalTime.TryParse(text, out var kill))
             return now - kill <= KillWindow && (state.LastKillAt is not { } reported || kill > reported);
         return health is { Status: not "ok" } || (state.LastNonOkAt is { } seen && now - seen <= KillWindow);
     }
@@ -175,7 +175,7 @@ public static class HookDecider
         DateTimeOffset? newest = null;
         foreach (var k in kills)
         {
-            if (!TryParseAt(k.At, out var at)) continue;
+            if (!JournalTime.TryParse(k.At, out var at)) continue;
             if (now - at > KillWindow || (lastReported is { } last && at <= last)) continue;
             if (sb.Length > 0) sb.Append(' ');
             sb.Append(k.Killer == EarlyOomKill.KernelKiller
@@ -244,16 +244,6 @@ public static class HookDecider
         }
 
         return sb.ToString();
-    }
-
-    /// <summary>The journal writes <c>2026-12-10T12:15:06+0000</c> (no colon in the offset); both forms are accepted.</summary>
-    internal static bool TryParseAt(string? text, out DateTimeOffset at)
-    {
-        at = default;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        var s = text.Trim();
-        if (s.Length > 5 && (s[^5] is '+' or '-') && char.IsAsciiDigit(s[^1]) && s[^3] != ':') s = s[..^2] + ":" + s[^2..];
-        return DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out at);
     }
 
     private static string Clip(string text) => text.Length <= MaxTextChars ? text : text[..(MaxTextChars - 3)] + "...";
