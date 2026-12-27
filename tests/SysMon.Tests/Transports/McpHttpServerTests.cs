@@ -603,6 +603,17 @@ public class McpHttpServerTests
     }
 
     [Fact]
+    public void The_longest_waiting_connection_is_none_when_all_have_left()
+    {
+        using var first = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        using var second = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        Assert.Same(first, McpHttpServer.LongestWaiting([new(second, 2), new(first, 1)]));
+
+        // At the connection limit the last waiting connection can leave the list just before it is searched.
+        Assert.Null(McpHttpServer.LongestWaiting([]));
+    }
+
+    [Fact]
     public async Task A_second_server_cannot_share_the_port()
     {
         await using var first = HttpHarness.Start(false);
