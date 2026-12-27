@@ -11,7 +11,7 @@ namespace SysMon.Events;
 /// </summary>
 public sealed class EventRecorder(
     EventStore store, MetricsReader reader, Func<Sample?> latestSample, ContainerRateTracker? containers,
-    KillIdentifier? identifier, TimeProvider time)
+    KillIdentifier? identifier, TimeProvider time, DroppedErrors? dropped = null)
 {
     public const int TopN = 5;
 
@@ -21,11 +21,12 @@ public sealed class EventRecorder(
         {
             var reasons = HealthReasons.Combine(change.To, change.Snapshot.Raw, change.Snapshot.Effective, change.Snapshot.HeldAdvice);
             store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.StatusKind, change.From.ToWire(), change.To.ToWire(),
-                reasons, null, Snapshot(change.Snapshot.Sample)));
+                reasons, null, Snapshot(change.Snapshot.Sample)), e => dropped?.Report("status_event", e));
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // an event is best effort and must not disturb the monitor
+            dropped?.Report("status_event", e);
         }
     }
 
@@ -44,11 +45,12 @@ public sealed class EventRecorder(
         try
         {
             store.Record(() => new SysEvent(time.GetUtcNow(), SysEvent.ServiceKind, null, status, null, null, Snapshot(sample),
-                Service: new EventService(action, AppInfo.Version)));
+                Service: new EventService(action, AppInfo.Version)), e => dropped?.Report("service_event", e));
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // an event is best effort
+            dropped?.Report("service_event", e);
         }
     }
 
@@ -66,11 +68,12 @@ public sealed class EventRecorder(
                 new EventKill(kill.At, kill.Signal, kill.Pid, kill.Name, kill.RssMib, id?.Uid ?? kill.Uid, id?.User, id?.Ppid,
                     id?.Parent, id?.Cgroup, id?.Unit, id?.ContainerId, id?.IdentifiedBy, kill.Killer, kill.Constraint, kill.Memcg,
                     kill.MemoryMaxMib, kill.OomScoreAdj),
-                Snapshot(latestSample())));
+                Snapshot(latestSample())), e => dropped?.Report("kill_event", e));
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // an event is best effort and must not disturb the journal follower
+            dropped?.Report("kill_event", e);
         }
     }
 
@@ -82,9 +85,10 @@ public sealed class EventRecorder(
             foreach (var p in reader.TopMemoryProcesses(TopN))
                 processes.Add(new EventProcess(p.Pid, p.Name, p.Uid, p.RssBytes / (1024 * 1024), p.ContainerId, CgroupParser.Unit(p.Cgroup)));
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // the scalar part of the snapshot is still useful
+            dropped?.Report("top_processes", e);
         }
 
         var rows = new List<EventContainer>();

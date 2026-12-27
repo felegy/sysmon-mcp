@@ -13,7 +13,7 @@ namespace SysMon.Metrics;
 /// Results are kept in a map of the last <see cref="Capacity"/> kills, keyed by pid and the journal timestamp text.
 /// Thread-safe; never throws.
 /// </summary>
-public sealed class KillIdentifier(MetricsReader reader, TimeProvider time)
+public sealed class KillIdentifier(MetricsReader reader, TimeProvider time, DroppedErrors? dropped = null)
 {
     public const int Capacity = 100;
     public const int SnapshotSize = 20;
@@ -48,9 +48,10 @@ public sealed class KillIdentifier(MetricsReader reader, TimeProvider time)
                 _snapshotAt = at;
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // best effort: the snapshot only improves kill reports
+            dropped?.Report("process_snapshot", e);
         }
     }
 
@@ -70,9 +71,10 @@ public sealed class KillIdentifier(MetricsReader reader, TimeProvider time)
                 while (_order.Count > Capacity) _map.Remove(_order.Dequeue());
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
             // never disturb the journal follower
+            dropped?.Report("kill_identity", e);
         }
     }
 
