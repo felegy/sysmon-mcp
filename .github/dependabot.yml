@@ -1,13 +1,28 @@
 version: 2
-updates:
-  # The base images are pinned by digest. Both Dockerfiles share their build stage, so they are updated together.
-  - package-ecosystem: docker
-    directories: ["/", "/deploy/kairos-bundle"]
+
+# global.json and the base images must name the same SDK, or the image build fails. One group puts them into one pull request.
+# How to handle it: docs/development.md#sdk-version
+multi-ecosystem-groups:
+  dotnet:
     schedule:
       interval: weekly
-    groups:
-      base-images:
-        patterns: ["*"]
+      day: wednesday # .NET is serviced on the second Tuesday of a month
+
+updates:
+  - package-ecosystem: dotnet-sdk
+    directory: "/"
+    patterns: ["*"]
+    multi-ecosystem-group: dotnet
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: docker
+    directories: ["/", "/deploy/kairos-bundle"]
+    patterns: ["*"]
+    multi-ecosystem-group: dotnet
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

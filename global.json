@@ -1,4 +1,8 @@
 {
-  "sdk": { "version": "10.0.400", "rollForward": "latestPatch" },
+  "sdk": {
+    "version": "10.0.405",
+    "rollForward": "disable",
+    "errorMessage": "This repository needs exactly the .NET SDK version in global.json. How to install it: docs/development.md#sdk-version"
+  },
   "test": { "runner": "Microsoft.Testing.Platform" }
 }

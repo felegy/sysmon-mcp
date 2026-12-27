@@ -5,7 +5,7 @@ description: Build and test sysmon-mcp the way CI does, and investigate red CI o
 
 # Run the checks
 
-Needs the SDK from `global.json`, `clang`, `zlib1g-dev`, `curl`, `jq`; `socat` for the sd_notify checks and `yq` (mikefarah, current) for
+Needs exactly the SDK version of `global.json` (how to get it: `docs/development.md`), `clang`, `zlib1g-dev`, `curl`, `jq`; `socat` for the sd_notify checks and `yq` (mikefarah, current) for
 the bundle. From the repository root, for the architecture of the machine (`linux-x64` or `linux-arm64`):
 
 ```bash

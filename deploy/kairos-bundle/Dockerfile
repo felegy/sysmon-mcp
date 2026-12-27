@@ -6,8 +6,8 @@
 
 # Build stage: KEEP IDENTICAL to the build stage of the root Dockerfile (instruction for instruction), so the
 # BuildKit cache is shared between the two images. Change both together.
-# Base images are pinned by digest; Dependabot proposes the updates (.github/dependabot.yml).
-FROM mcr.microsoft.com/dotnet/sdk:10.0-noble-aot@sha256:216d5992f86bf6adbe3c635ccce4532d4adba091d138d318abc90ee2ad36950c AS build
+# Pinned by version and digest. The SDK version must be the one in global.json: docs/development.md#sdk-version
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble-aot@sha256:216d5992f86bf6adbe3c635ccce4532d4adba091d138d318abc90ee2ad36950c AS build
 ARG TARGETARCH
 WORKDIR /src
 

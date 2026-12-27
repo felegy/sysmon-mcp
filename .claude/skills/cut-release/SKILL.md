@@ -8,6 +8,11 @@ description: Release sysmon-mcp. Use for bumping the version, choosing the next 
 Pushing the `vX.Y.Z` tag publishes binaries and images at once. **Create and push a tag, or edit a published release, only when the user
 asks for exactly that.** Everything before it can be prepared.
 
+## 0. SDK
+
+Run `bash .claude/skills/update-sdk/scripts/sdk-status.sh`. The runtime is inside the binary, so a release with an old SDK ships its
+security holes. If an update is available, tell the user and suggest the `update-sdk` skill first.
+
 ## 1. Version number
 
 Look at `git log --oneline "$(git describe --tags --abbrev=0 origin/main)"..origin/main`. While the major version is 0: a breaking

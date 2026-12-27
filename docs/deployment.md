@@ -15,9 +15,10 @@ Or pull the multi-arch (amd64, arm64) image from GitHub Container Registry:
 The Kairos bundle (the binary and a yip file, see [Kairos](#kairos-immutable-os)) is a separate multi-arch package,
 `ghcr.io/felegy/sysmon-mcp-bundle:<tag>`, with the same tags.
 
-Two stages: `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` (clang and zlib preinstalled) builds the binary, and
-`mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
-no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. Both are pinned by digest; Dependabot proposes
+Two stages: `mcr.microsoft.com/dotnet/sdk:<version>-noble-aot` (clang and zlib preinstalled) builds the binary, and
+`mcr.microsoft.com/dotnet/runtime-deps:<version>-noble-chiseled` (Ubuntu 24.04, no shell, no package manager) runs it. There is
+no `-aot` runtime-deps tag for .NET 10, so the plain chiseled tag is the base. Both are pinned by version and digest
+([why](development.md#sdk-version)); Dependabot proposes
 the updates. It runs as the non-root `app` user
 (uid 1654). The image is about 26 MB. There is no `HEALTHCHECK` on purpose: `--check` exits 1 when the host is
 critical, which would mark a working container unhealthy.
