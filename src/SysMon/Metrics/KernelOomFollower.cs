@@ -21,6 +21,7 @@ public sealed class KernelOomFollower : IDisposable
     private DateTimeOffset? _lastKillTime;
 
     /// <param name="start">Starts one child; may return null or throw when it cannot.</param>
+    /// <param name="onRestart">Called with the reason and the wait before the next start (for the warn log), once per reason and not at every retry.</param>
     /// <param name="onKill">
     /// Called on the read loop for each kill that is new (its timestamp at most <see cref="EarlyOomJournalFollower.FreshKill"/>
     /// old, so the replayed backlog of a new child is not included); must be quick; a throw is swallowed.

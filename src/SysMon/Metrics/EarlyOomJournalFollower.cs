@@ -33,7 +33,7 @@ public sealed class EarlyOomJournalFollower : IDisposable
 
     /// <param name="start">Starts one child; may return null or throw when it cannot.</param>
     /// <param name="delay">The restart wait; defaults to <c>Task.Delay</c> on <paramref name="time"/>.</param>
-    /// <param name="onRestart">Called with the reason and the wait before the next start (for the warn log).</param>
+    /// <param name="onRestart">Called with the reason and the wait before the next start (for the warn log), once per reason and not at every retry; see <see cref="JournalChildLoop"/>.</param>
     /// <param name="onKill">
     /// Called synchronously on the read loop for each kill line that is new (its timestamp is at most
     /// <see cref="FreshKill"/> old, so the replayed backlog of a new child is not included); must be quick and not throw
