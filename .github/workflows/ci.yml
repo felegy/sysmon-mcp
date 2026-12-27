@@ -14,6 +14,9 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Merges in quick succession wait for each other. By default a third one cancels the second, and a cancelled run on main
+  # leaves a commit unchecked and can turn the badge red.
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
 
 jobs:
   build:
@@ -113,8 +116,9 @@ jobs:
           cp out/sysmon-mcp LICENSE README.md "dist/${name}/"
           cp -r deploy "dist/${name}/"
           # The README links to these pages.
-          mkdir "dist/${name}/docs"
+          mkdir -p "dist/${name}/docs/badges"
           cp docs/*.md docs/*.html "dist/${name}/docs/"
+          cp docs/badges/*.svg "dist/${name}/docs/badges/"
           tar -C dist --owner=0 --group=0 --numeric-owner -czf "${name}.tar.gz" "${name}"
           tar -tzf "${name}.tar.gz"
 
