@@ -252,10 +252,8 @@ public sealed class McpHttpServer(
     /// <summary>Closes the oldest connection that has no complete request or was refused already; false when there is none.</summary>
     private bool DropLongestWaiting()
     {
-        while (!_waiting.IsEmpty)
+        while (LongestWaiting(_waiting) is { } oldest)
         {
-            var oldest = _waiting.MinBy(kv => kv.Value).Key;
-            if (oldest is null) return false;
             if (!_waiting.TryRemove(oldest, out _)) continue; // its request has just arrived, or it has ended
             log.Debug("connection dropped", ("reason", "limit"));
             oldest.Dispose();
@@ -263,6 +261,19 @@ public sealed class McpHttpServer(
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// The connection that was accepted first; null when there is none. Not MinBy: it throws on an empty sequence of structs, and
+    /// other threads take connections off the list, so it can be empty at any moment.
+    /// </summary>
+    internal static Socket? LongestWaiting(IEnumerable<KeyValuePair<Socket, long>> waiting)
+    {
+        Socket? oldest = null;
+        var lowest = long.MaxValue;
+        foreach (var (socket, number) in waiting)
+            if (number < lowest) (oldest, lowest) = (socket, number);
+        return oldest;
     }
 
     private void Track(Task task)
