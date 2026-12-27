@@ -21,12 +21,13 @@ public sealed record SysMonConfig(
     int IntervalMs,
     LogLevel LogLevel,
     Thresholds Thresholds,
-    DiskExclusion DiskExclude,
+    MountPatterns DiskExclude,
     IReadOnlyList<string> Warnings,
     string? StateDir = null,
     IReadOnlyList<WatchedCgroup>? Watched = null,
     IReadOnlyList<string>? AllowedHosts = null,
-    IReadOnlyList<string>? Tools = null)
+    IReadOnlyList<string>? Tools = null,
+    MountPatterns? DiskCritical = null)
 {
     /// <summary>The cgroups to watch (SYSMON_WATCH_CGROUPS); empty if none.</summary>
     public IReadOnlyList<WatchedCgroup> Watched { get; init; } = Watched ?? [];
@@ -38,7 +39,7 @@ public sealed record SysMonConfig(
 
     /// <summary>Read through the injected getenv and nothing else: the environment is never enumerated.</summary>
     internal static readonly string[] EnvNames =
-        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_ALLOWED_HOSTS", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_WATCH_CGROUPS", "SYSMON_TOOLS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
+        ["SYSMON_LISTEN", "SYSMON_SOCKET_MODE", "SYSMON_TOKEN", "SYSMON_ALLOWED_HOSTS", "SYSMON_INTERVAL_MS", "SYSMON_LOG_LEVEL", "SYSMON_THRESHOLDS", "SYSMON_DISK_EXCLUDE", "SYSMON_DISK_CRITICAL", "SYSMON_WATCH_CGROUPS", "SYSMON_TOOLS", "STATE_DIRECTORY", "SYSMON_STATE_DIR"];
 
     public static (SysMonConfig? Config, IReadOnlyList<string> Errors) Load(string[] args, Func<string, string?> getenv)
     {
@@ -130,9 +131,11 @@ public sealed record SysMonConfig(
         var (thresholds, thresholdErrors) = Thresholds.Parse(Env("SYSMON_THRESHOLDS"));
         warnings.AddRange(thresholdErrors);
 
-        // ---- disk exclusion: unlike the other variables an empty value counts (it excludes nothing) ----
-        var (diskExclude, diskErrors) = DiskExclusion.Parse(getenv("SYSMON_DISK_EXCLUDE"));
+        // ---- disk lists: unlike the other variables an empty value counts (no mount) ----
+        var (diskExclude, diskErrors) = MountPatterns.Parse("SYSMON_DISK_EXCLUDE", getenv("SYSMON_DISK_EXCLUDE"), MountPatterns.Excluded);
         errors.AddRange(diskErrors);
+        var (diskCritical, criticalErrors) = MountPatterns.Parse("SYSMON_DISK_CRITICAL", getenv("SYSMON_DISK_CRITICAL"), MountPatterns.Critical);
+        errors.AddRange(criticalErrors);
 
         // ---- watched cgroups: bad items are warnings, the rest still works ----
         var (watched, watchWarnings) = WatchedCgroup.ParseList(Env("SYSMON_WATCH_CGROUPS"));
@@ -157,7 +160,7 @@ public sealed record SysMonConfig(
         var token = Env("SYSMON_TOKEN");
 
         if (errors.Count > 0) return (null, errors);
-        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched, allowedHosts, tools), errors);
+        return (new SysMonConfig(mode, listen, socketMode, token, interval, level, thresholds, diskExclude, warnings, stateDir, watched, allowedHosts, tools, diskCritical), errors);
     }
 
     private static bool TryParseOctalMode(string text, out int mode)

@@ -24,7 +24,7 @@ sysmon-mcp --version
 ## Environment variables
 
 The server reads only these variables; it never enumerates the environment. An empty
-value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
+value counts as unset, except for `SYSMON_DISK_EXCLUDE` and `SYSMON_DISK_CRITICAL`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -35,7 +35,8 @@ value counts as unset, except for `SYSMON_DISK_EXCLUDE`.
 | `SYSMON_INTERVAL_MS` | `1000` | Sampling interval; numbers are clamped to 200..60000; a non-number is a configuration error |
 | `SYSMON_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (case-insensitive); anything else is a configuration error |
 | `SYSMON_THRESHOLDS` | built-in | See [Threshold tuning](health.md#threshold-tuning) |
-| `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that `health` and `peaks` ignore; see [Disk exclusion](health.md#disk-exclusion). **Unlike the other variables an empty value counts**: it excludes nothing. An entry that is not an absolute path is a configuration error (exit 2). |
+| `SYSMON_DISK_CRITICAL` | `/,/home,/home/*,/root,/tmp,/var,/var/*,/usr,/usr/*,/opt,/srv` | Mount points whose disk can turn `health` `critical`; other disks only `warn`. See [Disks that can be critical](health.md#disks-that-can-be-critical). An empty value counts too: no disk is ever `critical`. An entry that is not an absolute path is a configuration error (exit 2). |
+| `SYSMON_DISK_EXCLUDE` | `/oem,/boot,/boot/efi,/boot/efi/*` | Mount points that `health` and `peaks` ignore; see [Disk exclusion](health.md#disk-exclusion). **Unlike the other variables an empty value counts**: it excludes nothing. An entry that is not an absolute path is a configuration error (exit 2). |
 | `SYSMON_WATCH_CGROUPS` | empty: nothing watched | Comma-separated cgroups to watch next to the host: an absolute path below the cgroup2 root (`/user.slice/user-1001.slice`) or a systemd slice name (`user-1001.slice`, expanded the systemd way; `-.slice` is the root). Anything else (`foo.service`, a `..` segment) is dropped with one warning at startup, never an error. See [Watching the agent slice](health.md#watching-the-agent-slice). |
 | `SYSMON_TOOLS` | unset: all tools | Comma-separated tool names to list in `tools/list`, for example `health,containers,earlyoom`; `describe` is always listed. The other tools can still be called by name. An unknown name is a configuration error (exit 2). |
 | `STATE_DIRECTORY` | set by systemd | Directory of `events.jsonl` (with `StateDirectory=`; the first entry if several). Wins over `SYSMON_STATE_DIR`. See [Event history](tools.md#event-history). |

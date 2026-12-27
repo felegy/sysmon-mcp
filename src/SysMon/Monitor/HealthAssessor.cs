@@ -229,7 +229,9 @@ public static class HealthAssessor
             if (!d.Visible || d.Error is not null) continue;
             if (d.AvailPct is { } avail)
             {
-                if (avail < t.DiskCritPct)
+                // A few percent of a big disk are still a lot of room, and a full backup disk stops no build.
+                var little = t.DiskCritGib <= 0 || d.AvailBytes is not { } bytes || bytes < t.DiskCritGib * (1L << 30);
+                if (avail < t.DiskCritPct && little && d.CanBeCritical)
                 {
                     Raise(HealthStatus.Critical, $"disk {d.MountPoint} available {Down(avail)}% (< {Thresholds.Fmt(t.DiskCritPct)}%)");
                     disk = true;

@@ -15,7 +15,7 @@ internal static class Program
         + "                   reads the hook JSON on stdin, asks the running service, prints one JSON object or nothing, always exits 0;\n"
         + "                   with --config FILE at the end the settings come from that root-owned file, not from the environment\n"
         + "  --version        print the version\n"
-        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
+        + "environment: SYSMON_LISTEN, SYSMON_SOCKET_MODE, SYSMON_TOKEN, SYSMON_ALLOWED_HOSTS, SYSMON_INTERVAL_MS, SYSMON_LOG_LEVEL, SYSMON_THRESHOLDS, SYSMON_DISK_EXCLUDE, SYSMON_DISK_CRITICAL, SYSMON_TOOLS, SYSMON_STATE_DIR (or systemd STATE_DIRECTORY)\n"
         + "hook environment or --config file: SYSMON_TOKEN_FILE, SYSMON_HOOK_TIMEOUT_MS, SYSMON_HOOK_EARLYOOM_TIMEOUT_MS, SYSMON_HOOK_HEAVY, SYSMON_HOOK_REPEAT_S";
 
     private static async Task<int> Main(string[] args)
@@ -31,7 +31,7 @@ internal static class Program
             // Only these variables are read; the environment is never enumerated.
             return CheckCommand.Run("/", Environment.GetEnvironmentVariable("SYSMON_THRESHOLDS"),
                 Console.Out, Console.Error, Environment.GetEnvironmentVariable("SYSMON_DISK_EXCLUDE"),
-                Environment.GetEnvironmentVariable("SYSMON_WATCH_CGROUPS"));
+                Environment.GetEnvironmentVariable("SYSMON_WATCH_CGROUPS"), Environment.GetEnvironmentVariable("SYSMON_DISK_CRITICAL"));
         }
 
         if (args.Length > 0 && args[0] == "--hook")

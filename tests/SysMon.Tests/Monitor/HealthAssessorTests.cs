@@ -457,6 +457,29 @@ public sealed class HealthAssessorTests
         Assert.Empty(a.Reasons);
     }
 
+    [Theory]
+    [InlineData(4.9, 4.99, true, HealthStatus.Critical)]
+    [InlineData(4.9, 5.0, true, HealthStatus.Warn)] // 5% of a big disk are a lot of room
+    [InlineData(0.1, 0.1, false, HealthStatus.Warn)] // a backup disk
+    [InlineData(5.0, 0.1, true, HealthStatus.Warn)]
+    public void A_low_disk_is_critical_only_with_little_room_and_where_the_work_is(double pct, double gib, bool canBeCritical, HealthStatus expected)
+    {
+        var disk = Disk("/d", pct) with { AvailBytes = (long)(gib * (1L << 30)), CanBeCritical = canBeCritical };
+        var a = A(Make(disks: [disk]));
+        Assert.Equal(expected, a.Status);
+        Assert.StartsWith($"disk /d available {pct:0.0}% (< {(expected == HealthStatus.Critical ? 5 : 10)}%)", a.Reasons[0]);
+        Assert.Equal(HealthAssessor.DiskAdvice, a.Reasons[1]);
+    }
+
+    [Fact]
+    public void A_disk_crit_gib_of_0_leaves_only_the_percentage()
+    {
+        var disk = Disk("/d", 4.9) with { AvailBytes = 200L << 30 };
+        Assert.Equal(HealthStatus.Critical, HealthAssessor.Assess(Make(disks: [disk]), Thresholds.Parse("disk_crit_gib=0").Value, false).Status);
+        Assert.Equal(HealthStatus.Critical, HealthAssessor.Assess(Make(disks: [disk]), Thresholds.Parse("disk_crit_gib=201").Value, false).Status);
+        Assert.Equal(HealthStatus.Critical, A(Make(disks: [disk with { AvailBytes = null }])).Status); // unknown: the percentage decides
+    }
+
     [Fact]
     public void Hidden_disks_are_named_in_one_note()
     {

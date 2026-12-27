@@ -36,7 +36,7 @@ public class SysMonConfigTests
         var (_, _, asked) = Load(["--http"]);
         Assert.NotEmpty(asked);
         Assert.All(asked, n => Assert.Contains(n, SysMonConfig.EnvNames));
-        Assert.Equal(12, SysMonConfig.EnvNames.Length);
+        Assert.Equal(13, SysMonConfig.EnvNames.Length);
     }
 
     [Theory]
@@ -74,8 +74,8 @@ public class SysMonConfigTests
     {
         var (c, e, _) = Load([]);
         Assert.Empty(e);
-        Assert.Same(DiskExclusion.Default, c!.DiskExclude);
-        Assert.True(c.DiskExclude.IsExcluded("/oem"));
+        Assert.Same(MountPatterns.Excluded, c!.DiskExclude);
+        Assert.True(c.DiskExclude.Matches("/oem"));
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class SysMonConfigTests
     {
         var (c, e, _) = Load([], new() { ["SYSMON_DISK_EXCLUDE"] = "" });
         Assert.Empty(e);
-        Assert.False(c!.DiskExclude.IsExcluded("/oem"));
+        Assert.False(c!.DiskExclude.Matches("/oem"));
         Assert.Empty(c.DiskExclude.Patterns);
     }
 
@@ -93,11 +93,11 @@ public class SysMonConfigTests
         var (c, e, _) = Load([], new() { ["SYSMON_DISK_EXCLUDE"] = "/data/, /mnt/x ,/srv/*" });
         Assert.Empty(e);
         Assert.Equal(["/data", "/mnt/x", "/srv/*"], c!.DiskExclude.Patterns);
-        Assert.True(c.DiskExclude.IsExcluded("/data"));
-        Assert.True(c.DiskExclude.IsExcluded("/data/"));
-        Assert.True(c.DiskExclude.IsExcluded("/srv/a"));
-        Assert.False(c.DiskExclude.IsExcluded("/srv"));
-        Assert.False(c.DiskExclude.IsExcluded("/oem"));
+        Assert.True(c.DiskExclude.Matches("/data"));
+        Assert.True(c.DiskExclude.Matches("/data/"));
+        Assert.True(c.DiskExclude.Matches("/srv/a"));
+        Assert.False(c.DiskExclude.Matches("/srv"));
+        Assert.False(c.DiskExclude.Matches("/oem"));
     }
 
     [Fact]
@@ -111,13 +111,29 @@ public class SysMonConfigTests
     [Fact]
     public void Disk_exclude_default_matches_boot_efi_and_below_but_not_lookalikes()
     {
-        var d = DiskExclusion.Default;
-        Assert.True(d.IsExcluded("/boot/efi"));
-        Assert.True(d.IsExcluded("/boot/efi/sub"));
-        Assert.False(d.IsExcluded("/boot"));
-        Assert.False(d.IsExcluded("/boot/efi2"));
-        Assert.False(d.IsExcluded("/oem/x"));
-        Assert.False(d.IsExcluded("/oemx"));
+        var d = MountPatterns.Excluded;
+        Assert.True(d.Matches("/boot/efi"));
+        Assert.True(d.Matches("/boot/efi/sub"));
+        Assert.True(d.Matches("/boot"));
+        Assert.False(d.Matches("/boot2"));
+        Assert.False(d.Matches("/boot/efi2"));
+        Assert.False(d.Matches("/oem/x"));
+        Assert.False(d.Matches("/oemx"));
+    }
+
+    [Fact]
+    public void Disk_critical_has_a_default_and_takes_the_same_patterns_as_the_exclusion()
+    {
+        var d = Load([]).Item1!.DiskCritical!;
+        Assert.All(["/", "/home", "/home/clu", "/var/lib/docker", "/usr/local"], m => Assert.True(d.Matches(m)));
+        Assert.All(["/mnt/backup", "/media/usb", "/boot", "/homes"], m => Assert.False(d.Matches(m)));
+
+        var (own, _, _) = Load([], new() { ["SYSMON_DISK_CRITICAL"] = "/data,/mnt/*" });
+        Assert.Equal(["/data", "/mnt/*"], own!.DiskCritical!.Patterns);
+        Assert.Empty(Load([], new() { ["SYSMON_DISK_CRITICAL"] = "" }).Item1!.DiskCritical!.Patterns); // no disk is ever critical
+        var (none, errors, _) = Load([], new() { ["SYSMON_DISK_CRITICAL"] = "data" });
+        Assert.Null(none);
+        Assert.Equal("SYSMON_DISK_CRITICAL entry 'data' is not an absolute path", Assert.Single(errors));
     }
 
     [Fact]

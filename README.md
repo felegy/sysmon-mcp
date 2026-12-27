@@ -34,7 +34,7 @@ flowchart LR
 |---|---|---|
 | `ok` | | Carry on |
 | `warn` | RAM below 20% or falling fast, swap below 15%, memory or IO stalls, a disk below 10% | Reduce parallelism |
-| `critical` | RAM below 10%, heavy memory stalls, a disk below 5% | Start no new heavy work. Hooks deny heavy shell commands |
+| `critical` | RAM below 10%, heavy memory stalls, a disk that work depends on below 5% and 5 GiB | Start no new heavy work. Hooks deny heavy shell commands |
 
 What an agent gets for `docker run` on a machine that is almost full:
 
@@ -141,7 +141,8 @@ Then run `sudo systemctl restart sysmon-mcp`.
 | `SYSMON_THRESHOLDS` | built-in | Limits for `warn` and `critical`, for example `ram_warn=25,ram_crit=12` ([list](docs/health.md#threshold-tuning)) |
 | `SYSMON_WATCH_CGROUPS` | none | Slices to watch next to the host ([below](#watch-an-agent-slice)) |
 | `SYSMON_TOOLS` | all | Tools to offer, for example `health,containers,earlyoom`. Saves context in clients that load every tool, such as Copilot CLI |
-| `SYSMON_DISK_EXCLUDE` | `/oem,/boot/efi,/boot/efi/*` | Mount points that do not count |
+| `SYSMON_DISK_EXCLUDE` | `/oem,/boot,/boot/efi,/boot/efi/*` | Mount points that do not count |
+| `SYSMON_DISK_CRITICAL` | system, `/home` and container disks | Mount points whose disk can be `critical`; add yours if agents work on a disk such as `/data` ([list](docs/health.md#disks-that-can-be-critical)) |
 | `SYSMON_LISTEN` | in the unit: `tcp://127.0.0.1:8765` | Address and port, for example `tcp://127.0.0.1:9000`. Hooks installed by hand need the same value ([how](docs/hooks.md#installing-the-hooks)). A Unix socket also needs [changes to the unit](docs/deployment.md#deployment-systemd) |
 | `SYSMON_TOKEN` | none | Bearer token that every request must send. Keep it in a root-only file, see [Token](docs/deployment.md#deployment-systemd) |
 

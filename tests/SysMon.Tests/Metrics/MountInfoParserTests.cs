@@ -109,6 +109,16 @@ public class MountInfoParserTests
     }
 
     [Fact]
+    public void A_choice_names_every_mount_point_of_its_device()
+    {
+        // On Kairos one disk is mounted at /usr/local, /home and /var/lib/docker: any of them says what it is used for.
+        var host = MountInfoParser.Parse("1 0 8:1 / /mnt/data rw - ext4 /dev/a rw\n2 0 8:1 /h /home rw - ext4 /dev/a rw\n3 0 8:2 / /mnt/backup rw - ext4 /dev/b rw\n");
+        var c = MountSelector.Choose(host, null);
+        Assert.Equal(["/mnt/data", "/home"], c[0].MountPoints);
+        Assert.Equal([true, false], c.Select(x => x.MountPoints.Any(MountPatterns.Critical.Matches)));
+    }
+
+    [Fact]
     public void Choose_reports_a_fully_hidden_device_once_as_invisible()
     {
         var c = MountSelector.Choose(Host(), Self()).Single(x => x.Entry.MountPoint == "/root");

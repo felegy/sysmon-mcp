@@ -33,7 +33,7 @@ internal sealed class TestRig : IDisposable
     /// <param name="calmRoot">Use a root whose fresh status is ok (the fixture's memory PSI is critical).</param>
     /// <param name="monitorScript">Samples the monitor takes on each Tick; null for no monitor.</param>
     public TestRig(bool calmRoot = false, Sample[]? monitorScript = null, int ticks = 0, ITool? extraTool = null,
-        DiskExclusion? exclusion = null, Thresholds? thresholds = null)
+        MountPatterns? exclusion = null, Thresholds? thresholds = null)
     {
         var fixtureRoot = Path.Combine(Fixture.Dir, "root");
         var root = fixtureRoot;
