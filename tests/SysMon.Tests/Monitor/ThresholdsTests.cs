@@ -247,6 +247,18 @@ public sealed class ThresholdsTests
         Assert.Equal(7, v.IoFullWarn);
     }
 
+    [Theory]
+    [InlineData("disk_warn=0,disk_crit=0", 20, 10, 0, 0)]
+    [InlineData("ram_warn=0,ram_crit=0", 0, 0, 10, 5)]
+    [InlineData("ram_warn=0,disk_warn=0", 0, 10, 0, 5)] // critical only
+    [InlineData("ram_crit=0,disk_crit=0", 20, 0, 10, 0)] // warn only
+    public void A_ram_or_disk_limit_of_0_is_kept(string spec, double ramWarn, double ramCrit, double diskWarn, double diskCrit)
+    {
+        var (v, errors) = Thresholds.Parse(spec);
+        Assert.Empty(errors);
+        Assert.Equal([ramWarn, ramCrit, diskWarn, diskCrit], [v.RamWarnPct, v.RamCritPct, v.DiskWarnPct, v.DiskCritPct]);
+    }
+
     [Fact]
     public void Disk_reset_does_not_touch_the_ram_pair()
     {
