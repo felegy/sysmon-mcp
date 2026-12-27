@@ -6,7 +6,7 @@ namespace SysMon.Hooks;
 /// A small, forgiving shell lexer for the heavy-command check: it cuts a command line into the simple commands it runs
 /// (at <c>; &amp;&amp; || | &amp; newline ( )</c>, <c>$(</c> and backticks, outside quotes) and strips what comes before the
 /// program name (<c>VAR=value</c>, <c>sudo</c>, <c>env</c>, <c>time</c>, <c>nice</c>, <c>ionice</c>, <c>timeout</c>, <c>nohup</c>,
-/// <c>exec</c>, <c>command</c>, <c>xargs</c>, shell keywords). The body of a here-document is data, not commands, except for the
+/// <c>setsid</c>, <c>stdbuf</c>, <c>exec</c>, <c>command</c>, <c>xargs</c>, shell keywords). The body of a here-document is data, not commands, except for the
 /// command substitutions in an unquoted one and for a shell that reads it as its script. It is not a shell parser: it never
 /// throws and never loops without progress.
 /// </summary>
@@ -27,6 +27,8 @@ public static class ShellCommandSegments
         ["ionice"] = ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata"],
         ["timeout"] = ["-s", "-k", "--signal", "--kill-after"],
         ["nohup"] = [],
+        ["setsid"] = [],
+        ["stdbuf"] = ["-i", "-o", "-e", "--input", "--output", "--error"],
         ["exec"] = ["-a"],
         ["command"] = [],
         ["xargs"] = ["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-lines", "--max-chars"],

@@ -22,16 +22,21 @@ or nothing.
   it repeats an unchanged warning before every command, and a kill explanation after every tool call for 2 minutes. Refusals
   at `critical` do not need the state.
 - `critical`: a shell command that **starts** something heavy is denied with the reasons; any other shell command gets the
-  context text. The default covers `make`, `ninja`, `cargo`, `go build/test`, `dotnet build/test/publish`,
-  `npm`/`bun ci/install/test/run`, `pnpm`, `yarn`, `pytest`, `tox`, `jest`, `vitest`, `mvn`, `gradle` (also `./mvnw`,
-  `./gradlew`), also behind `uv run`, `poetry run`, `npx`, `python -m` and the like.
+  context text. The default covers `make`, `ninja`, `cmake --build`, `ctest`, `cargo`, `go build/test/run/install`,
+  `dotnet build/test/publish/run/restore/pack`, `npm`/`bun ci/install/test/run/start/update` (also `i`, `t` and the like), `pnpm`, `yarn`,
+  `pytest`, `python -m unittest`, `tox`, `jest`, `vitest`, `playwright test`, `mvn`, `gradle` (also `./mvnw`, `./gradlew`), also behind
+  `uv run`, `poetry run`, `uvx`, `npx`, `npm exec`, `python -m` and the like. Options may come before the subcommand (`npm --prefix web ci`).
+  - **Cleaning, listing, explaining:** these pass, because a full disk needs them: `make`, `ninja`, `mvn` and `gradle` when every goal is
+    `clean` (also `distclean` and the like) or `help`, dry runs (`make -n`, `ninja -n`), `cmake --build x --target clean`, `gradle --stop`,
+    `cargo clean/fmt/tree/metadata/...`, `cargo --list`, `pnpm store prune`, `pnpm`/`yarn list/why/outdated/...`, `yarn cache clean`, and
+    any of the commands with only `--help` after the subcommand (`docker run --help`). `make clean all` is denied.
   - **Containers:** of `docker`, `podman`, `nerdctl`, `buildah` and `compose` only the subcommands that start, build or fetch
     something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, `service create`, ...). `ps`, `logs`,
     `stats`, `stop`, `kill`, `rm`, `prune` and `compose down` always pass: at `critical` they are how an agent finds and stops
     what fills the memory or the disk.
   - **Command position:** the command line is cut into its simple commands at `;`, `&&`, `||`, `|`, `&`, newlines, `(`, `$(`
     and backticks (text inside quotes does not split and is never a command), leading `VAR=value` assignments and wrappers
-    (`sudo` with its options, `env`, `time`, `nice`, `ionice`, `timeout <duration>`, `nohup`, `exec`, `command`, `xargs` with
+    (`sudo` with its options, `env`, `time`, `nice`, `ionice`, `timeout <duration>`, `nohup`, `setsid`, `stdbuf`, `exec`, `command`, `xargs` with
     options) are skipped, and the default pattern must match at the start of what is left. So `cd x && docker build .`,
     `sudo -E docker run x`, `FOO=1 make -j8`, `ls | xargs docker start` and `echo $(docker run x)` (a command substitution is a
     command) are denied; `echo docker is great`, `git commit -m "make it work"` and `grep -r "npm install" .` are not.
