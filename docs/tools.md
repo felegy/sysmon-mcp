@@ -138,7 +138,7 @@ event on
   and `to` is the effective health status at that moment. A **start** is recorded when the monitor has its first sample
   (not at process start), so it carries a real status: the first assessed one. A process that never gets a sample records
   no start. A **stop** is recorded on a graceful shutdown (SIGTERM/SIGINT, stdin EOF) with the last effective status; a
-  crash or SIGKILL records nothing. Why: without them the history could end in `ok -> critical` while a restarted service
+  crash, a failed start or SIGKILL records nothing. Why: without them the history could end in `ok -> critical` while a restarted service
   runs fine; now a restart reads `... critical, stop (critical), start (ok)`. Service events use the same rate limit and
   storage as the others, and `kind=service` selects them. Files written by older versions (without the kind) load unchanged.
 

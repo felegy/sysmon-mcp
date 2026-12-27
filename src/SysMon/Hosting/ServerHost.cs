@@ -134,6 +134,13 @@ public sealed class ServerHost : IDisposable
                 exit = await RunHttpAsync(http, stop).ConfigureAwait(false);
             }
         }
+        catch (Exception e)
+        {
+            // Not handled here: it still ends the process, with the runtime's stack trace and a non-zero exit code.
+            exit = 1;
+            _log.Error("unexpected error, stopping", ("type", e.GetType().Name), ("error", e.Message));
+            throw;
+        }
         finally
         {
             NotifyStopping();
@@ -151,7 +158,7 @@ public sealed class ServerHost : IDisposable
             }
 
             // Step 3a: the service stop event, with the last effective status (a graceful shutdown only).
-            _recorder.OnServiceStop(Monitor.Current);
+            if (exit == 0) _recorder.OnServiceStop(Monitor.Current);
 
             // Step 3b: kill the journalctl follower child.
             await _follower.StopAsync(MonitorStopWait).ConfigureAwait(false);
