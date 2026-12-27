@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace SysMon.Metrics;
 
 /// <summary>
@@ -7,6 +9,8 @@ namespace SysMon.Metrics;
 /// The loop never throws out and kills the child explicitly on cancel. What the lines mean is the owner's business:
 /// it gets <c>onChildStarted</c> and <c>onLine</c> under <see cref="Gate"/> (so its own buffer and the flags below change
 /// together) and may return an action that runs after the lock is released.
+/// <c>onRestart</c> (for the log) gets the reason and the wait before the next start, but not at every retry: only when the
+/// cause differs from the last reported one, or after a child that ran for 30 s. Without journalctl the retries never end.
 /// </summary>
 internal sealed class JournalChildLoop(
     Func<IJournalProcess?> start, TimeProvider time, Func<TimeSpan, CancellationToken, Task>? delay,
@@ -77,10 +81,12 @@ internal sealed class JournalChildLoop(
     private async Task LoopAsync(CancellationToken ct)
     {
         var backoff = InitialBackoff;
+        string? reported = null;
         while (!ct.IsCancellationRequested)
         {
             var began = time.GetUtcNow();
             string reason;
+            string? cause = null; // what tells one reason from another when its text may change
             try
             {
                 using var proc = start();
@@ -135,17 +141,28 @@ internal sealed class JournalChildLoop(
             catch (Exception e)
             {
                 reason = "journalctl failed: " + e.Message;
+                cause = $"{e.GetType()} {e.HResult} {(e as Win32Exception)?.NativeErrorCode}"; // the message may hold a pid or a path
             }
 
             if (ct.IsCancellationRequested) break;
-            if (time.GetUtcNow() - began >= HealthyRun) backoff = InitialBackoff;
-            try
+            if (time.GetUtcNow() - began >= HealthyRun)
             {
-                onRestart?.Invoke(reason, backoff);
+                backoff = InitialBackoff;
+                reported = null; // it worked in between: the same reason is news again
             }
-            catch (Exception)
+
+            cause ??= reason;
+            if (cause != reported)
             {
-                // A failing log sink must not stop the follower.
+                reported = cause;
+                try
+                {
+                    onRestart?.Invoke(reason, backoff);
+                }
+                catch (Exception)
+                {
+                    // A failing log sink must not stop the follower.
+                }
             }
 
             try

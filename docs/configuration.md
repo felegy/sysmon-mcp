@@ -70,3 +70,8 @@ Other `info` lines: `starting`, `listening`, `subscription opened` / `subscripti
 ```
 ts=2026-12-10T09:15:50.197Z level=info msg=request transport=tcp http_method=POST path=/mcp mcp_protocol_version=2026-07-28 rpc_method=tools/call client=curl-test/1.0 era=modern version=2026-07-28 status=200 duration_ms=0
 ```
+
+`earlyoom journal follower restarting` and `kernel journal follower restarting` (`warn`; `reason`, `retry_in_s`) mean that
+the `journalctl` child ended or could not be started. The service tries again after 2 s, then less often, up to once per
+60 s. Not every retry is logged: a reason gets one line, and another one only after a different reason or after a child
+that ran for at least 30 s.

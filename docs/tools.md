@@ -87,8 +87,8 @@ earlyoom is not the only killer. When a container hits its own limit (`docker ru
 runs out of memory before earlyoom acts (or without earlyoom), the **kernel** OOM killer kills a process. Before this was
 reported, only `kernel_oom_kill_total` and `peaks.kernel_oom_kills` moved: the `kills` list, `last_kill_at` and the
 events stayed empty, so the hook never explained it. A second follower reads the kernel journal (`journalctl -k -n 200 -f
---no-pager -o short-iso`, one child, the same 2 s to 60 s backoff, no-access detection, explicit kill on shutdown, quiet
-when `journalctl` or the journal is missing; the lines are filtered in the server, `journalctl --grep` is not used because
+--no-pager -o short-iso`, one child, the same 2 s to 60 s backoff, no-access detection, explicit kill on shutdown, one
+`warn` line and not one per retry when `journalctl` or the journal is missing; the lines are filtered in the server, `journalctl --grep` is not used because
 it may not be compiled in). Its state is `kernel_journal` in the `earlyoom` tool (`following`, `read` for the single-flight
 cached one-shot `journalctl -k -n 200` fallback, `unreadable`, `absent`). The unit needs no new privilege: kernel messages
 are in the system journal that `systemd-journal` already grants.
