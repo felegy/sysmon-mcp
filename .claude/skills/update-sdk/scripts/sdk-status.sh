@@ -27,6 +27,8 @@ lock=$(jq -r '.dependencies[]["Microsoft.DotNet.ILCompiler"].resolved' src/SysMo
 [[ $lock == "$runtime" ]] || { echo "MISMATCH  src/SysMon/packages.lock.json: compiler ${lock:-missing}, not $runtime (update-locks.sh)"; bad=1; }
 pinned=$(sed -nE 's/.*<PackageDownloadPin Include="[^|"]+\|([^|"]+)\|.*/\1/p' src/SysMon/PackageDownloads.targets | sort -u)
 [[ $pinned == "$runtime" ]] || { echo "MISMATCH  src/SysMon/PackageDownloads.targets: ${pinned:-nothing}, not $runtime (update-locks.sh)"; bad=1; }
+limits=$(sed -nE 's/.*versions: \[">=([0-9.]+)"\].*/\1/p' .github/dependabot.yml | sort | uniq -c | awk '{ print $1 "x" $2 }')
+[[ $limits == "2x$channel.$((band + 1))00" ]] || { echo "MISMATCH  .github/dependabot.yml: the SDK and the images must both ignore >=$channel.$((band + 1))00"; bad=1; }
 ((bad)) || echo "pins:     global.json, both Dockerfiles, the lock file and the download hashes agree"
 echo "support:  $(jq -r '."support-phase" + ", ends " + ."eol-date"' "$json")"
 

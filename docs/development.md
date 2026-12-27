@@ -47,7 +47,7 @@ through a new SDK and a new release of sysmon-mcp**, not through updating .NET o
 
 - **Patches** (monthly, second Tuesday): Dependabot proposes `global.json` and the images in one pull request. Merged within a week, at once if a
   CVE affects the server or the hooks; such a fix gets its own release.
-- **Feature bands** (10.0.4xx to 10.0.5xx) and **new .NET versions** are planned, with an issue. We stay on LTS versions; .NET 10 is supported until
+- **Feature bands** (10.0.4xx to 10.0.5xx) and **new .NET versions** are planned, with an issue; Dependabot ignores them. We stay on LTS versions; .NET 10 is supported until
   2028-11-14.
 - **All pins agree.** The build stage of the images reads `global.json`, so a wrong image fails the image job in CI. The lock file and the hashes
   below belong to one SDK too. Dependabot cannot update them, so its SDK pull request stays red until `update-locks.sh` has run on its branch.
@@ -86,8 +86,8 @@ checked against hashes in the repository:
   hashes there.
 - Restore without `-r`: it changes the runtime identifiers of the project, and the lock file no longer matches. `dotnet publish -r` is fine.
 - After an SDK update: `bash .claude/skills/update-sdk/scripts/update-locks.sh`. After a change in `Directory.Packages.props`: `dotnet restore`.
-- **Limit:** a package is checked when it is downloaded and unpacked. Files that somebody changes later in the package cache are not noticed. Releases
-  should therefore not depend on a cache that other jobs can write.
+- **Limit:** a package is checked when it is downloaded and unpacked. Files that somebody changes later in the package cache are not noticed. CI
+  therefore builds a release (a tag) without the caches that other runs can write, neither for packages nor for image layers.
 
 Dependabot ([`.github/dependabot.yml`](../.github/dependabot.yml)):
 

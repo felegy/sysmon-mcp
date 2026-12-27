@@ -40,6 +40,7 @@ All places, if it has to be done by hand:
 | `Dockerfile`, build stage | `dotnet/sdk:<sdk>-noble-aot@sha256:…` |
 | `deploy/kairos-bundle/Dockerfile` | the same line; both build stages stay identical |
 | `Dockerfile`, final stage | `dotnet/runtime-deps:<runtime>-noble-chiseled@sha256:…`; the **runtime** version, not the SDK version |
+| `.github/dependabot.yml` | only for a new feature band: `versions: [">=…"]`, twice, is the first SDK of the band after the pinned one |
 | `src/SysMon/packages.lock.json`, `src/SysMon/PackageDownloads.targets` | `scripts/update-locks.sh`; never by hand, except for a new line when the SDK downloads another package |
 
 CI takes the version from `global.json`. README and docs name no SDK version, so nothing to change there. Take the digest of the multi-arch

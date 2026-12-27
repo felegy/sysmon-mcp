@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Sets the .NET SDK version in global.json and both Dockerfiles, with the digests of the matching images, then updates the lock files.
+# Sets the .NET SDK version in global.json and both Dockerfiles, with the digests of the matching images, and the feature band that
+# Dependabot may not enter, then updates the lock files.
 # Usage: bump-sdk.sh 10.0.4NN [--new-band]     Needs curl and jq, and access to mcr.microsoft.com.
 set -euo pipefail
 new=${1:-}
@@ -32,6 +33,8 @@ deps=$(digest dotnet/runtime-deps "$runtime-noble-chiseled")
 sed -i -E "s/(\"version\": *\")${old//./\\.}\"/\1$new\"/" global.json
 sed -i -E "s#^(FROM mcr\.microsoft\.com/dotnet/sdk:)[^ ]+#\1$new-noble-aot@$sdk#; s#^(FROM mcr\.microsoft\.com/dotnet/runtime-deps:)[^ ]+#\1$runtime-noble-chiseled@$deps#" \
   Dockerfile deploy/kairos-bundle/Dockerfile
-git --no-pager diff -U0 -- global.json Dockerfile deploy/kairos-bundle/Dockerfile | grep '^[-+]'
+sed -i -E "s/(versions: \[\">=)[0-9.]+(\"\])/\1$channel.$((band + 1))00\2/" .github/dependabot.yml
+# No difference is fine: the versions may be committed already, for example on a branch of Dependabot.
+git --no-pager diff -U0 -- global.json Dockerfile deploy/kairos-bundle/Dockerfile .github/dependabot.yml | grep '^[-+]' || echo "SDK $new is set already"
 echo
 bash .claude/skills/update-sdk/scripts/update-locks.sh || { echo "The versions are changed, the lock files are not: run update-locks.sh again" >&2; exit 1; }
