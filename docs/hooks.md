@@ -65,6 +65,11 @@ redirect the hook to another server or turn its refusals off.
 - The file holds `NAME=value` lines and `#` comments. Without the file the defaults apply.
 - It must belong to root and be writable only by root, or the hook refuses it (and fails open). Keep the token out of it: it
   names the token file in `SYSMON_TOKEN_FILE`.
+- In an agent sandbox with its own user namespace that has no uid 0 (bubblewrap maps only the agent's uid), the kernel shows
+  root's files as the overflow uid (`/proc/sys/kernel/overflowuid`, normally 65534, "nobody"). There the hook accepts that
+  owner instead of root, but only when no id of the namespace is the overflow uid, so a file of the agent can never pass. Seen
+  from such a sandbox, the files of other users of the host look the same, so keep the `--config` path in a directory only root
+  can write (`/etc`).
 - Without `--config` (a hook of your own) the variables come from the environment. Then `SYSMON_LISTEN` must be a loopback
   address or a Unix socket.
 - Over loopback TCP the hook talks only to a listener of root, a system user, a systemd dynamic user or its own user. If another
