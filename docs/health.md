@@ -15,8 +15,8 @@ How `ok`, `warn` and `critical` are decided, and how to tune it. Overview: [READ
 | IO PSI `full avg10` > 20 (`io_full_warn`), **and** a disk is congested (`io_queue_min` or `io_busy_min`, see below) | `warn` (never `critical`: IO stalls do not cause OOM kills). `full avg60` > 20 only **holds** a warning that `avg10` already started (and the monitor still has in effect), through short dips of `avg10` under sustained load, and only **while a disk is still congested** (the newest 10 s average); it never starts or re-arms one, so a decaying `avg60` cannot bring a cleared warning back. Once the disk is calm the warning is no longer held and the usual calm samples clear it, so a long `avg60` tail does not bridge an idle disk. A standalone `--check` has no monitor and sees only the `avg10` rule. `io_full_warn` was 10 before this version (set `io_full_warn=10` to get that threshold back, with the new gated hold) |
 | IO PSI `full avg10` > 10 (`io_note`) and below the warning, **and** a disk is congested | no change of status: a note only, e.g. `IO PSI full avg10=17.1 (> 10), disk congested (busy 55.9%, queue 5.1): heavy disk IO`. Ordinary work such as `docker run hello-world` lands here. `io_note=0` disables it. Not forwarded by the client hooks (they act on `warn`/`critical` only) |
 | Host CPU PSI `some avg60` >= `cpu_warn` (**off by default**, 0; opt in, e.g. `cpu_warn=90`) | `warn`, **never `critical`**. Sustained shortage only: `avg60` keeps a short build burst from flipping the status. The usual 5 calmer samples apply before it clears. Only the `some` line of the host `/proc/pressure/cpu` counts (a host `full` line, if the kernel shows one, is ignored); per-container CPU throttling (the `containers` tool's `cpu_throttled_pct`) is information only and never raises a warning or changes the status. A load average of 2.46 on 2 cores with `some avg10=84` used to report `ok` with no hint; it now gets the note below |
-| A disk's `avail_pct` < 5 (`disk_crit`) | `critical` |
-| A disk's `avail_pct` < 10 (`disk_warn`) | `warn` |
+| A disk's `avail_pct` < 5 (`disk_crit`), less than 5 GiB available (`disk_crit_gib`), **and** the disk is one that work depends on ([list](#disks-that-can-be-critical)) | `critical` |
+| A disk's `avail_pct` < 10 (`disk_warn`), otherwise | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
 
 **Fast RAM fall.** Reason: `RAM available 41.7% falling 2.3 pp/s (−23 pp in 10 s), reaches 20% in ~10 s`, with its own advice
@@ -213,13 +213,14 @@ allowed). Spaces around items, keys and values are ignored.
 | `slice_crit` | 95 | `critical` when the working set is at least this percentage of `memory.max` (only if that is a number); at most 100, and not below `slice_warn` (else both reset to the defaults) |
 | `slice_band` | 2 | Percentage points below `slice_warn`/`slice_crit` that the working set must fall before a slice warning or critical counts as calmer (0..50); 0 disables the band |
 | `disk_warn` | 10 | `warn` when a visible disk's `avail_pct` is below this |
-| `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this |
+| `disk_crit` | 5 | `critical` when a visible disk's `avail_pct` is below this, `disk_crit_gib` agrees and the disk [can be critical](#disks-that-can-be-critical) |
+| `disk_crit_gib` | 5 | A disk is `critical` only when it also has less than this many GiB available (0..100000); 0 turns this off, so the percentage decides alone |
 | `inode_warn` | 10 | `warn` when a visible disk's `inodes_free_pct` is below this |
 
 Parse rules (`Thresholds.Parse`). It never fails hard: a bad item is skipped, keeps that key's default and adds a
 warning.
 
-- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands (`ram_band`, `swap_band`, `slice_band`), 0..60 for `psi_fast_window_s`) is skipped.
+- An item without `=`, an unknown key, a value that is not a finite number, or a value outside 0..100 (0..1000 for `io_queue_min`, 1..300 for `ram_drop_window_s`, 1..3600 for `ram_drop_horizon_s`, 0..50 for the bands (`ram_band`, `swap_band`, `slice_band`), 0..60 for `psi_fast_window_s`, 0..100000 for `disk_crit_gib`) is skipped.
 - If the final `ram_crit` is not below `ram_warn`, **both** RAM values reset to their defaults. The same holds for
   `disk_crit` and `disk_warn`.
 - In server mode the warnings are logged once at start (`level=warn msg=configuration detail=...`). With `--check`
@@ -230,7 +231,7 @@ clearly above 5 (the agent needs time to react: the default leaves 5 points) and
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
-SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,io_note=5,disk_warn=15,disk_crit=7,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2,psi_fast_window_s=2,slice_warn=90,slice_crit=95,slice_band=2
+SYSMON_THRESHOLDS=ram_warn=30,ram_crit=15,swap_warn=25,psi_some_warn=15,psi_full_crit=5,io_full_warn=8,io_note=5,disk_warn=15,disk_crit=7,disk_crit_gib=5,inode_warn=10,io_busy_min=80,io_queue_min=1,cpu_note=50,cpu_warn=0,ram_drop_pp=15,ram_drop_window_s=10,ram_drop_horizon_s=30,ram_band=2,swap_band=2,psi_fast_window_s=2,slice_warn=90,slice_crit=95,slice_band=2
 ```
 
 Check the effect without running a server: `SYSMON_THRESHOLDS=ram_warn=99,ram_crit=98 sysmon-mcp --check`
@@ -301,6 +302,22 @@ and is not an error).
 Rootless container cgroups (`/user.slice/user-1001.slice/user@1001.service/.../docker-<id>.scope`) are found by the
 `containers` tool at that depth.
 
+## Disks that can be critical
+
+At `critical` the hooks refuse builds, tests and containers. A full backup disk is no reason for that, so only disks that the system or
+the usual work depends on can become `critical`. The others stay at `warn`.
+
+- Default: `/`, `/home`, `/home/*`, `/root`, `/tmp`, `/var`, `/var/*`, `/usr`, `/usr/*`, `/opt`, `/srv`.
+- `SYSMON_DISK_CRITICAL` is a comma-separated list of mount points and **replaces** the default when set, with the same patterns as the
+  [exclusion list](#disk-exclusion). If agents work on a disk mounted elsewhere, such as `/data`, add it. With an empty value no
+  disk is ever `critical`.
+- A disk with several mount points counts if any of them matches: on Kairos the disk at `/usr/local` also holds `/home`.
+- When only a disk makes the status `critical`, the hook says to free space instead of to wait.
+
+```
+SYSMON_DISK_CRITICAL=/,/home,/home/*,/root,/tmp,/var,/var/*,/usr,/usr/*,/opt,/srv,/data   # the default plus /data
+```
+
 ## Disk exclusion
 
 Small system partitions are irrelevant for the workload but always have the least free space: on a Kairos VM the 55 MiB
@@ -309,7 +326,7 @@ the exclusion list are ignored by the disk rule of `health` (disk-low warn/criti
 `min_disk_avail_pct` / `min_disk_mount` and `min_docker_data_avail_pct` of `peaks`, and by the `disks` array of `health`.
 The `disk` tool is the full inventory: it still lists every mount, with `excluded: true` on the filtered ones.
 
-- Default: `/oem`, `/boot/efi` and everything below `/boot/efi`.
+- Default: `/oem`, `/boot`, `/boot/efi` and everything below `/boot/efi`.
 - `SYSMON_DISK_EXCLUDE` is a comma-separated list of absolute mount points and **replaces** the default when set. An empty
   value excludes nothing.
 - An entry matches the mount point exactly (a trailing `/` is ignored, so `/data/` is `/data`). An entry ending in `/*`
@@ -321,6 +338,6 @@ The `disk` tool is the full inventory: it still lists every mount, with `exclude
   it is `null`.
 
 ```
-SYSMON_DISK_EXCLUDE=/oem,/boot/efi,/boot/efi/*,/mnt/scratch   # the default plus one more mount
+SYSMON_DISK_EXCLUDE=/oem,/boot,/boot/efi,/boot/efi/*,/mnt/scratch   # the default plus one more mount
 SYSMON_DISK_EXCLUDE=                                          # exclude nothing
 ```

@@ -6,7 +6,7 @@ public static class MountSelector
         new(StringComparer.Ordinal) { "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "vfat", "exfat" };
 
     /// <summary>One displayed row per device: the chosen mount, whether the service sees it, and its siblings.</summary>
-    public sealed record Choice(MountInfoEntry Entry, bool Visible, int BindMounts, bool DockerData);
+    public sealed record Choice(MountInfoEntry Entry, bool Visible, int BindMounts, bool DockerData, IReadOnlyList<string> MountPoints);
 
     /// <summary>
     /// One <see cref="Choice"/> per major:minor among the rw real-filesystem mounts of <paramref name="host"/>, in order
@@ -37,7 +37,7 @@ public static class MountSelector
             var visible = mounts.Where(m => IsVisible(own, m)).ToList();
             var chosen = visible.FirstOrDefault(m => m.Root == "/") ?? Shortest(visible) ?? Shortest(mounts)!;
             var docker = mounts.Any(m => m.MountPoint == DockerDir || m.MountPoint.StartsWith(DockerDir + "/", StringComparison.Ordinal));
-            result.Add(new Choice(chosen, visible.Count > 0, mounts.Count - 1, docker));
+            result.Add(new Choice(chosen, visible.Count > 0, mounts.Count - 1, docker, mounts.ConvertAll(m => m.MountPoint)));
         }
         return result;
     }

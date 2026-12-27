@@ -39,7 +39,7 @@ public sealed class ServerHost : IDisposable
         _notifier = notifier ?? new SystemdNotifier(_ => null, log);
 
         var procFs = new ProcFs(procRoot);
-        var reader = new MetricsReader(procFs, diskExclusion: config.DiskExclude);
+        var reader = new MetricsReader(procFs, diskExclusion: config.DiskExclude, diskCritical: config.DiskCritical);
         var sampler = new Sampler(reader, TimeProvider.System, watched: config.Watched);
         var interval = TimeSpan.FromMilliseconds(config.IntervalMs);
         var peaks = new PeakRing(PeakRing.CapacityFor(interval, PeakRing.MaxWindow));

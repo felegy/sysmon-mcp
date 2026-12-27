@@ -792,6 +792,19 @@ public class HookDeciderTests
     }
 
     [Fact]
+    public void A_refusal_because_of_a_disk_asks_for_space_and_not_for_patience()
+    {
+        const string disk = "disk / available 1.0% (< 5%)";
+        var only = new HookHealth("critical", [disk, "IO PSI full avg10=30", HealthAssessor.IoAdvice, HealthAssessor.DiskAdvice]);
+        var text = D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, only).Output!.Text;
+        Assert.Contains("free space on that disk first", text);
+        Assert.DoesNotContain("wait until", text);
+
+        var both = new HookHealth("critical", [disk, "RAM available 4.0% (< 10%)", HealthAssessor.Advice, HealthAssessor.DiskAdvice]);
+        Assert.Contains("wait until health is ok", D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, both).Output!.Text);
+    }
+
+    [Fact]
     public void Critical_heavy_shell_command_is_denied_and_never_throttled()
     {
         var first = D(HookClientKind.Claude, HookEvent.PreToolUse, Docker, Crit);

@@ -21,7 +21,7 @@ or nothing.
   sandbox must keep one of the two writable and the same between hook calls. Otherwise the hook cannot remember what it said:
   it repeats an unchanged warning before every command, and a kill explanation after every tool call for 2 minutes. Refusals
   at `critical` do not need the state.
-- `critical`: a shell command that **starts** something heavy is denied with the reasons; any other shell command gets the
+- `critical`: a shell command that **starts** something heavy is denied with the reasons (and, if only a disk is the cause, the advice to free space instead of to wait); any other shell command gets the
   context text. The default covers `make`, `ninja`, `cmake --build`, `ctest`, `cargo`, `go build/test/run/install`,
   `dotnet build/test/publish/run/restore/pack`, `npm`/`bun ci/install/test/run/start/update` (also `i`, `t` and the like), `pnpm`, `yarn`,
   `pytest`, `python -m unittest`, `tox`, `jest`, `vitest`, `playwright test`, `mvn`, `gradle` (also `./mvnw`, `./gradlew`), also behind

@@ -1,8 +1,8 @@
 namespace SysMon.Metrics;
 
-public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, DiskExclusion? diskExclusion = null)
+public sealed class MetricsReader(ProcFs fs, IFsStats? fsStats = null, MountPatterns? diskExclusion = null, MountPatterns? diskCritical = null)
 {
-    private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats(), diskExclusion);
+    private readonly DiskReader _disks = new(fs, fsStats ?? new LinuxFsStats(), diskExclusion, diskCritical);
 
     private readonly ContainerReader _containers = new(fs);
 

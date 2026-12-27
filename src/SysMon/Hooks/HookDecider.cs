@@ -149,7 +149,14 @@ public static class HookDecider
     private static string ContextText(HookHealth h) => $"sysmon: host health is {h.Status}: {Reasons(h)}.";
 
     private static string DenyText(HookHealth h) =>
-        $"sysmon: host health is critical, so this heavy command is refused: {Reasons(h)}. Stop starting new work; wait until health is ok.";
+        $"sysmon: host health is critical, so this heavy command is refused: {Reasons(h)}. "
+        + (OnlyDiskIsCritical(h)
+            ? "Waiting does not help: free space on that disk first (cleaning commands are not refused), then retry."
+            : "Stop starting new work; wait until health is ok.");
+
+    /// <summary>Of the other problems only memory (of the host or of a watched cgroup) can be critical.</summary>
+    private static bool OnlyDiskIsCritical(HookHealth h) =>
+        (Topics(h) & (HookTopics.Disk | HookTopics.Memory | HookTopics.Cgroup)) == HookTopics.Disk;
 
     private static string Reasons(HookHealth h)
     {

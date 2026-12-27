@@ -155,7 +155,7 @@ public sealed class HealthServiceTests
     [Fact]
     public void Health_payload_drops_excluded_mounts_and_keeps_them_without_an_exclusion()
     {
-        using var rig = new TestRig(exclusion: DiskExclusion.None);
+        using var rig = new TestRig(exclusion: MountPatterns.None);
         using var d = HealthJson(rig);
         Assert.Contains("/oem", d.RootElement.GetProperty("disks").EnumerateArray().Select(x => x.GetProperty("mount").GetString()));
     }

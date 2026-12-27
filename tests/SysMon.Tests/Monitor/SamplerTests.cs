@@ -26,13 +26,13 @@ public sealed class SamplerTests : IDisposable
     private Sampler Make(TimeSpan? refresh = null) =>
         new(new MetricsReader(new ProcFs(_root), _stats), _time, refresh);
 
-    private Sampler MakeWith(DiskExclusion exclusion) =>
+    private Sampler MakeWith(MountPatterns exclusion) =>
         new(new MetricsReader(new ProcFs(_root), new FakeFsStats(p => p == "/oem" ? new FsStat(4096, 1000, 10, 5000, 4000) : new FsStat(4096, 1000, 250, 5000, 4000)), exclusion), _time);
 
     [Fact]
     public void An_excluded_tiny_mount_changes_neither_status_nor_peaks()
     {
-        var sample = MakeWith(DiskExclusion.Default).Take(freshDisks: true);
+        var sample = MakeWith(MountPatterns.Excluded).Take(freshDisks: true);
         Assert.DoesNotContain(sample.Disks, d => d.MountPoint == "/oem");
         // The fixture's IO PSI is high, so the status itself is not ok; only the disk rule must stay silent.
         var assessment = HealthAssessor.Assess(sample, Thresholds.Default, false);
@@ -46,11 +46,11 @@ public sealed class SamplerTests : IDisposable
     }
 
     [Fact]
-    public void Without_an_exclusion_the_tiny_mount_is_critical_and_the_minimum()
+    public void Without_an_exclusion_the_tiny_mount_warns_and_is_the_minimum()
     {
-        var sample = MakeWith(DiskExclusion.None).Take(freshDisks: true);
+        var sample = MakeWith(MountPatterns.None).Take(freshDisks: true);
         var assessment = HealthAssessor.Assess(sample, Thresholds.Default, false);
-        Assert.Equal(HealthStatus.Critical, HealthAssessor.Assess(SampleBuilder.Make(disks: sample.Disks), Thresholds.Default, false).Status);
+        Assert.Equal(HealthStatus.Warn, HealthAssessor.Assess(SampleBuilder.Make(disks: sample.Disks), Thresholds.Default, false).Status);
         Assert.Contains(assessment.Reasons, r => r.StartsWith("disk /oem available 1.0%", StringComparison.Ordinal));
         var ring = new PeakRing(10);
         ring.Add(sample, HealthStatus.Ok);
