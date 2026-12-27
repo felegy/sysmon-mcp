@@ -52,6 +52,9 @@ What the service can and cannot do, how requests are checked, and its limits.
 - **Who answers the hooks:** over loopback TCP a hook talks only to a listener of root, a system or systemd dynamic user, or its own
   user, because any user can listen on port 8765 while the service is down. On shared machines prefer the
   [Unix socket variant](deployment.md#deployment-systemd).
+- **Home directories:** the service needs only the free space of `/home`, never a file in it. The unit makes `/home` read-only but does not
+  hide it, so the file permissions decide what the service could read: private files stay closed to its unprivileged user
+  ([hardening](deployment.md#deployment-systemd)).
 - **Child programs:** `journalctl` and `systemctl` are started from fixed system directories with `/` as the working directory,
   never from `PATH` or the project directory, and without the token in their environment.
 - **The `docker` group is root-equivalent.** "The agent cannot stop or change the service" holds only if the agent user

@@ -458,6 +458,15 @@ public sealed class HealthAssessorTests
     }
 
     [Fact]
+    public void Hidden_disks_are_named_in_one_note()
+    {
+        var a = A(Make(disks: [Disk("/home", null, null, visible: false), Disk("/ok", 60, 60), Disk("/root", null, null, visible: false)]));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Equal(["disk /home, /root not checked: hidden from the service (for example by ProtectHome=yes)"], a.Notes);
+        Assert.Empty(A(Make(disks: [Disk("/ok", 60, 60)])).Notes);
+    }
+
+    [Fact]
     public void Null_inodes_btrfs_and_null_avail_are_not_checked()
     {
         var a = A(Make(disks: [Disk("/btrfs", 50, null), Disk("/odd", null, null)]));

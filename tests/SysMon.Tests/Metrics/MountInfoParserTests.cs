@@ -97,6 +97,17 @@ public class MountInfoParserTests
         Assert.DoesNotContain(c, x => x.Entry.MountPoint == "/home");
     }
 
+    [Theory]
+    [InlineData("30 20 0:50 / /home ro,nosuid - tmpfs tmpfs ro", false)] // ProtectHome=yes: an empty directory over /home
+    [InlineData("30 20 8:9 / /home ro,relatime - ext4 /dev/sdb1 rw", true)] // ProtectHome=read-only: the same device, read-only
+    public void A_separate_home_is_measured_when_the_unit_only_makes_it_read_only(string ownHome, bool visible)
+    {
+        const string root = "20 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n";
+        var host = MountInfoParser.Parse(root + "30 20 8:9 / /home rw,relatime - ext4 /dev/sdb1 rw\n");
+        var own = MountInfoParser.Parse(root + ownHome + "\n");
+        Assert.Equal(visible, MountSelector.Choose(host, own).Single(x => x.Entry.MountPoint == "/home").Visible);
+    }
+
     [Fact]
     public void Choose_reports_a_fully_hidden_device_once_as_invisible()
     {

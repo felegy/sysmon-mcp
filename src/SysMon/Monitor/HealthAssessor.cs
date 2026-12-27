@@ -220,6 +220,10 @@ public static class HealthAssessor
             }
         }
 
+        // An unmeasured disk must not pass for a healthy one. Only a note: its state is unknown, not bad.
+        var hidden = sample.Disks.Where(d => !d.Visible).Select(d => d.MountPoint).ToList();
+        if (hidden.Count > 0) notes.Add($"disk {string.Join(", ", hidden)} not checked: hidden from the service (for example by ProtectHome=yes)");
+
         foreach (var d in sample.Disks)
         {
             if (!d.Visible || d.Error is not null) continue;
