@@ -4,9 +4,9 @@
 
 **Let your AI coding agents see the machine before it kills their work.**
 
-[![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/felegy/sysmon-mcp)](https://github.com/felegy/sysmon-mcp/releases)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
+[![Release](docs/badges/release.svg)](https://github.com/felegy/sysmon-mcp/releases)
+[![License: MIT](docs/badges/license.svg)](LICENSE)
 
 <!-- DEMO: after recording, replace CAST_ID and remove these comment marks.
 [![asciicast](https://asciinema.org/a/CAST_ID.svg)](https://asciinema.org/a/CAST_ID)

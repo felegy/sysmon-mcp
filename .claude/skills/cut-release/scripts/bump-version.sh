@@ -10,15 +10,19 @@ old=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$proj")
 [[ $old != "$new" ]] || { echo "the version is already $new" >&2; exit 1; }
 o=${old//./\\.}
 docs=(README.md docs/deployment.md deploy/kairos-bundle/README.md)
+badge=docs/badges/release.svg
 
 sed -i "s:<Version>$o</Version>:<Version>$new</Version>:" "$proj"
 # Only the install forms, so that history such as "measured with 0.10.0" stays.
 sed -i -E "s#(ghcr\.io/felegy/sysmon-mcp(-bundle)?:)$o\b#\1$new#g; s#^(VERSION=)$o\b#\1$new#" "${docs[@]}"
 
-for f in "${docs[@]}"; do
+# The release badge is a file of the repository, because the services that draw one are not always available.
+sed -i "s#\bv$o\b#v$new#g" "$badge"
+
+for f in "${docs[@]}" "$badge"; do
   grep -qF "$new" "$f" || { echo "nothing was changed in $f: is its pinned version not $old?" >&2; exit 1; }
 done
-git --no-pager diff -U0 -- "$proj" "${docs[@]}" | grep '^[-+]'
+git --no-pager diff -U0 -- "$proj" "${docs[@]}" "$badge" | grep '^[-+]'
 echo
 echo "Other mentions of $old, to be checked by hand:"
 git grep -nF "$old" -- ':!.claude' || echo "none"
