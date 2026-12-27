@@ -23,7 +23,11 @@ for f in Dockerfile deploy/kairos-bundle/Dockerfile; do
 done
 [[ $(grep -h '^FROM .*dotnet/sdk:' Dockerfile deploy/kairos-bundle/Dockerfile | sort -u | wc -l) == 1 ]] || { echo "MISMATCH  the two Dockerfiles use different SDK images"; bad=1; }
 grep -qE "^FROM mcr\.microsoft\.com/dotnet/runtime-deps:${runtime//./\\.}-[a-z-]+@sha256:[0-9a-f]{64} " Dockerfile || { echo "MISMATCH  Dockerfile: runtime-deps image is not $runtime with a digest"; bad=1; }
-((bad)) || echo "pins:     global.json and both Dockerfiles agree"
+lock=$(jq -r '.dependencies[]["Microsoft.DotNet.ILCompiler"].resolved' src/SysMon/packages.lock.json | sort -u)
+[[ $lock == "$runtime" ]] || { echo "MISMATCH  src/SysMon/packages.lock.json: compiler ${lock:-missing}, not $runtime (update-locks.sh)"; bad=1; }
+pinned=$(sed -nE 's/.*<PackageDownloadPin Include="[^|"]+\|([^|"]+)\|.*/\1/p' src/SysMon/PackageDownloads.targets | sort -u)
+[[ $pinned == "$runtime" ]] || { echo "MISMATCH  src/SysMon/PackageDownloads.targets: ${pinned:-nothing}, not $runtime (update-locks.sh)"; bad=1; }
+((bad)) || echo "pins:     global.json, both Dockerfiles, the lock file and the download hashes agree"
 echo "support:  $(jq -r '."support-phase" + ", ends " + ."eol-date"' "$json")"
 
 # Releases are listed newest first; everything before the one with the pinned SDK is newer.

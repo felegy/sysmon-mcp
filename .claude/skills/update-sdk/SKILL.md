@@ -40,14 +40,29 @@ All places, if it has to be done by hand:
 | `Dockerfile`, build stage | `dotnet/sdk:<sdk>-noble-aot@sha256:…` |
 | `deploy/kairos-bundle/Dockerfile` | the same line; both build stages stay identical |
 | `Dockerfile`, final stage | `dotnet/runtime-deps:<runtime>-noble-chiseled@sha256:…`; the **runtime** version, not the SDK version |
-| `packages.lock.json`, once they exist (#112) | `dotnet restore --force-evaluate` with the new SDK |
+| `src/SysMon/packages.lock.json`, `src/SysMon/PackageDownloads.targets` | `scripts/update-locks.sh`; never by hand, except for a new line when the SDK downloads another package |
 
 CI takes the version from `global.json`. README and docs name no SDK version, so nothing to change there. Take the digest of the multi-arch
 index, not of one architecture.
 
-A Dependabot PR (group `dotnet`) must change all three files. If one is missing, run the script on its branch or make an own PR. A red image
-job with "A compatible .NET SDK was not found" means exactly this. An image change with the *same* version is a rebuilt base (Ubuntu
+**A Dependabot PR (group `dotnet`) is always red at first:** it changes `global.json` and the Dockerfiles, but not the lock file and the hashes
+(NU1004, or "not pinned in PackageDownloads.targets"). Check that all three files are changed, then run `update-locks.sh` on its branch and commit
+the result, or make an own PR with `bump-sdk.sh`. A red image job with "A compatible .NET SDK was not found" means that one of the three is missing. An image change with the *same* version is a rebuilt base (Ubuntu
 fixes): only the image jobs matter.
+
+### Lock files and hashes
+
+What they cover is in [docs/development.md](../../../docs/development.md#packages). When a build complains:
+
+| Message | Meaning | Do |
+|---|---|---|
+| NU1004 after an SDK or package change | the lock file was not updated | `update-locks.sh`; for a test package `dotnet restore` is enough |
+| NU1004, "runtime identifiers have changed" | `dotnet restore -r` | restore without `-r` |
+| "not pinned", new version | the SDK changed | `update-locks.sh` |
+| "not pinned", new package name | the SDK downloads one more | find out what it is, add a line `ID\|0\|0`, run `update-locks.sh` |
+| NU1403, or "not pinned" with the **same** version | the content is not what was reviewed | **Stop.** Do not update the hash. Clear the package cache (`dotnet nuget locals all --clear`, or the Actions cache) and try again; if it stays, compare with nuget.org and tell the user |
+
+In the diff of an SDK update, the lock file of the server changes only the versions and hashes of the compiler packages. Anything else needs an explanation.
 
 ## 3. Test
 

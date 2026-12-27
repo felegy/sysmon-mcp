@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets the .NET SDK version in global.json and both Dockerfiles, with the digests of the matching images.
+# Sets the .NET SDK version in global.json and both Dockerfiles, with the digests of the matching images, then updates the lock files.
 # Usage: bump-sdk.sh 10.0.4NN [--new-band]     Needs curl and jq, and access to mcr.microsoft.com.
 set -euo pipefail
 new=${1:-}
@@ -33,6 +33,5 @@ sed -i -E "s/(\"version\": *\")${old//./\\.}\"/\1$new\"/" global.json
 sed -i -E "s#^(FROM mcr\.microsoft\.com/dotnet/sdk:)[^ ]+#\1$new-noble-aot@$sdk#; s#^(FROM mcr\.microsoft\.com/dotnet/runtime-deps:)[^ ]+#\1$runtime-noble-chiseled@$deps#" \
   Dockerfile deploy/kairos-bundle/Dockerfile
 git --no-pager diff -U0 -- global.json Dockerfile deploy/kairos-bundle/Dockerfile | grep '^[-+]'
-if git ls-files --error-unmatch '*packages.lock.json' >/dev/null 2>&1; then
-  echo; echo "Lock files: install SDK $new, then run 'dotnet restore --force-evaluate' and commit the result."
-fi
+echo
+bash .claude/skills/update-sdk/scripts/update-locks.sh || { echo "The versions are changed, the lock files are not: run update-locks.sh again" >&2; exit 1; }

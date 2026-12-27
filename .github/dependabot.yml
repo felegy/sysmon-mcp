@@ -1,18 +1,21 @@
 version: 2
 
 # global.json and the base images must name the same SDK, or the image build fails. One group puts them into one pull request.
-# How to handle it: docs/development.md#sdk-version
+# Dependabot does not update the lock file and the hashes that belong to an SDK, so this pull request is red until update-locks.sh has run on
+# its branch. How to handle it: docs/development.md#sdk-version
 multi-ecosystem-groups:
   dotnet:
     schedule:
       interval: weekly
-      day: wednesday # .NET is serviced on the second Tuesday of a month
+      day: thursday # .NET is serviced on the second Tuesday of a month
 
 updates:
   - package-ecosystem: dotnet-sdk
     directory: "/"
     patterns: ["*"]
     multi-ecosystem-group: dotnet
+    cooldown:
+      default-days: 0 # with the default of 3 days a Tuesday release would wait for the run of the next week
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
@@ -20,9 +23,24 @@ updates:
     directories: ["/", "/deploy/kairos-bundle"]
     patterns: ["*"]
     multi-ecosystem-group: dotnet
+    cooldown:
+      default-days: 0 # with the default of 3 days a Tuesday release would wait for the run of the next week
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # Only the test packages. The compiler packages in the lock file of the server follow the SDK.
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "Microsoft.DotNet.ILCompiler"
+      - dependency-name: "Microsoft.NET.ILLink.Tasks"
+    groups:
+      tests:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

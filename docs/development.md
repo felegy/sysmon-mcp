@@ -49,7 +49,8 @@ through a new SDK and a new release of sysmon-mcp**, not through updating .NET o
   CVE affects the server or the hooks; such a fix gets its own release.
 - **Feature bands** (10.0.4xx to 10.0.5xx) and **new .NET versions** are planned, with an issue. We stay on LTS versions; .NET 10 is supported until
   2028-11-14.
-- **All pins agree.** The build stage of the images reads `global.json`, so a wrong image fails the image job in CI.
+- **All pins agree.** The build stage of the images reads `global.json`, so a wrong image fails the image job in CI. The lock file and the hashes
+  below belong to one SDK too. Dependabot cannot update them, so its SDK pull request stays red until `update-locks.sh` has run on its branch.
 
 How to do and test an update is in the [`update-sdk`](../.claude/skills/update-sdk/SKILL.md) skill. `sdk-status.sh` there shows what is pinned and what is newer.
 
@@ -67,6 +68,34 @@ Or without installing anything, in the image that CI uses:
 sdk=$(sed -n 's/^FROM \(.*\) AS build$/\1/p' Dockerfile)
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$sdk" dotnet test -c Release
 ```
+
+## Packages
+
+The server has no NuGet dependencies of its own, but the SDK downloads the compiler and the runtime that end up in the binary. Their content is
+checked against hashes in the repository:
+
+| Where | Covers | Checked by |
+|---|---|---|
+| `src/SysMon/packages.lock.json` | the Native AOT compiler, the trimmer | NuGet |
+| `tests/SysMon.Tests/packages.lock.json` | xUnit, the test SDK and everything they bring | NuGet |
+| `src/SysMon/PackageDownloads.targets` | what the SDK downloads for itself and NuGet does not lock: **the runtime that is linked into the binary**, the app hosts, the compiler for the build machine | a target in the same file, before compiling |
+
+- CI and the image builds restore in locked mode: a lock file that does not match fails the build. Locally a restore updates the lock file, so look
+  at the diff before you commit it.
+- `nuget.config` allows nuget.org only, and the package folder of the SDK is switched off, because distributions put own builds with other
+  hashes there.
+- Restore without `-r`: it changes the runtime identifiers of the project, and the lock file no longer matches. `dotnet publish -r` is fine.
+- After an SDK update: `bash .claude/skills/update-sdk/scripts/update-locks.sh`. After a change in `Directory.Packages.props`: `dotnet restore`.
+- **Limit:** a package is checked when it is downloaded and unpacked. Files that somebody changes later in the package cache are not noticed. Releases
+  should therefore not depend on a cache that other jobs can write.
+
+Dependabot ([`.github/dependabot.yml`](../.github/dependabot.yml)):
+
+| Group | When | Waits after a release | Completed by hand |
+|---|---|---|---|
+| `dotnet`: SDK and images | Thursday, after the Tuesday of the .NET releases | no, or the fix would come a week later | `update-locks.sh` on its branch |
+| `tests`: test packages | weekly | 7 days | nothing, it updates the lock file |
+| `actions` | weekly | 3 days (the default) | nothing |
 
 ## Tests
 
