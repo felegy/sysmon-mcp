@@ -81,6 +81,22 @@ Dockerfile                      chiseled Ubuntu 24.04 image
   cached one-shot read. A second follower with the same process handling (`journalctl -k -n 200 -f`, kernel messages of
   this boot) keeps the kernel OOM kills; see [Kernel OOM kills](tools.md#kernel-oom-kills).
 
+## Skills for coding agents
+
+The recurring work is written down as [agent skills](https://agentskills.io) in [`.claude/skills/`](../.claude/skills). Claude Code reads them
+there, and Codex CLI and Copilot CLI through the link `.agents/skills`.
+
+| Skill | For |
+|---|---|
+| `ship-change` | From an issue to a pull request |
+| `run-checks` | The checks of CI on your machine, red CI, flaky tests |
+| `mcp-surface` | Tools, fields, settings, health rules, hook texts |
+| `cut-release` | Version, release notes, verifying a release |
+| `security-audit` | Reviewing the repo or a change for security |
+| `live-client-test` | Forced states and measurements with real clients |
+
+Change a skill in the same pull request as the process it describes.
+
 ## Contributing and releases
 
 - Changes start with an issue and go into `main` through a pull request. CI builds without warnings, runs the unit and integration
