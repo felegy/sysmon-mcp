@@ -291,15 +291,15 @@ public sealed class RamDropTests
     public void The_swap_band_works_like_the_ram_band_with_swap_band_zero_as_off()
     {
         var rig = NewRig();
-        Assert.Equal(HealthStatus.Warn, rig.Step(60, swap: 14).Effective);
-        for (var i = 0; i < 10; i++) Assert.Equal(HealthStatus.Warn, rig.Step(60, swap: 16).Effective);
-        for (var i = 0; i < 4; i++) Assert.Equal(HealthStatus.Warn, rig.Step(60, swap: 17).Effective);
-        Assert.Equal(HealthStatus.Ok, rig.Step(60, swap: 17).Effective);
+        Assert.Equal(HealthStatus.Warn, rig.Step(30, swap: 14).Effective);
+        for (var i = 0; i < 10; i++) Assert.Equal(HealthStatus.Warn, rig.Step(30, swap: 16).Effective);
+        for (var i = 0; i < 4; i++) Assert.Equal(HealthStatus.Warn, rig.Step(30, swap: 17).Effective);
+        Assert.Equal(HealthStatus.Ok, rig.Step(30, swap: 17).Effective);
 
         var off = new Rig(_time, Thresholds.Default with { SwapBand = 0 });
-        off.Step(60, swap: 14);
-        for (var i = 0; i < 4; i++) off.Step(60, swap: 16);
-        Assert.Equal(HealthStatus.Ok, off.Step(60, swap: 16).Effective);
+        off.Step(30, swap: 14);
+        for (var i = 0; i < 4; i++) off.Step(30, swap: 16);
+        Assert.Equal(HealthStatus.Ok, off.Step(30, swap: 16).Effective);
     }
 
     [Fact]

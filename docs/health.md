@@ -8,7 +8,7 @@ How `ok`, `warn` and `critical` are decided, and how to tune it. Overview: [READ
 |---|---|
 | RAM available < 10% (`ram_crit`) | `critical` |
 | RAM available < 20% (`ram_warn`) | `warn` |
-| Swap free < 15% (`swap_warn`), only if swap exists | `warn` |
+| Swap free < 15% (`swap_warn`) **and** RAM available < 40% (twice `ram_warn`), only if swap exists | `warn`. With more RAM available low swap is only a note, see *Full swap* |
 | RAM available is still above `ram_warn` but has fallen at least `ram_drop_pp` (15) percentage points over the last `ram_drop_window_s` (10) seconds, and at that rate would reach `ram_warn` within `ram_drop_horizon_s` (30) seconds | `warn`, **never `critical`**. Early warning for a fast fall; below `ram_warn` the normal rule applies. `ram_drop_pp=0` disables it. See below |
 | Memory PSI `full avg10` > 10 (`psi_full_crit`), unless the stall rate has already fallen below it (see *Fast PSI recovery*) | `critical` |
 | Memory PSI `some avg10` > 20 (`psi_some_warn`), same exception | `warn` |
@@ -18,6 +18,13 @@ How `ok`, `warn` and `critical` are decided, and how to tune it. Overview: [READ
 | A disk's `avail_pct` < 5 (`disk_crit`), less than 5 GiB available (`disk_crit_gib`), **and** the disk is one that work depends on ([list](#disks-that-can-be-critical)) | `critical` |
 | A disk's `avail_pct` < 10 (`disk_warn`), otherwise | `warn` |
 | A disk's `inodes_free_pct` < 10 (`inode_warn`) | `warn` (no check where the filesystem reports no inodes, e.g. btrfs) |
+
+**Full swap.** Linux leaves pages in swap that nobody needs, so swap can stay full for a long time on a machine with plenty of
+free RAM. Measured with 0.11.2: 88.5% of the RAM available and 8.2% of the swap free (the memory of a sleeping process) gave a
+lasting `warn`. Free swap below `swap_warn` therefore counts only while RAM available is below twice `ram_warn` (40% by default).
+Otherwise the status does not change and a note says so: `swap free 8.2% (< 15%) but RAM available 88.5% (>= 40%): not counted`.
+The limit follows `ram_warn` and has no key of its own. With `ram_warn` above 50 it is above 100%, so low swap always counts.
+With `ram_warn=0` low swap counts whatever the RAM.
 
 **Fast RAM fall.** Reason: `RAM available 41.7% falling 2.3 pp/s (−23 pp in 10 s), reaches 20% in ~10 s`, with its own advice
 (`RAM is falling fast: reduce parallel containers/jobs and do not start memory-heavy work until it levels off`) in the
@@ -49,7 +56,9 @@ history (read-only), so `health` and the monitor agree; `--check` has no history
 
 **Band.** Once `warn` (or `critical`) is in effect because RAM is below `ram_warn` (or `ram_crit`), a sample only counts as
 calmer when RAM available is at least the threshold plus `ram_band` (2 pp); likewise swap free against `swap_warn` plus
-`swap_band` (2 pp). Inside the band the raw status stays honest (`ok` or `warn`) and a note says so, but the status is held
+`swap_band` (2 pp). The RAM limit of the swap rule (twice `ram_warn`) has the band `ram_band` too: while a swap warning is in
+effect, RAM must reach that limit plus the band (42%) before low swap stops counting. From there on neither band holds the
+swap warning. Inside the band the raw status stays honest (`ok` or `warn`) and a note says so, but the status is held
 and the calm count does not advance. This stops flapping around a threshold (measured in a sandbox: 19.9% warn, 21.0% ok for one second,
 then warn again, which gave the hook's warn context twice). A band of 0 restores the old behaviour. The band never starts a warning and no
 other rule has one.
@@ -192,9 +201,9 @@ allowed). Spaces around items, keys and values are ignored.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ram_warn` | 20 | `warn` when RAM available is below this |
+| `ram_warn` | 20 | `warn` when RAM available is below this. Twice this value is the RAM limit of `swap_warn` |
 | `ram_crit` | 10 | `critical` when RAM available is below this |
-| `swap_warn` | 15 | `warn` when swap free is below this |
+| `swap_warn` | 15 | `warn` when swap free is below this and RAM available is below twice `ram_warn`; with more RAM available only a note |
 | `psi_some_warn` | 20 | `warn` when memory PSI `some avg10` is above this |
 | `psi_full_crit` | 10 | `critical` when memory PSI `full avg10` is above this, for the host and for each watched cgroup (a stalled cgroup, see [Watching the agent slice](#watching-the-agent-slice)) |
 | `io_full_warn` | 20 | `warn` when IO PSI `full avg10` is above this and a disk is congested; `full avg60` above it keeps such a warning while the disk is still congested (warn only). Changed from 10 in 0.5.0; `io_full_warn=10` restores the old limit |
@@ -207,7 +216,7 @@ allowed). Spaces around items, keys and values are ignored.
 | `ram_drop_window_s` | 10 | The window of the fast-fall rule in seconds (1..300) |
 | `ram_drop_horizon_s` | 30 | Warn only if, at the current rate, RAM would reach `ram_warn` within this many seconds (1..3600) |
 | `psi_fast_window_s` | 2 | Window in seconds of the memory PSI stall rate that clears a memory PSI condition `avg10` still shows after the stalls stopped (0..60); 0 disables it |
-| `ram_band` | 2 | Percentage points above `ram_warn`/`ram_crit` that RAM must reach before a RAM warning or critical counts as calmer (0..50); 0 disables the band |
+| `ram_band` | 2 | Percentage points above `ram_warn`/`ram_crit` that RAM must reach before a RAM warning or critical counts as calmer (0..50); 0 disables the band. Also applies to the RAM limit of `swap_warn` |
 | `swap_band` | 2 | The same for `swap_warn` (0..50) |
 | `slice_warn` | 90 | `warn` when a watched cgroup's working set is at least this percentage of its limit (`memory.high`, else `memory.max`); must be below 100 |
 | `slice_crit` | 95 | `critical` when the working set is at least this percentage of `memory.max` (only if that is a number); at most 100, and not below `slice_warn` (else both reset to the defaults) |
@@ -228,11 +237,12 @@ warning.
 
 **Switching rules off.** 0 switches off `ram_warn`, `ram_crit`, `swap_warn`, `disk_warn`, `disk_crit` and `inode_warn`, each on its own:
 `disk_warn=0,disk_crit=0` turns the free space rule off, `disk_warn=0` alone leaves only `critical`. Without `ram_warn` there is
-no fast-fall warning either. The PSI limits `psi_some_warn`, `psi_full_crit` and `io_full_warn` work the other way round: 100
+no fast-fall warning either, and `swap_warn` counts whatever the RAM. The PSI limits `psi_some_warn`, `psi_full_crit` and `io_full_warn` work the other way round: 100
 switches them off and 0 is the strictest value.
 
 Choosing values: earlyoom with `-m 5 -s 10` acts below 5% available RAM and below 10% free swap. Keep `ram_crit`
-clearly above 5 (the agent needs time to react: the default leaves 5 points) and `swap_warn` above 10. A smaller
+clearly above 5 (the agent needs time to react: the default leaves 5 points) and `swap_warn` above 10. A higher
+`ram_warn` also lets low swap count earlier: with `ram_warn=30` from 60% available RAM down. A smaller
 VM has fewer MiB per percent, so give it a bigger margin. Example for a 4 GB VM that should warn earlier:
 
 ```bash
