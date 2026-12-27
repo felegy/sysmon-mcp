@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace SysMon.Protocol;
@@ -30,6 +31,9 @@ public sealed record JsonRpcInvalid(int ErrorCode, string Message, byte[]? RawId
 
 public static class JsonRpc
 {
+    /// <summary>The longest id as sent, quotes and escapes included. A subscription keeps its id as long as the stream is open.</summary>
+    public const int MaxIdBytes = 256;
+
     /// <summary>Parses one JSON-RPC message. Never throws.</summary>
     public static JsonRpcMessage Parse(ReadOnlyMemory<byte> body)
     {
@@ -85,6 +89,8 @@ public static class JsonRpc
         byte[]? rawId = null;
         if (root.TryGetProperty("id", out var id))
         {
+            if (JsonMarshal.GetRawUtf8Value(id).Length > MaxIdBytes && id.ValueKind is (JsonValueKind.String or JsonValueKind.Number))
+                return new JsonRpcInvalid(McpErrors.InvalidRequest, $"Invalid Request: id is longer than {MaxIdBytes} bytes");
             rawId = RawIdOf(id);
             if (rawId is null)
                 return new JsonRpcInvalid(McpErrors.InvalidRequest, "Invalid Request: id must be a string or an integer");
