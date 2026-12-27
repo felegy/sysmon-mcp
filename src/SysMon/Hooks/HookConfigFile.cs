@@ -7,7 +7,7 @@ namespace SysMon.Hooks;
 /// (<c>env</c> in <c>.claude/settings.json</c>) and so redirect the hook, token included, or turn its refusals off. With
 /// <c>--config</c> the environment is ignored and the settings come from this file alone, which must belong to root and be
 /// writable by nobody else. A missing file means the defaults. In a sandbox's user namespace that does not map root
-/// (bubblewrap, a rootless runtime) the kernel shows root's files as the overflow uid; there that uid counts as root
+/// (bubblewrap maps only the agent) the kernel shows root's files as the overflow uid; there that uid counts as root
 /// (<see cref="IsTrustedOwner"/>).
 /// Format: <c>NAME=value</c> lines, blank lines and <c>#</c> comments. The token itself does not belong here (the file may be
 /// world-readable), only <c>SYSMON_TOKEN_FILE</c>.
