@@ -119,5 +119,5 @@ public sealed class EarlyOomJournalFollower : IDisposable
     }
 
     private bool IsFresh(EarlyOomKill kill) =>
-        Hooks.HookDecider.TryParseAt(kill.At, out var at) && _time.GetUtcNow() - at <= FreshKill;
+        JournalTime.TryParse(kill.At, out var at) && _time.GetUtcNow() - at <= FreshKill;
 }

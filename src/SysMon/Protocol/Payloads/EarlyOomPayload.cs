@@ -66,7 +66,7 @@ public static class EarlyOomPayload
     internal static List<EarlyOomKill> Merge(IReadOnlyList<EarlyOomKill> earlyoom, IReadOnlyList<EarlyOomKill> kernel)
     {
         if (kernel.Count == 0) return [.. earlyoom];
-        return [.. earlyoom.Concat(kernel).OrderBy(k => Hooks.HookDecider.TryParseAt(k.At, out var at) ? at : DateTimeOffset.MinValue)];
+        return [.. earlyoom.Concat(kernel).OrderBy(k => JournalTime.TryParse(k.At, out var at) ? at : DateTimeOffset.MinValue)];
     }
 
     private static void Str(Utf8JsonWriter w, string name, string? value)

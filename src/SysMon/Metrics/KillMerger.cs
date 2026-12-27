@@ -24,7 +24,7 @@ internal sealed class KillMerger
     /// <summary>Adds the kill of one line. Returns the whole kill, and whether the line began a new one.</summary>
     public (EarlyOomKill Kill, bool IsNew) Add(EarlyOomKill line)
     {
-        DateTimeOffset? at = Hooks.HookDecider.TryParseAt(line.At, out var t) ? t : null;
+        DateTimeOffset? at = JournalTime.TryParse(line.At, out var t) ? t : null;
         if (at is not null)
         {
             for (var i = _kills.Count - 1; i >= 0; i--)
