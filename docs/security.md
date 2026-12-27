@@ -40,7 +40,8 @@ What the service can and cannot do, how requests are checked, and its limits.
 - **Event history:** `events.jsonl` (always created 0600, whatever the umask, and tightened to 0600 if found wider; in the 0700 state directory) holds status changes, kill identities and host snapshots (names, uids, ids and numbers), never command lines or environments. It is the only file the service writes.
 - **No command lines or environments:** the server never reads `/proc/<pid>/cmdline` or `/proc/<pid>/environ`. A process is identified by `comm`, `status` (`Name`, `PPid`, `Uid`, `VmRSS`) and `cgroup` only (see [Identifying killed processes](tools.md#identifying-killed-processes)). The command line that earlyoom (1.8 and later) writes into its kill log is cut from `recent_log`. It may span several log entries, so short entries that earlyoom logs within a second after a kill are left out too.
 - **Client hooks:** `--hook` is read-only like the service. It runs as the agent user, so it has that user's rights and
-  nothing more; it only talks to the service and writes a small state file per client session under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700).
+  nothing more; it only talks to the service and writes a small state file per client session under `$XDG_RUNTIME_DIR/sysmon-hook/` (0700),
+  or `/tmp/sysmon-hook-<uid>/` if the runtime directory cannot be written. A directory of another user, a symlink or one that others can write is not used.
   It can only add context text or deny a tool call (a heavy shell command at `critical`); it cannot run or change
   anything. The installed hooks take their settings from a root-owned file (`--config`), not from the environment, which a
   project can set. Inside a sandbox whose user namespace has no root (bubblewrap), root's file shows as the overflow uid,

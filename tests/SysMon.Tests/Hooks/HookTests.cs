@@ -860,6 +860,59 @@ public sealed class HookStateTests : IDisposable
         store.Save(new HookState("warn", DateTimeOffset.UnixEpoch, null));
         Assert.Equal(HookState.Empty, store.Load());
     }
+
+    private static readonly HookState Warn = new("warn", DateTimeOffset.UnixEpoch, null);
+
+    private HookStateStore WithFallback(string runtimeDir) =>
+        new(HookClientKind.Claude, runtimeDir, Uid, "s", fallbackDir: Path.Combine(_root, "fallback"));
+
+    [Fact]
+    public void A_runtime_directory_that_cannot_hold_the_state_falls_back()
+    {
+        // A path below a file cannot be created, whoever runs the test.
+        var file = Path.Combine(_root, "file");
+        File.WriteAllText(file, "");
+        WithFallback(file).Save(Warn);
+        Assert.Equal(Warn, WithFallback(file).Load());
+        Assert.Single(Directory.GetFiles(Path.Combine(_root, "fallback")));
+    }
+
+    [Fact]
+    public void A_read_only_state_directory_falls_back()
+    {
+        Assert.SkipWhen(Uid == 0, "root may write into any directory");
+        // Left by a hook outside the sandbox: it exists, but cannot be written from here.
+        var dir = Path.Combine(_root, "sysmon-hook");
+        Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        WithFallback(_root).Save(Warn);
+        Assert.Equal(Warn, WithFallback(_root).Load());
+        Assert.Empty(Directory.GetFiles(dir));
+        Assert.Single(Directory.GetFiles(Path.Combine(_root, "fallback")));
+    }
+
+    [Fact]
+    public void A_writable_or_untrusted_state_directory_does_not_fall_back()
+    {
+        WithFallback(_root).Save(Warn);
+        Assert.Equal(Warn, WithFallback(_root).Load());
+
+        File.SetUnixFileMode(Path.Combine(_root, "sysmon-hook"), (UnixFileMode)Convert.ToInt32("770", 8));
+        WithFallback(_root).Save(Warn);
+        Assert.Equal(HookState.Empty, WithFallback(_root).Load());
+        Assert.False(Directory.Exists(Path.Combine(_root, "fallback")));
+    }
+
+    [Fact]
+    public void An_untrusted_fallback_directory_gives_no_state()
+    {
+        var file = Path.Combine(_root, "file");
+        File.WriteAllText(file, "");
+        var real = Directory.CreateDirectory(Path.Combine(_root, "real"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Directory.CreateSymbolicLink(Path.Combine(_root, "fallback"), real.FullName);
+        WithFallback(file).Save(Warn);
+        Assert.Equal(HookState.Empty, WithFallback(file).Load());
+        Assert.Empty(real.GetFiles());
+    }
 }
 
 public sealed class HookCommandTests : IDisposable

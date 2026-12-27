@@ -17,6 +17,10 @@ or nothing.
   parallel sessions each get the warning and the kill explanation. A subagent of Claude Code (`agent_id`) has its own context and so
   its own file. Without a session id the runs of a client share one file.
   Files untouched for 2 days are removed.
+  If the runtime directory is missing or read-only, as in some agent sandboxes, the files go to `/tmp/sysmon-hook-<uid>/`. A
+  sandbox must keep one of the two writable and the same between hook calls. Otherwise the hook cannot remember what it said:
+  it repeats an unchanged warning before every command, and a kill explanation after every tool call for 2 minutes. Refusals
+  at `critical` do not need the state.
 - `critical`: a shell command that **starts** something heavy is denied with the reasons; any other shell command gets the
   context text. The default covers `make`, `ninja`, `cargo`, `go build/test`, `dotnet build/test/publish`,
   `npm`/`bun ci/install/test/run`, `pnpm`, `yarn`, `pytest`, `tox`, `jest`, `vitest`, `mvn`, `gradle` (also `./mvnw`,
