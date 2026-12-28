@@ -4,9 +4,15 @@ using System.Text.RegularExpressions;
 namespace SysMon.Hooks;
 
 /// <summary>Hook tuning from the environment. Only the named variables are read; nothing is enumerated.</summary>
-public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, int EarlyOomTimeoutMs)
+/// <param name="Heavy">What a critical status refuses. Built on first use, because most hook calls never need it.</param>
+public sealed record HookSettings(Lazy<Regex> Heavy, TimeSpan Repeat, int TimeoutMs, int EarlyOomTimeoutMs)
 {
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(50);
+    /// <summary>
+    /// Wall-clock time for one command. A match takes well below 1 ms, but at critical the machine may be so short of memory that
+    /// the kernel drops pages of the hook while it runs, and each one has to be read from the disk again. A match that runs out of
+    /// time counts as not heavy, so a short limit let heavy commands pass just then.
+    /// </summary>
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
 
     // One shell word; a quoted part may hold spaces.
     private const string Word = @"(?>(?:""(?:[^""\\]|\\[\s\S])*""|'[^']*'|\\[\s\S]|[^\s""'\\])+)";
@@ -86,8 +92,14 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
         + @"|(?:jest|vitest)(?!\s+-v" + Rest + ")"
         + @"|pytest(?!\s+-V" + Rest + ")|tox)" + End + "(?!" + HelpOrVersion + "))";
 
-    /// <summary>The default pattern anchored at the start of a command; the default is only ever matched in command position.</summary>
-    public static readonly Regex AnchoredDefault = new("^(?:" + DefaultHeavy + ")", RegexOptions.CultureInvariant, MatchTimeout);
+    /// <summary>
+    /// The default pattern anchored at the start of a command; the default is only ever matched in command position. Built on
+    /// first use: it is long, and building it takes about half a MiB, which a machine short of memory may not have for the hook.
+    /// </summary>
+    private static readonly Lazy<Regex> AnchoredDefault = new(() => Build("^(?:" + DefaultHeavy + ")"));
+
+    /// <summary>Whether <paramref name="heavy"/> is the built-in pattern. Does not build it only to compare.</summary>
+    public static bool IsDefault(Regex heavy) => AnchoredDefault.IsValueCreated && ReferenceEquals(heavy, AnchoredDefault.Value);
 
     /// <summary>
     /// The deadline for the health call. It is normally 8-24 ms, but under heavy memory pressure the service answered
@@ -105,20 +117,20 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
     {
         var heavy = getenv("SYSMON_HOOK_HEAVY");
         return new HookSettings(
-            CompileHeavy(heavy),
+            new Lazy<Regex>(() => CompileHeavy(heavy)),
             PositiveInt(getenv("SYSMON_HOOK_REPEAT_S"), -1, allowZero: true) is var repeat and >= 0 ? TimeSpan.FromSeconds(repeat) : NoRepeat,
             PositiveInt(getenv("SYSMON_HOOK_TIMEOUT_MS"), DefaultTimeoutMs, allowZero: false),
             PositiveInt(getenv("SYSMON_HOOK_EARLYOOM_TIMEOUT_MS"), DefaultEarlyOomTimeoutMs, allowZero: false));
     }
 
     /// <summary>
-    /// The normal backtracking engine (NonBacktracking adds about 1.1 MB to the AOT binary) with a short match
+    /// The normal backtracking engine (NonBacktracking adds about 1.1 MB to the AOT binary) with a match
     /// timeout; an empty or invalid pattern gives the default. Its option loops start each round at a new
     /// "-" word, so they cannot backtrack exponentially.
     /// </summary>
     public static Regex CompileHeavy(string? pattern)
     {
-        if (!string.IsNullOrWhiteSpace(pattern))
+        if (!string.IsNullOrWhiteSpace(pattern) && pattern != DefaultHeavy)
         {
             try
             {
@@ -129,7 +141,7 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
             }
         }
 
-        return Build(DefaultHeavy);
+        return AnchoredDefault.Value;
     }
 
     private static Regex Build(string pattern) =>
