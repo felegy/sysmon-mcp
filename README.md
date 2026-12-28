@@ -263,7 +263,8 @@ All tools are read-only.
 | `describe` | `tool` | The full explanation of another tool and its fields |
 
 Results are short by default to save context; `detail: true` returns every field. The health report is also available as the resource
-`sysmon://health`. Full field list: [tools guide](docs/tools.md). Rules and thresholds: [health guide](docs/health.md).
+`sysmon://health`. Full field list: [tools guide](docs/tools.md). Rules and thresholds: [health guide](docs/health.md). What stays the
+same in later versions: [compatibility](docs/compatibility.md).
 
 ### Security at a glance
 

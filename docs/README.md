@@ -16,6 +16,7 @@ Start with the [README](../README.md) for installing and connecting an agent.
 - [Tools](tools.md): every tool and field, event history
 - [Security](security.md): what it can and cannot do, limits, checks
 - [Protocol](protocol.md): MCP versions, push, deviations from the specification
+- [Compatibility](compatibility.md): what stays the same, what can change, version numbers
 
 **Working on it**
 
