@@ -91,8 +91,9 @@ public sealed class KillIdentifier(MetricsReader reader, TimeProvider time, Drop
                     if (_map.TryGetValue((kill.Pid, at), out var known)) return known;
             return FromLog(kill);
         }
-        catch (Exception)
+        catch (Exception e)
         {
+            dropped?.Report("kill_lookup", e);
             return KillIdentity.Unknown;
         }
     }

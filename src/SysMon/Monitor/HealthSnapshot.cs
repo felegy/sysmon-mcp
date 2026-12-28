@@ -9,10 +9,6 @@ public sealed record HealthSnapshot(Sample Sample, Assessment Raw, HealthStatus 
     public IReadOnlyList<string> HeldAdvice { get; init; } = [];
 
     /// <summary>
-    /// An IO warning is in effect: the effective (post-hysteresis) status is warn or worse and the raw assessment that
-    /// produced it had an IO reason. During a hysteresis hold after IO calmed down this is false, so it cannot re-arm.
-    /// </summary>
-    /// <summary>
     /// The RAM level in effect: the level of the last raw assessment (breached or band-held), capped by the effective
     /// status, so it ends when the hysteresis lets go.
     /// </summary>
@@ -24,5 +20,9 @@ public sealed record HealthSnapshot(Sample Sample, Assessment Raw, HealthStatus 
     /// <summary>A swap warning (breached or band-held) is in effect.</summary>
     public bool SwapWarnActive => Effective >= HealthStatus.Warn && Raw.SwapWarning;
 
+    /// <summary>
+    /// An IO warning is in effect: the effective (post-hysteresis) status is warn or worse and the raw assessment that
+    /// produced it had an IO reason. During a hysteresis hold after IO calmed down this is false, so it cannot re-arm.
+    /// </summary>
     public bool IoWarnActive => Effective >= HealthStatus.Warn && Raw.IoWarning;
 }

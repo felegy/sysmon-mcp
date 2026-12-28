@@ -87,4 +87,10 @@ logs its first failure, then at most one per hour, so one line can stand for man
 | `top_processes` | the processes in the snapshot of an event |
 | `process_snapshot` | the process list that identifies a victim which is already gone |
 | `kill_identity` | who a process killed by earlyoom was |
+| `kill_lookup` | the same, when a tool or an event asks for it |
+| `kernel_kill_identity` | who a process killed by the kernel was, and the memory limit of its cgroup |
 | `earlyoom_kill`, `kernel_kill` | the rest of the work for a new kill |
+
+`monitor error` (`warn`; `error`) means that a sample could not be taken or judged, or that its result could not be passed on.
+The service goes on with the next sample. Each type of error is logged once, then at most once per hour. With
+`SYSMON_LOG_LEVEL=debug` every failure is logged with its text (`monitor error text`), which may hold a path or data.
