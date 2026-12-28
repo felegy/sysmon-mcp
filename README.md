@@ -10,6 +10,7 @@
 [![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
 [![Release](docs/badges/release.svg)](https://github.com/felegy/sysmon-mcp/releases)
 [![License: MIT](docs/badges/license.svg)](LICENSE)
+
 ---
 
 <!-- DEMO: after recording, replace CAST_ID and remove these comment marks.
