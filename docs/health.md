@@ -60,8 +60,8 @@ calmer when RAM available is at least the threshold plus `ram_band` (2 pp); like
 effect, RAM must reach that limit plus the band (42%) before low swap stops counting. From there on neither band holds the
 swap warning. Inside the band the raw status stays honest (`ok` or `warn`) and a note says so, but the status is held
 and the calm count does not advance. This stops flapping around a threshold (measured in a sandbox: 19.9% warn, 21.0% ok for one second,
-then warn again, which gave the hook's warn context twice). A band of 0 restores the old behaviour. The band never starts a warning and no
-other rule has one.
+then warn again, which gave the hook's warn context twice). A band of 0 restores the old behaviour. The band never starts a warning. Watched
+cgroups have a band of their own, `slice_band` (see [Watching the agent slice](#watching-the-agent-slice)); no other rule has one.
 
 **CPU pressure.** Host CPU PSI `some avg10` >= 50 (`cpu_note`) adds a note to `notes` and never changes the status, for
 example `CPU PSI some avg10=84.0 (>= 50): runnable tasks are waiting for CPU`. By default CPU is **a note only**. If you opt in

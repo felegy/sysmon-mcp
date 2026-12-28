@@ -102,6 +102,24 @@ public sealed class DroppedErrorsTests
         Assert.Equal(["process_snapshot ArgumentNullException", "kill_identity ArgumentNullException"], Logged());
     }
 
+    [Fact]
+    public void Kill_lookup()
+    {
+        var identifier = new KillIdentifier(_brokenReader, _time, _dropped);
+        Assert.Equal(KillIdentity.Unknown, identifier.Resolve(Kill with { Uid = 1000 })); // the user name cannot be read
+        Assert.Equal(["kill_lookup ArgumentNullException"], Logged());
+    }
+
+    [Fact]
+    public void Kernel_kill_identity()
+    {
+        var kill = new KernelOomKill("2026-12-13T07:10:00+0000", 123, "foo", "global", null, "/user.slice", 1002, 1025, -900);
+        var described = new KernelKillDescriber(_brokenReader, dropped: _dropped).Describe(kill);
+        Assert.Null(described.Identity);
+        Assert.Equal(kill.Pid, described.Pid);
+        Assert.Equal(["kernel_kill_identity ArgumentNullException"], Logged());
+    }
+
     private static readonly EarlyOomKill Kill = new("2026-01-01T00:00:00+0000", "SIGTERM", 5, "x", null);
 
     private sealed class BrokenTime : TimeProvider
@@ -204,6 +222,21 @@ public sealed class DroppedErrorsTests
         }
     }
 
+    [Theory]
+    [InlineData(LogLevel.Info, 0)]
+    [InlineData(LogLevel.Debug, 3)]
+    public void A_monitor_that_fails_at_every_sample_gets_one_line_and_its_text_only_at_debug(LogLevel level, int texts)
+    {
+        var (config, _) = SysMonConfig.Load([], _ => null);
+        var output = new StringWriter();
+        using var host = new ServerHost(config!, new Log(output, level), procRoot: null!, journalStarter: () => null);
+        for (var i = 0; i < 3; i++) host.Monitor.Tick();
+
+        var lines = output.ToString().Split('\n');
+        Assert.EndsWith("level=warn msg=\"monitor error\" error=ArgumentNullException", Assert.Single(lines, l => l.Contains("level=warn", StringComparison.Ordinal)));
+        Assert.Equal(texts, lines.Count(l => l.Contains("level=debug msg=\"monitor error text\" error=ArgumentNullException text=", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task The_service_writes_a_warn_line_and_goes_on()
     {
@@ -221,6 +254,7 @@ public sealed class DroppedErrorsTests
         var lines = output.ToString().Split('\n').Where(l => l.Contains("error dropped", StringComparison.Ordinal)).Select(l => l[l.IndexOf("level", StringComparison.Ordinal)..]);
         Assert.Equal( // two kills, one line per place
             ["level=warn msg=\"error dropped\" place=kill_identity error=ArgumentNullException",
+             "level=warn msg=\"error dropped\" place=kill_lookup error=ArgumentNullException",
              "level=warn msg=\"error dropped\" place=top_processes error=ArgumentNullException"], lines);
     }
 }

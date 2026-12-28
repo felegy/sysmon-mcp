@@ -48,10 +48,16 @@ public sealed class ServerHost : IDisposable
             (place, error) => log.Warn("error dropped", ("place", place), ("error", error)));
         var identifier = new KillIdentifier(reader, TimeProvider.System, dropped);
         var limits = new CgroupLimitCache();
-        var describer = new KernelKillDescriber(reader, limits);
+        var describer = new KernelKillDescriber(reader, limits, dropped);
         _events = new EventStore(config.StateDir, TimeProvider.System, (msg, detail) => log.Warn(msg, ("detail", detail)));
+        // The type of the error is the place here, so a failure of another kind is logged at once.
+        var monitorErrors = new DroppedErrors(TimeProvider.System, (_, error) => log.Warn("monitor error", ("error", error)));
         Monitor = new HealthMonitor(sampler.Take, config.Thresholds, peaks, TimeProvider.System,
-            onError: ex => log.Warn("monitor error", ("error", ex.Message)),
+            onError: ex =>
+            {
+                monitorErrors.Report(ex.GetType().Name, ex);
+                log.Debug("monitor error text", ("error", ex.GetType().Name), ("text", ex.Message));
+            },
             containers: new ContainerWatcher(reader, interval, peaks.Containers, limits, dropped),
             killIdentifier: identifier);
         EventRecorder? recorder = null; // assigned below; the follower only calls back after Start()

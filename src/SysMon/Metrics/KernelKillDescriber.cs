@@ -8,7 +8,7 @@ namespace SysMon.Metrics;
 /// that hit it is read live while that cgroup exists, else taken from <see cref="CgroupLimitCache"/>. Results are kept for
 /// the last <see cref="Capacity"/> kills so the limit seen when a kill was new is not lost when the cgroup goes. Thread-safe; never throws.
 /// </summary>
-public sealed class KernelKillDescriber(MetricsReader reader, CgroupLimitCache? limits = null)
+public sealed class KernelKillDescriber(MetricsReader reader, CgroupLimitCache? limits = null, DroppedErrors? dropped = null)
 {
     public const int Capacity = 100;
 
@@ -59,8 +59,9 @@ public sealed class KernelKillDescriber(MetricsReader reader, CgroupLimitCache? 
             return new EarlyOomKill(kill.At, "SIGKILL", kill.Pid, kill.Name, kill.RssMib, kill.Uid, identity,
                 EarlyOomKill.KernelKiller, kill.Constraint, kill.Memcg, maxMib, kill.OomScoreAdj);
         }
-        catch (Exception)
+        catch (Exception e)
         {
+            dropped?.Report("kernel_kill_identity", e);
             return new EarlyOomKill(kill.At, "SIGKILL", kill.Pid, kill.Name, kill.RssMib, kill.Uid, null, EarlyOomKill.KernelKiller,
                 kill.Constraint, kill.Memcg, null, kill.OomScoreAdj);
         }
