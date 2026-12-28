@@ -406,12 +406,17 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
             if (!found && method == "initialize") found = pp.TryGetProperty("clientInfo", out info);
             if (found && info.ValueKind == JsonValueKind.Object)
             {
-                name = Str(info, "name");
-                clientVersion = Str(info, "version");
+                name = Cut(Str(info, "name"));
+                clientVersion = Cut(Str(info, "version"));
             }
         }
         return new RequestLog(era, version, method, name, clientVersion, errorCode);
     }
+
+    // An open stream keeps these texts, and a request may be 1 MB long. The log shows 200 characters; one more lets it mark the cut.
+    private const int MaxClientLength = 201;
+
+    private static string? Cut(string? text) => text is { Length: > MaxClientLength } ? text[..MaxClientLength] : text;
 
     private static string? Str(JsonElement obj, string key) =>
         obj.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

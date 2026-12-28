@@ -27,6 +27,7 @@ What the service can and cannot do, how requests are checked, and its limits.
   | Concurrent connections | 64; then the oldest connection that has sent no complete request, or was refused, is dropped. If all are being served, the new one waits up to 250 ms for a place and then gets 503 with `Retry-After: 1`; if all are open streams, it gets 503 at once |
   | Request body bytes held at once | 8 MiB across all connections (bodies up to 16 KiB do not count), in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
   | Request id | 256 bytes as sent, with quotes and escapes (`-32600` above), because a subscription keeps it |
+  | Client name and version | cut to the 200 characters that the log shows, because an open stream keeps them |
   | Push subscribers | 32, each with a queue of 16 messages (overflow drops the subscriber) |
   | Stdio line | 1 MiB; a longer line is skipped with an error response |
   | SSE keepalive | every 15 s |
