@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using SysMon.Hosting;
 using SysMon.Monitor;
 using SysMon.Protocol;
 using SysMon.Protocol.Tools;
@@ -540,6 +541,20 @@ public sealed class McpServerTests : IDisposable
         var body = ModernBody("tools/list", clientInfo: "{\"name\":\"copilot\",\"version\":\"1.2.3\"}");
         var log = _rig.Send(body, ModernHttp("tools/list")).Log;
         Assert.Equal(new RequestLog(Era.Modern, M, "tools/list", "copilot", "1.2.3", null), log);
+    }
+
+    [Fact]
+    public void A_long_client_name_is_cut_because_an_open_stream_keeps_it()
+    {
+        var info = $$"""{"name":"{{new string('n', 5000)}}","version":"{{new string('v', 5000)}}"}""";
+        var log = _rig.Send(ModernBody("tools/list", clientInfo: info), ModernHttp("tools/list")).Log;
+        Assert.Equal(201, log.ClientName!.Length);
+        Assert.Equal(201, log.ClientVersion!.Length);
+
+        // The log line still marks the cut, also without a version behind the name.
+        var text = new StringWriter();
+        new Log(text, LogLevel.Info).Request("tcp", "POST", "/mcp", null, log with { ClientVersion = null }, 200, TimeSpan.Zero);
+        Assert.Contains($" client={new string('n', 200)}... ", text.ToString());
     }
 
     [Fact]
