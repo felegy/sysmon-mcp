@@ -29,6 +29,7 @@ flowchart LR
   S -->|health| H["client hooks"]
   H -->|"warn, deny, explain a kill"| A
 ```
+[![Architecture diagram of felegy/sysmon-mcp](https://gitdiagram.com/felegy/sysmon-mcp/diagram.png)](https://gitdiagram.com/felegy/sysmon-mcp?utm_source=readme&utm_medium=picture)
 
 | Status | When (defaults) | What the agent should do |
 |---|---|---|
