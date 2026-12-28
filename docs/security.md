@@ -24,7 +24,7 @@ What the service can and cannot do, how requests are checked, and its limits.
   | Request headers | 16 KiB (431 above) |
   | Header deadline | 10 s for the whole header block (408), so trickling bytes does not hold a connection |
   | Body deadline / write timeout | 10 s / 5 s |
-  | Concurrent connections | 64; then the oldest connection that has sent no complete request, or was refused, is dropped. If all are being served, the new one waits up to 250 ms for a place and then gets 503 with `Retry-After: 1`; if all are open streams, it gets 503 at once |
+  | Concurrent connections | 512, of which at most 32 are open streams; then the oldest connection that has sent no complete request, or was refused, is dropped. If all are being served, the new one waits up to 250 ms for a place and then gets 503 with `Retry-After: 1`. Up to 512 more connections (at most `net.core.somaxconn`) wait in the kernel |
   | Request body bytes held at once | 8 MiB across all connections (bodies up to 16 KiB do not count), in buffers rented from a private pool; a request that does not fit gets 503 with `Retry-After: 1` |
   | Request id | 256 bytes as sent, with quotes and escapes (`-32600` above), because a subscription keeps it |
   | Client name and version | cut to the 200 characters that the log shows, because an open stream keeps them |

@@ -25,7 +25,11 @@ public sealed record HttpServerOptions
     /// <summary>How long shutdown waits for SSE streams to write their endings.</summary>
     public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(2);
 
-    public int MaxConnections { get; init; } = 64;
+    /// <summary>
+    /// Enough for a burst: when clients connect faster than the server reads their requests, it must not drop them for new ones.
+    /// A connection that has sent nothing costs about 20 KiB, and <see cref="MaxBodyBytesInFlight"/> limits the large bodies.
+    /// </summary>
+    public int MaxConnections { get; init; } = 512;
 
     /// <summary>At the connection limit: how long a new connection waits for a place before it gets 503.</summary>
     public TimeSpan EvictionWait { get; init; } = TimeSpan.FromMilliseconds(250);
@@ -36,7 +40,11 @@ public sealed record HttpServerOptions
     /// </summary>
     public long MaxBodyBytesInFlight { get; init; } = 8 * 1024 * 1024;
 
-    public int Backlog { get; init; } = 64;
+    /// <summary>
+    /// Connections that the kernel keeps until the server accepts them. When it is full, a TCP client tries again only after a
+    /// second, which is all the time a hook has, and a hook on a Unix socket fails at once.
+    /// </summary>
+    public int Backlog { get; init; } = 512;
 }
 
 /// <summary>

@@ -179,8 +179,9 @@ The agent had about **30 s between the `critical` push and the first kill**. Min
 reached 0%. The kernel OOM killer never ran (`oom_kill 0`). The service stayed up (`NRestarts=0`) and answered every
 health sample; under pressure the sampling interval stretched from 1 s to 1 to 1.8 s.
 
-`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. This is the
-worst load a local client can create within the per-request limits (64 connections x 1 MB).
+`MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. This was the
+worst load a local client can create within the per-request limits while the server took 64 connections (64 x 1 MB).
+It takes 512 now; the last two rows were measured with that, in a cgroup limited to 128 MiB and without swap.
 
 | Server version and setting | Result |
 |---|---|
@@ -190,6 +191,8 @@ worst load a local client can create within the per-request limits (64 connectio
 | 8 MiB body budget, `MemoryMax=64M` | 4781 answered, 104 got 503; peak still about 61 MB (anonymous memory: 1 MB arrays piling up on the large object heap), 10.5 MB swap peak |
 | 8 MiB body budget + pooled body buffers (current), `MemoryMax=64M` | 4769 answered, 86 got 503; peak **19 MB**, cap never reached, no swap; `health` answers in 10 to 40 ms during the load |
 | current, 64 connections that announce 1 MB and never send it | no memory growth (peak 19 MB) |
+| 512 connections allowed: 500 clients posting 1 MB bodies for 30 s | all 26942 requests answered; peak 31 MiB |
+| 512 connections allowed: 500 that send nothing, or half of an announced 1 MB body | peak 21 MiB, or 38 MiB |
 
 Do not add `MemorySwapMax=0`: if the cap is ever reached, it turns swapping into a restart loop.
 
