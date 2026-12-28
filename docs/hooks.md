@@ -30,7 +30,8 @@ or nothing.
     `clean` (also `distclean` and the like) or `help`, dry runs (`make -n`, `ninja -n`), `cmake --build x --target clean`, `gradle --stop`,
     `cargo clean/fmt/tree/metadata/...`, `cargo --list`, `pnpm store prune`, `pnpm`/`yarn list/why/outdated/...`, `yarn cache clean`, and
     any of the commands with only `--help` after the subcommand (`docker run --help`). `make clean all` is denied. So is a script of
-    `pnpm`, `yarn` or `bun` with `--help` (`yarn test --help`), because it starts and gets the flag itself.
+    `pnpm`, `yarn` or `bun` with `--help` (`yarn test --help`), because it starts and gets the flag itself, and
+    `dotnet test --help`, because it can build the tests first to ask them for their options.
   - **Containers:** of `docker`, `podman`, `nerdctl`, `buildah` and `compose` only the subcommands that start, build or fetch
     something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, `service create`, ...). `ps`, `logs`,
     `stats`, `stop`, `kill`, `rm`, `prune` and `compose down` always pass: at `critical` they are how an agent finds and stops

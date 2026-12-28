@@ -67,13 +67,14 @@ public sealed record HookSettings(Regex Heavy, TimeSpan Repeat, int TimeoutMs, i
         + @"\s+(?:up|run|build|create|start|restart|unpause|exec|pull|push|watch|scale)"
         + @"|buildah" + Options + @"\s+(?:build|bud|run|from|pull|push|commit)"
         + @"|go" + Options + @"\s+(?:build|test|run|install)"
-        + @"|dotnet" + Options + @"\s+(?:build|test|publish|run|restore|pack)"
+        + @"|dotnet" + Options + @"\s+(?:build|publish|run|restore|pack)"
         + @"|(?:npm|bun)" + Options
         + @"\s+(?:ci|clean-install|install|i|add|install-test|it|install-ci-test|cit|test|tst|t|run|run-script|start|restart|rebuild|update|build)"
         + @"|playwright" + Options + @"\s+test"
         + @"|cmake\s+--build(?!" + AnyWords + @"(?:--target|-t)\s+clean" + Rest + ")"
         + ")" + End + "(?!" + Help + ")"
         + @"|bun" + Options + @"\s+(?:start|restart)" + End // scripts, which get the flag themselves
+        + @"|dotnet" + Options + @"\s+test" + End // with Microsoft.Testing.Platform it builds first, to ask the tests for their options
         + @"|(?:python[0-9.]*" + Options + @"\s+-m\s+(?:pytest(?!\s+-V" + Rest + ")|tox|build|unittest)"
         + @"|ctest(?!" + AnyWords + "(?:-N|--show-only)" + End + ")"
         + @"|make(?!" + LightGoals + "|" + AnyWords + "(?:-n|--dry-run|--just-print|--recon|-q|--question)" + End + @"|\s+-v" + Rest + ")"

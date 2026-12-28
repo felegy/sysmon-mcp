@@ -342,10 +342,13 @@ public class HookHeavyTests
     [InlineData("npm ci -V", true)]
     [InlineData("dotnet run -V", true)]
     [InlineData("dotnet run --version", true)]
+    [InlineData("dotnet test --help", true)] // builds first with Microsoft.Testing.Platform
+    [InlineData("dotnet test -h", true)]
     [InlineData("bun test --version", true)]
     [InlineData("bun start --help", true)]
     [InlineData("pnpm test --help", true)]
     [InlineData("pnpm --filter web build -h", true)]
+    [InlineData("pnpm exec --help", true)] // looks for a program named --help
     [InlineData("yarn test --help", true)]
     [InlineData("yarn build --version", true)]
     [InlineData("yarn workspace web test -h", true)]
@@ -360,6 +363,8 @@ public class HookHeavyTests
     [InlineData("yarn install --help", false)]
     [InlineData("yarn workspace web add --help", false)]
     [InlineData("pnpm add -h 2>&1", false)]
+    [InlineData("dotnet run --help", false)]
+    [InlineData("dotnet build -h", false)]
     public void A_help_or_version_flag_passes_only_where_the_tool_answers_it(string command, bool heavy) =>
         Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
 
