@@ -151,11 +151,12 @@ internal sealed class HttpHarness : IAsyncDisposable
     private readonly string? _dir;
     private readonly CancellationTokenSource _stop = new();
     private readonly TextWriter _logSync;
+    private readonly HeldLog _heldLog;
 
     private HttpHarness(TestRig rig, bool unix, string? token, HttpServerOptions? options, int socketMode)
     {
         Rig = rig;
-        LogOut = new StringWriter();
+        LogOut = _heldLog = new HeldLog();
         // Server threads write through a synchronized wrapper (it locks on itself), so LogText reads under the same lock.
         _logSync = TextWriter.Synchronized(LogOut);
         Log = new Log(_logSync, LogLevel.Debug);
@@ -221,6 +222,34 @@ internal sealed class HttpHarness : IAsyncDisposable
     /// </summary>
     public IDisposable HoldLog() => new LogHold(_logSync);
 
+    /// <summary>
+    /// Makes the log wait in front of a line with <paramref name="text"/> until the result is disposed. A dropped connection logs
+    /// "connection ended" before it gives its place back.
+    /// </summary>
+    public IDisposable HoldLogAt(string text) => _heldLog.HoldAt(text);
+
+    private sealed class HeldLog : StringWriter
+    {
+        private volatile Hold? _hold;
+
+        public IDisposable HoldAt(string text) => _hold = new Hold(text);
+
+        public override void Write(string? value)
+        {
+            if (_hold is { } hold && value!.Contains(hold.Text, StringComparison.Ordinal)) hold.Released.Wait();
+            base.Write(value);
+        }
+
+        private sealed class Hold(string text) : IDisposable
+        {
+            public string Text => text;
+
+            public ManualResetEventSlim Released { get; } = new();
+
+            public void Dispose() => Released.Set();
+        }
+    }
+
     private sealed class LogHold : IDisposable
     {
         private readonly ManualResetEventSlim _release = new();
@@ -261,15 +290,18 @@ internal sealed class HttpHarness : IAsyncDisposable
 
     public EndPoint Endpoint => SocketPath is not null ? new UnixDomainSocketEndPoint(SocketPath) : Server.LocalEndPoint!;
 
+    /// <param name="accept">False: the server listens, so clients can connect, but it accepts nobody before <see cref="Accept"/>.</param>
     public static HttpHarness Start(
         bool unix, TestRig? rig = null, string? token = null, HttpServerOptions? options = null,
-        int socketMode = 0x1B0 /* 0660 */)
+        int socketMode = 0x1B0 /* 0660 */, bool accept = true)
     {
         var h = new HttpHarness(rig ?? new TestRig(calmRoot: true), unix, token, options, socketMode);
         h.Server.Start();
-        h.Run = h.Server.RunAsync(h._stop.Token);
+        if (accept) h.Accept();
         return h;
     }
+
+    public void Accept() => Run = Server.RunAsync(_stop.Token);
 
     public Task<RawClient> ConnectAsync() => RawClient.ConnectAsync(Endpoint);
 
@@ -732,6 +764,55 @@ public class McpHttpServerTests
     {
         await c.SendAsync(RawClient.Request("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
         await c.ReadUntilAsync(status);
+    }
+
+    [Theory]
+    [MemberData(nameof(Transports))]
+    public async Task A_burst_of_clients_that_connect_first_and_ask_later_is_answered(bool unix)
+    {
+        await using var h = HttpHarness.Start(unix, options: Patient, accept: false);
+        var clients = new List<RawClient>();
+        try
+        {
+            // All of them fit into the queue of the kernel, and then all of them can be connected without a request.
+            for (var i = 0; i < 200; i++)
+                clients.Add(await h.ConnectAsync().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            h.Accept();
+            foreach (var c in clients) await c.SendAsync(RawClient.Request("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
+            foreach (var c in clients) Assert.Equal(200, (await c.ReadResponseAsync()).Status);
+        }
+        finally
+        {
+            foreach (var c in clients) c.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task The_kernel_keeps_little_of_a_request_that_was_not_read_yet()
+    {
+        // The buffers count against the memory limit of the service: 256 connections x 64 KiB (Linux doubles the value) = 16 MiB.
+        await using var h = HttpHarness.Start(false);
+        Assert.InRange(h.Server.ListenerReceiveBufferBytes, 1, 64 * 1024);
+        Assert.Equal(256, new HttpServerOptions().MaxConnections);
+    }
+
+    [Fact]
+    public async Task A_new_connection_takes_the_place_of_one_other_only()
+    {
+        await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 3 });
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        using var c = await h.ConnectAsync();
+        Task<RawResponse> fourth;
+        using (h.HoldLogAt("connection ended"))
+        {
+            fourth = h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            await Task.Delay(100, TestContext.Current.CancellationToken); // the place is not free yet, and the accept loop looks again and again
+        }
+
+        Assert.Equal(200, (await fourth).Status);
+        await AskAsync(b, "200 OK"); // only the oldest one had to go
+        await AskAsync(c, "200 OK");
     }
 
     [Fact]

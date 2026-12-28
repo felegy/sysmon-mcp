@@ -463,6 +463,22 @@ public class HookHeavyTests
         Assert.False(HookDecider.IsHeavy(HookSettings.CompileHeavy("^(a+)+$"), new string('a', 60) + "!"));
     }
 
+    [Fact]
+    public void A_command_gets_a_second_because_a_hook_short_of_memory_is_slow()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1), HookSettings.CompileHeavy(null).MatchTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(1), HookSettings.CompileHeavy("zip").MatchTimeout);
+    }
+
+    [Fact]
+    public void The_default_pattern_is_built_once()
+    {
+        var pattern = HookSettings.CompileHeavy(null);
+        foreach (var text in new[] { null, " ", "([unclosed", HookSettings.DefaultHeavy }) Assert.Same(pattern, HookSettings.CompileHeavy(text));
+        Assert.True(HookSettings.IsDefault(pattern));
+        Assert.False(HookSettings.IsDefault(HookSettings.CompileHeavy("zip")));
+    }
+
     [Theory]
     [InlineData(HookClientKind.Claude, "Bash", true)]
     [InlineData(HookClientKind.Claude, "bash", false)]
@@ -562,6 +578,22 @@ public class HookDeciderTests
     private static HookDecision D(HookClientKind c, HookEvent e, HookInput i, HookHealth? h, HookState? st = null,
         DateTimeOffset? now = null, IReadOnlyList<EarlyOomKill>? kills = null) =>
         HookDecider.Decide(c, e, i, h, kills, st ?? HookState.Empty, now ?? T0, S);
+
+    [Fact]
+    public void The_pattern_is_built_only_when_a_command_has_to_be_judged()
+    {
+        var settings = HookSettings.Load(_ => null);
+        void Run(HookEvent evt, HookInput input, HookHealth health) =>
+            HookDecider.Decide(HookClientKind.Claude, evt, input, health, null, HookState.Empty, T0, settings);
+        Run(HookEvent.PreToolUse, Docker, Ok);
+        Run(HookEvent.PreToolUse, Docker, Warn);
+        Run(HookEvent.PostToolUse, Docker, Crit);
+        Run(HookEvent.PreToolUse, Docker with { ToolName = "Read" }, Crit);
+        Assert.False(settings.Heavy.IsValueCreated);
+
+        Run(HookEvent.PreToolUse, Docker, Crit);
+        Assert.True(settings.Heavy.IsValueCreated);
+    }
 
     [Fact]
     public void Ok_is_silent()

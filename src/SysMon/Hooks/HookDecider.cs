@@ -45,10 +45,9 @@ public static class HookDecider
         if (command.Length > MaxMatchChars) command = command[..MaxMatchChars];
         try
         {
-            var isDefault = heavy.ToString() == HookSettings.DefaultHeavy;
-            var matcher = isDefault ? HookSettings.AnchoredDefault : heavy;
+            var isDefault = HookSettings.IsDefault(heavy);
             foreach (var segment in ShellCommandSegments.Commands(command))
-                if (matcher.IsMatch(isDefault ? ShellCommandSegments.ProgramBasename(segment) : segment)) return true;
+                if (heavy.IsMatch(isDefault ? ShellCommandSegments.ProgramBasename(segment) : segment)) return true;
             return false;
         }
         catch (RegexMatchTimeoutException)
@@ -83,7 +82,7 @@ public static class HookDecider
         if (health is { Status: "warn" or "critical" })
         {
             var critical = health.Status == "critical";
-            if (critical && evt == HookEvent.PreToolUse && IsShellTool(client, input.ToolName) && IsHeavy(settings.Heavy, input.Command))
+            if (critical && evt == HookEvent.PreToolUse && IsShellTool(client, input.ToolName) && IsHeavy(settings.Heavy.Value, input.Command))
             {
                 // Never throttled, and the throttle fields are left alone: the denial is not "context already given".
                 return new HookDecision(new HookOutput(true, Clip(DenyText(health))), state with { LastNonOkAt = now });

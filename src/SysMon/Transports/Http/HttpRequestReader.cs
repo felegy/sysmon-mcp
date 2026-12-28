@@ -14,7 +14,7 @@ namespace SysMon.Transports.Http;
 public sealed class HttpRequestReader(Stream stream, HttpReaderOptions options, ByteBudget? budget = null)
 {
     /// <summary>
-    /// A body up to this size is not taken from the budget (at the connection limit that is 1 MiB in all), so slow, large
+    /// A body up to this size is not taken from the budget (at the connection limit that is 4 MiB in all), so slow, large
     /// bodies cannot keep ordinary requests out.
     /// </summary>
     public const int FreeBodyBytes = 16 * 1024;

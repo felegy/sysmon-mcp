@@ -50,6 +50,9 @@ or nothing.
   - `command -v docker` and a program with only `--version` or `--help` are lookups and pass. `-V` counts as a lookup only for `cargo` and
     `pytest`: `ctest -V` and `docker compose up -V` start work. `bash -c '...'` is looked into. It is a
     heuristic lexer, not a shell: it never throws and only the first 8 KiB are examined.
+  - Judging a command normally takes less than 1 ms. A hook that is itself short of memory is much slower, because its pages are read
+    from the disk again while it runs, so the limit is 1 s; after that the command passes. With the 50 ms of 0.11.5, a hook that had
+    only 8.25 MiB let `npm test` pass at `critical` in 103 of 360 calls (slow test disk).
 - After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
   and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal (about 0.4 s
   before v0.3.3, from the follower's memory since), so the post hook calls it **only when it can matter**. `health`

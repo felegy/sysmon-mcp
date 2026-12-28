@@ -4,9 +4,14 @@
 
 **Let your AI coding agents see the machine before it kills their work.**
 
+**[Install](#install)** · **[Configure](#configure)** · **[Use](#use)** · **[Tools](#tools)** · **[Development](#development)** ·
+**[Documentation](docs/README.md)**
+
 [![CI](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/felegy/sysmon-mcp/actions/workflows/ci.yml)
 [![Release](docs/badges/release.svg)](https://github.com/felegy/sysmon-mcp/releases)
 [![License: MIT](docs/badges/license.svg)](LICENSE)
+
+---
 
 <!-- DEMO: after recording, replace CAST_ID and remove these comment marks.
 [![asciicast](https://asciinema.org/a/CAST_ID.svg)](https://asciinema.org/a/CAST_ID)
@@ -43,11 +48,6 @@ What an agent gets for `docker run` on a machine that is almost full:
 sysmon: host health is critical, so this heavy command is refused: RAM available 8.1% (< 10%);
 reduce parallel containers/jobs. Stop starting new work; wait until health is ok.
 ```
-
-**[Install](#install)** · **[Configure](#configure)** · **[Use](#use)** · **[Tools](#tools)** · **[Development](#development)** ·
-**[Documentation](docs/README.md)**
-
----
 
 ## Install
 

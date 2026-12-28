@@ -235,6 +235,15 @@ public class MountInfoParserTests
     }
 
     [Fact]
+    public void A_disk_can_be_critical_because_of_a_mount_point_that_is_not_shown()
+    {
+        // The disk that is shown as /usr/local is mounted at /home, /var/lib/docker and /var/log too.
+        var critical = MountPatterns.Parse("SYSMON_DISK_CRITICAL", "/var/lib/docker", MountPatterns.None).Value;
+        var disks = new DiskReader(new ProcFs(Path.Combine(Fixture.Dir, "root")), new FakeFsStats(Big), critical: critical).Read();
+        Assert.Equal(["/usr/local"], disks.Where(d => d.CanBeCritical).Select(d => d.MountPoint));
+    }
+
+    [Fact]
     public void Reader_handles_zero_blocks_zero_inodes_and_errors()
     {
         var fake = new FakeFsStats(p => p switch
