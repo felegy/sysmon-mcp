@@ -215,6 +215,40 @@ internal sealed class HttpHarness : IAsyncDisposable
         Assert.Contains(text, LogText());
     }
 
+    /// <summary>
+    /// Makes every log write wait until the result is disposed. A connection logs its request after the answer and before it
+    /// gives its place back, so this holds it exactly there.
+    /// </summary>
+    public IDisposable HoldLog() => new LogHold(_logSync);
+
+    private sealed class LogHold : IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new();
+        private readonly Thread _thread;
+
+        public LogHold(object gate)
+        {
+            // A thread of its own: a lock belongs to a thread, and an async test changes threads.
+            using var held = new ManualResetEventSlim();
+            _thread = new Thread(() =>
+            {
+                lock (gate)
+                {
+                    held.Set();
+                    _release.Wait();
+                }
+            }) { IsBackground = true };
+            _thread.Start();
+            held.Wait();
+        }
+
+        public void Dispose()
+        {
+            _release.Set();
+            _thread.Join();
+        }
+    }
+
     public Log Log { get; }
 
     public SubscriberHub Hub { get; }
@@ -253,6 +287,17 @@ internal sealed class HttpHarness : IAsyncDisposable
         while (Server.BodyBytesInFlight != bytes)
         {
             Assert.True(DateTime.UtcNow < until, $"body bytes in flight stayed {Server.BodyBytesInFlight}, expected {bytes}");
+            await Task.Delay(5, TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>Waits (up to 30 s) until no connection holds a place.</summary>
+    public async Task WaitForNoConnectionsAsync()
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (Server.PlacesInUse != 0)
+        {
+            Assert.True(DateTime.UtcNow < until, $"{Server.PlacesInUse} connections still hold a place");
             await Task.Delay(5, TestContext.Current.CancellationToken);
         }
     }
@@ -313,6 +358,7 @@ public class McpHttpServerTests
         BodyTimeout = TimeSpan.FromSeconds(30),
         WriteTimeout = TimeSpan.FromSeconds(10),
         DrainTimeout = TimeSpan.FromSeconds(10),
+        EvictionWait = TimeSpan.FromSeconds(30),
     };
     private static readonly string Discover = TestRig.ModernBody("server/discover");
 
@@ -588,6 +634,8 @@ public class McpHttpServerTests
         await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 2 });
         for (var i = 0; i < 5; i++)
         {
+            // Connections of the round before that still hold a place would make the server drop a or b before they are refused.
+            await h.WaitForNoConnectionsAsync();
             using var a = await h.ConnectAsync();
             using var b = await h.ConnectAsync();
             foreach (var c in new[] { a, b })
@@ -600,6 +648,90 @@ public class McpHttpServerTests
         }
 
         await h.WaitForLogAsync("msg=\"connection dropped\"");
+    }
+
+    [Fact]
+    public async Task Answered_connections_that_are_still_closing_make_room_for_requests()
+    {
+        await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 2 });
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        Task<RawResponse> third;
+        using (h.HoldLog())
+        {
+            foreach (var c in new[] { a, b }) await AskAsync(c, "200 OK");
+            third = h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            await Task.Delay(100, TestContext.Current.CancellationToken); // the accept loop finds no place and nothing to drop
+        }
+
+        Assert.Equal(200, (await third).Status);
+    }
+
+    [Fact]
+    public async Task Connections_refused_a_moment_ago_make_room_for_requests()
+    {
+        await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 2 });
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        Task<RawResponse> third;
+        using (h.HoldLog())
+        {
+            foreach (var c in new[] { a, b })
+            {
+                await c.SendAsync("BAD\r\n\r\n");
+                await c.ReadUntilAsync("400");
+            }
+
+            third = h.SendAsync("POST", "/mcp", Discover, HttpHarness.Modern("server/discover"));
+            await Task.Delay(100, TestContext.Current.CancellationToken); // refused, but not yet on the list of those to drop
+        }
+
+        Assert.Equal(200, (await third).Status);
+        await h.WaitForLogAsync("msg=\"connection dropped\"");
+    }
+
+    [Fact]
+    public async Task A_request_gets_503_when_no_place_becomes_free_in_time()
+    {
+        var options = Patient with { MaxConnections = 2, EvictionWait = TimeSpan.FromMilliseconds(50) };
+        await using var h = HttpHarness.Start(false, options: options);
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        using (h.HoldLog())
+        {
+            foreach (var c in new[] { a, b }) await AskAsync(c, "200 OK");
+            using var third = await h.ConnectAsync();
+            await AskAsync(third, "503 Service Unavailable");
+        }
+    }
+
+    [Fact]
+    public async Task Waiting_for_a_place_ends_at_shutdown()
+    {
+        var options = Patient with { MaxConnections = 2, EvictionWait = TimeSpan.FromMinutes(5) };
+        await using var h = HttpHarness.Start(false, options: options);
+        using var a = await h.ConnectAsync();
+        using var b = await h.ConnectAsync();
+        Task stopped;
+        using (h.HoldLog())
+        {
+            foreach (var c in new[] { a, b }) await AskAsync(c, "200 OK");
+            using var third = await h.ConnectAsync();
+            var refused = AskAsync(third, "503 Service Unavailable");
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+            Assert.False(refused.IsCompleted);
+            stopped = h.StopAsync();
+            await refused;
+        }
+
+        await stopped;
+    }
+
+    /// <summary>Sends a request and waits for the start of the answer, not for the end of the connection.</summary>
+    private static async Task AskAsync(RawClient c, string status)
+    {
+        await c.SendAsync(RawClient.Request("POST", "/mcp", Discover, HttpHarness.Modern("server/discover")));
+        await c.ReadUntilAsync(status);
     }
 
     [Fact]
@@ -626,8 +758,9 @@ public class McpHttpServerTests
     [Fact]
     public async Task Connection_limit_answers_503_with_retry_after()
     {
-        // Two open streams: they have sent their request, so they are not dropped to make room.
-        var options = Patient with { MaxConnections = 2 };
+        // Two open streams: they have sent their request, so they are not dropped to make room. They would stay for longer than
+        // the test, so the server must not wait for one of them to end either.
+        var options = Patient with { MaxConnections = 2, EvictionWait = TimeSpan.FromMinutes(5) };
         await using var h = HttpHarness.Start(false, options: options);
         using var a = await h.ConnectAsync();
         using var b = await h.ConnectAsync();
