@@ -296,11 +296,27 @@ public static class HealthAssessor
         }
     }
 
+    // As many mount points as fit into a short note, because every health answer carries the notes and a machine can have dozens
+    // of volumes with long paths. The disk tool lists them all.
+    private static string Names(List<string> mounts)
+    {
+        const int MaxLength = 120;
+        var text = mounts[0];
+        var named = 1;
+        for (; named < mounts.Count && text.Length + mounts[named].Length < MaxLength; named++) text += ", " + mounts[named];
+        return named == mounts.Count ? text : $"{text} and {mounts.Count - named} more";
+    }
+
     private static void CheckDisks(IReadOnlyList<DiskMount> disks, Thresholds t, Findings found)
     {
         // An unmeasured disk must not pass for a healthy one. Only a note: its state is unknown, not bad.
         var hidden = disks.Where(d => !d.Visible).Select(d => d.MountPoint).ToList();
-        if (hidden.Count > 0) found.Notes.Add($"disk {string.Join(", ", hidden)} not checked: hidden from the service (for example by ProtectHome=yes)");
+        if (hidden.Count > 0) found.Notes.Add($"disk {Names(hidden)} not checked: hidden from the service (for example by ProtectHome=yes)");
+        foreach (var failed in disks.Where(d => d.Visible && d.Error is not null).GroupBy(d => d.Error, d => d.MountPoint))
+        {
+            var why = failed.Key == "EACCES" ? "access denied (EACCES), for example by a private directory above it" : $"statvfs failed ({failed.Key})";
+            found.Notes.Add($"disk {Names(failed.ToList())} not checked: {why}");
+        }
 
         foreach (var d in disks)
         {

@@ -160,9 +160,15 @@ disk or a slow SD card at 100% with a queue of 0.9 is saturated).
 The comparisons are strict (`>` for PSI, `<` for RAM, swap and disks). The status is the worst of all matching rows.
 Reasons show one decimal rounded away from the limit, so the text never contradicts the rule (for example
 `disk /usr/local available 4.9% (< 5%)` for 4.96). Disk rules look only at the filesystems of the `disk` tool
-that are `visible` and have no `error`; failed `statvfs` calls are ignored. A hidden filesystem (`visible: false`) cannot
-be measured and never changes the status, but `notes` names it: `disk /home not checked: hidden from the service (for example
-by ProtectHome=yes)`. If that is intended, put the mount on the [exclusion list](#disk-exclusion).
+that are `visible` and have no `error`. The others cannot be measured and never change the status, but `notes` names them:
+
+- `disk /home not checked: hidden from the service (for example by ProtectHome=yes)`: `visible: false` in the `disk` tool.
+- `disk /home/alice/work not checked: access denied (EACCES), for example by a private directory above it`: a disk mounted below a
+  home directory with mode 0750 or 0700. To have it checked, the service needs the search permission on that directory, for example
+  with `chmod o+x /home/alice`, which lets every user pass through it.
+- `disk /srv not checked: statvfs failed (EIO)`: another error.
+
+If it does not matter, put the mount on the [exclusion list](#disk-exclusion). A long list is cut (`... and 12 more`).
 Each disk is checked on its own and named in the reason.
 
 For a status other than `ok`, the last reasons are advice lines, one per category that raised, in this order:

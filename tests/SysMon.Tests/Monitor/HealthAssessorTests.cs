@@ -512,6 +512,35 @@ public sealed class HealthAssessorTests
     }
 
     [Fact]
+    public void Disks_that_cannot_be_read_are_named_with_the_error()
+    {
+        var a = A(Make(disks:
+        [
+            Disk("/home/a/x", null, null, error: "EACCES"),
+            Disk("/home/b/y", null, null, error: "EACCES"),
+            Disk("/ok", 60, 60),
+            Disk("/srv", null, null, error: "EIO"),
+        ]));
+        Assert.Equal(HealthStatus.Ok, a.Status);
+        Assert.Empty(a.Reasons);
+        Assert.Equal(
+        [
+            "disk /home/a/x, /home/b/y not checked: access denied (EACCES), for example by a private directory above it",
+            "disk /srv not checked: statvfs failed (EIO)",
+        ], a.Notes);
+    }
+
+    [Theory]
+    [InlineData("/home/a/disk", 40, "/home/a/disk10, /home/a/disk11, /home/a/disk12, /home/a/disk13, /home/a/disk14, /home/a/disk15, /home/a/disk16 and 33 more")]
+    [InlineData("/home/a/a-very-long-name-that-fills-the-note-already-when-it-stands-there-alone-because-it-has-more-than-120-characters-in-all/", 2,
+        "/home/a/a-very-long-name-that-fills-the-note-already-when-it-stands-there-alone-because-it-has-more-than-120-characters-in-all/10 and 1 more")]
+    public void Many_unchecked_disks_are_counted_so_that_the_note_stays_short(string path, int count, string named)
+    {
+        var a = A(Make(disks: Enumerable.Range(10, count).Select(i => Disk(path + i, null, null, visible: false)).ToList()));
+        Assert.Equal([$"disk {named} not checked: hidden from the service (for example by ProtectHome=yes)"], a.Notes);
+    }
+
+    [Fact]
     public void Null_inodes_btrfs_and_null_avail_are_not_checked()
     {
         var a = A(Make(disks: [Disk("/btrfs", 50, null), Disk("/odd", null, null)]));
