@@ -201,14 +201,14 @@ public sealed class DroppedErrorsTests
     [Fact]
     public async Task A_failing_callback_for_a_kernel_kill()
     {
-        var journal = new FakeJournal(AtT0(KernelLines.GlobalOomKill), AtT0(KernelLines.GlobalKilled));
+        var journal = new FakeJournal(At(T0, KernelLines.GlobalOomKill), At(T0, KernelLines.GlobalKilled));
         using var follower = new KernelOomFollower(() => journal, _time, onKill: _ => throw new InvalidOperationException("x"), dropped: _dropped);
         follower.Start();
         await journal.Done.WaitAsync(Wait, TestContext.Current.CancellationToken);
         Assert.Equal(["kernel_kill InvalidOperationException"], Logged());
     }
 
-    private static string AtT0(string line) => T0.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "+0000" + line[line.IndexOf(' ', StringComparison.Ordinal)..];
+    private static string At(DateTimeOffset at, string line) => at.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "+0000" + line[line.IndexOf(' ', StringComparison.Ordinal)..];
 
     // ---- the service ----
 
@@ -238,23 +238,38 @@ public sealed class DroppedErrorsTests
     }
 
     [Fact]
+    public void A_new_kind_of_monitor_error_is_logged_at_once()
+    {
+        var (config, _) = SysMonConfig.Load([], _ => null);
+        var output = new StringWriter();
+        using var host = new ServerHost(config!, new Log(output, LogLevel.Info), journalStarter: () => null);
+        host.Monitor.FirstSnapshot += _ => throw new IOException();
+        host.Monitor.FirstSnapshot += _ => throw new TimeoutException();
+        host.Monitor.Tick();
+        Assert.Equal(["IOException", "TimeoutException"], output.ToString().Split('\n')
+            .Where(l => l.Contains("msg=\"monitor error\"", StringComparison.Ordinal)).Select(l => l[(l.IndexOf("error=", StringComparison.Ordinal) + 6)..]));
+    }
+
+    [Fact]
     public async Task The_service_writes_a_warn_line_and_goes_on()
     {
         var now = DateTimeOffset.UtcNow;
         var journal = new FakeJournal(EarlyOomLine(now, 5), EarlyOomLine(now, 6));
+        var kernel = new FakeJournal(At(now, KernelLines.GlobalOomKill), At(now, KernelLines.GlobalKilled));
         var (config, errors) = SysMonConfig.Load([], _ => null);
         Assert.Empty(errors);
         var output = new StringWriter();
-        using var host = new ServerHost(config!, new Log(output, LogLevel.Info), procRoot: null!, journalStarter: () => journal);
+        using var host = new ServerHost(config!, new Log(output, LogLevel.Info), procRoot: null!, journalStarter: () => journal, kernelJournalStarter: () => kernel);
 
-        var exit = await host.RunAsync(new StdinUntil(journal.Done), Stream.Null, CancellationToken.None)
+        var exit = await host.RunAsync(new StdinUntil(Task.WhenAll(journal.Done, kernel.Done)), Stream.Null, CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, exit);
         var lines = output.ToString().Split('\n').Where(l => l.Contains("error dropped", StringComparison.Ordinal)).Select(l => l[l.IndexOf("level", StringComparison.Ordinal)..]);
-        Assert.Equal( // two kills, one line per place
-            ["level=warn msg=\"error dropped\" place=kill_identity error=ArgumentNullException",
+        Assert.Equal( // three kills, one line per place; the two journals are read at the same time
+            ["level=warn msg=\"error dropped\" place=kernel_kill_identity error=ArgumentNullException",
+             "level=warn msg=\"error dropped\" place=kill_identity error=ArgumentNullException",
              "level=warn msg=\"error dropped\" place=kill_lookup error=ArgumentNullException",
-             "level=warn msg=\"error dropped\" place=top_processes error=ArgumentNullException"], lines);
+             "level=warn msg=\"error dropped\" place=top_processes error=ArgumentNullException"], lines.Order(StringComparer.Ordinal));
     }
 }
