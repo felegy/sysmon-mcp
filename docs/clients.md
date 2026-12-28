@@ -89,6 +89,26 @@ To repeat it, use a local endpoint, an empty `COPILOT_HOME` or `CODEX_HOME` and 
 
 ### Client hooks, measured live
 
+#### v0.11.5: forced states
+
+Runs on 2026-12-28 with Claude Code 2.1.335 (`claude -p`) and Copilot CLI 1.0.129 (`copilot -p`) on an 8 GB x64 Kairos host with
+the released bundle. The clients talked to private servers with forced thresholds and to a local stand-in for the model API, which
+asked for the commands one after another. Both clients behaved the same:
+
+| Step | Result |
+|---|---|
+| Commands at `ok`, or with the server stopped | no text, they run |
+| First shell command at `warn` | context text (Claude Code before the command, Copilot CLI after it) |
+| Next commands, nothing changed | silent |
+| `docker run --rm hello-world` at `critical` | refused with the reason |
+| `docker compose up -V`, `dotnet test --help`, `yarn test --help` at `critical` (#160) | refused with the reason |
+| `docker run --help`, `docker ps` at `critical` | run, with the context text once |
+
+The installed policy hook took part as well: four Copilot sessions started at once took about 19 points of free RAM in 10 s, the
+installed service went to `warn` for 13 s because of the fast drop, and the sessions got its text.
+
+Not covered: interactive sessions, commands in a subagent, real memory pressure, and how a real model reacts to a refusal.
+
 #### v0.10.0: forced states
 
 Runs on 2026-12-26 with Claude Code 2.1.335 (`claude -p`) and Copilot CLI 1.0.129 (`copilot -p`) on an 8 GB host without
