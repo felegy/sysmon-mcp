@@ -788,6 +788,15 @@ public class McpHttpServerTests
     }
 
     [Fact]
+    public async Task The_kernel_keeps_little_of_a_request_that_was_not_read_yet()
+    {
+        // The buffers count against the memory limit of the service: 256 connections x 64 KiB (Linux doubles the value) = 16 MiB.
+        await using var h = HttpHarness.Start(false);
+        Assert.InRange(h.Server.ListenerReceiveBufferBytes, 1, 64 * 1024);
+        Assert.Equal(256, new HttpServerOptions().MaxConnections);
+    }
+
+    [Fact]
     public async Task A_new_connection_takes_the_place_of_one_other_only()
     {
         await using var h = HttpHarness.Start(false, options: Patient with { MaxConnections = 3 });

@@ -28,8 +28,16 @@ public sealed record HttpServerOptions
     /// <summary>
     /// Enough for a burst: when clients connect faster than the server reads their requests, it must not drop them for new ones.
     /// A connection that has sent nothing costs about 20 KiB, and <see cref="MaxBodyBytesInFlight"/> limits the large bodies.
+    /// Not more: with 512, clients that send 1 MB requests without a pause took the service over the 128 MiB of its unit.
     /// </summary>
-    public int MaxConnections { get; init; } = 512;
+    public int MaxConnections { get; init; } = 256;
+
+    /// <summary>
+    /// What the kernel may keep of a TCP request that was not read yet (it doubles the value for its own data). These buffers
+    /// count against the memory limit of the service but not against <see cref="MaxBodyBytesInFlight"/>, and by default each can
+    /// grow to several MiB. On a Unix socket the sender pays for them.
+    /// </summary>
+    public int ReceiveBufferBytes { get; init; } = 32 * 1024;
 
     /// <summary>At the connection limit: how long a new connection waits for a place before it gets 503.</summary>
     public TimeSpan EvictionWait { get; init; } = TimeSpan.FromMilliseconds(250);
@@ -92,6 +100,9 @@ public sealed class McpHttpServer(
     /// <summary>Places taken at the connection limit (tests wait on this too).</summary>
     internal int PlacesInUse => _slots is { } s ? _options.MaxConnections - s.CurrentCount : 0;
 
+    /// <summary>The receive buffer of the listening socket, which every accepted connection inherits (for tests).</summary>
+    internal int ListenerReceiveBufferBytes => _listener?.ReceiveBufferSize ?? 0;
+
     /// <summary>The bound endpoint (useful with port 0). Null before <see cref="Start"/>.</summary>
     public EndPoint? LocalEndPoint => _listener?.LocalEndPoint;
 
@@ -112,6 +123,7 @@ public sealed class McpHttpServer(
                     // No ReuseAddress: .NET would also set SO_REUSEPORT, and a second server of the same user could then share
                     // the port unnoticed. .NET sets the plain SO_REUSEADDR (a quick restart) by itself.
                     socket.Bind(new IPEndPoint(tcp.Address, tcp.Port));
+                    socket.ReceiveBufferSize = _options.ReceiveBufferBytes; // before listen(): accepted connections inherit it
                     socket.Listen(_options.Backlog);
                 }
                 catch
