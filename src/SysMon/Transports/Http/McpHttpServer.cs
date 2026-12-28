@@ -27,7 +27,7 @@ public sealed record HttpServerOptions
 
     public int MaxConnections { get; init; } = 64;
 
-    /// <summary>At the connection limit: how long a new connection waits for the place of a dropped one.</summary>
+    /// <summary>At the connection limit: how long a new connection waits for a place before it gets 503.</summary>
     public TimeSpan EvictionWait { get; init; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
@@ -58,6 +58,9 @@ public sealed class McpHttpServer(
 {
     private const string McpPath = "/mcp";
 
+    /// <summary>While waiting for a place: how often to look again for a connection to drop.</summary>
+    private static readonly TimeSpan RoomPoll = TimeSpan.FromMilliseconds(10);
+
     private readonly HttpServerOptions _options = options ?? new HttpServerOptions();
     private readonly string _transportName = address is ListenAddress.Unix ? "unix" : "tcp";
     private readonly HostAllowList _hosts = new(address, allowedHosts);
@@ -68,6 +71,7 @@ public sealed class McpHttpServer(
     private readonly ConcurrentDictionary<Socket, byte> _sockets = new();
     private readonly ConcurrentDictionary<Socket, long> _waiting = new(); // connections that may be dropped to make room (no complete request, or refused), by age
     private long _accepted;
+    private int _streams; // connections that hold an open SSE stream
     private readonly SemaphoreSlim _rejectSlots = new(16, 16);
     private ByteBudget? _bodyBudget;
     private SemaphoreSlim? _slots;
@@ -76,6 +80,9 @@ public sealed class McpHttpServer(
 
     /// <summary>Request body bytes currently reserved from the budget (tests wait on this instead of racing the server).</summary>
     internal long BodyBytesInFlight => _bodyBudget is { } b ? b.Capacity - b.Available : 0;
+
+    /// <summary>Places taken at the connection limit (tests wait on this too).</summary>
+    internal int PlacesInUse => _slots is { } s ? _options.MaxConnections - s.CurrentCount : 0;
 
     /// <summary>The bound endpoint (useful with port 0). Null before <see cref="Start"/>.</summary>
     public EndPoint? LocalEndPoint => _listener?.LocalEndPoint;
@@ -219,8 +226,7 @@ public sealed class McpHttpServer(
 
                 // Clients that hold a connection without finishing a request must not lock the others out (the hooks fail
                 // open on 503), so the one that has waited longest makes room.
-                if (!slots.Wait(0, CancellationToken.None)
-                    && !(DropLongestWaiting() && await slots.WaitAsync(_options.EvictionWait, CancellationToken.None).ConfigureAwait(false)))
+                if (!slots.Wait(0, CancellationToken.None) && !await MakeRoomAsync(slots, stop).ConfigureAwait(false))
                 {
                     Track(RejectAsync(client));
                     continue;
@@ -247,6 +253,27 @@ public sealed class McpHttpServer(
             await _forceClose.CancelAsync().ConfigureAwait(false);
             foreach (var s in _sockets.Keys) s.Dispose();
         }
+    }
+
+    /// <summary>
+    /// At the connection limit: takes the place of the connection that has waited longest, or of one that ends within
+    /// <see cref="HttpServerOptions.EvictionWait"/>. A client has its answer a moment before the server gives the place back,
+    /// or puts a refused connection on the waiting list, so finding nothing to drop does not mean that all places stay taken.
+    /// Streams do stay: when they hold every place, the answer is false at once, so they cannot hold up the accept loop.
+    /// </summary>
+    private async Task<bool> MakeRoomAsync(SemaphoreSlim slots, CancellationToken stop)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var dropped = false;
+        do
+        {
+            dropped = dropped || DropLongestWaiting();
+            if (!dropped && Volatile.Read(ref _streams) >= _options.MaxConnections) return false;
+            if (await slots.WaitAsync(RoomPoll, CancellationToken.None).ConfigureAwait(false)) return true;
+        }
+        while (!stop.IsCancellationRequested && Stopwatch.GetElapsedTime(started) < _options.EvictionWait);
+
+        return false;
     }
 
     /// <summary>Closes the oldest connection that has no complete request or was refused already; false when there is none.</summary>
@@ -541,6 +568,7 @@ public sealed class McpHttpServer(
     {
         using var watcherStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? watcher = null;
+        Interlocked.Increment(ref _streams);
         try
         {
             log.SubscriptionOpened(subscriber.Kind.Wire(), subscriber.Id, _transportName);
@@ -589,6 +617,7 @@ public sealed class McpHttpServer(
             hub.Remove(subscriber, EndReason.ClientClosed); // a no-op when it already ended for another reason
             await watcherStop.CancelAsync().ConfigureAwait(false);
             if (watcher is not null) await watcher.ConfigureAwait(false);
+            Interlocked.Decrement(ref _streams);
         }
     }
 
