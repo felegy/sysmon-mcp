@@ -332,6 +332,38 @@ public class HookHeavyTests
         Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
 
     [Theory]
+    // the flag has another meaning here, or the script or program that is started gets it
+    [InlineData("docker compose up -V", true)] // renews the anonymous volumes
+    [InlineData("docker-compose -f a.yml up -V", true)]
+    [InlineData("ctest -V", true)] // verbose
+    [InlineData("./gradlew -V", true)] // prints the version and goes on
+    [InlineData("mvn -V", true)]
+    [InlineData("npm test -V", true)]
+    [InlineData("npm ci -V", true)]
+    [InlineData("dotnet run -V", true)]
+    [InlineData("dotnet run --version", true)]
+    [InlineData("bun test --version", true)]
+    [InlineData("bun start --help", true)]
+    [InlineData("pnpm test --help", true)]
+    [InlineData("pnpm --filter web build -h", true)]
+    [InlineData("yarn test --help", true)]
+    [InlineData("yarn build --version", true)]
+    [InlineData("yarn workspace web test -h", true)]
+    // here the tool itself answers
+    [InlineData("pytest -V", false)]
+    [InlineData("uv run python -m pytest -V", false)]
+    [InlineData("pytest --version", false)]
+    [InlineData("ctest --version", false)]
+    [InlineData("./gradlew --version", false)]
+    [InlineData("npm test --help", false)]
+    [InlineData("bun test -h", false)]
+    [InlineData("yarn install --help", false)]
+    [InlineData("yarn workspace web add --help", false)]
+    [InlineData("pnpm add -h 2>&1", false)]
+    public void A_help_or_version_flag_passes_only_where_the_tool_answers_it(string command, bool heavy) =>
+        Assert.Equal(heavy, HookDecider.IsHeavy(HookSettings.CompileHeavy(null), command));
+
+    [Theory]
     [InlineData("git commit -m \"$(cat <<'EOF'\nFix\n\nmake it's parser stricter\nEOF\n)\"", false)]
     [InlineData("git commit -m \"$(cat <<'EOF'\nmake\nEOF\n)\" && make", true)]
     [InlineData("cat > README.md <<EOF\ndocker run x\nEOF", false)]

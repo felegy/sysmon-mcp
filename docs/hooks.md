@@ -29,7 +29,8 @@ or nothing.
   - **Cleaning, listing, explaining:** these pass, because a full disk needs them: `make`, `ninja`, `mvn` and `gradle` when every goal is
     `clean` (also `distclean` and the like) or `help`, dry runs (`make -n`, `ninja -n`), `cmake --build x --target clean`, `gradle --stop`,
     `cargo clean/fmt/tree/metadata/...`, `cargo --list`, `pnpm store prune`, `pnpm`/`yarn list/why/outdated/...`, `yarn cache clean`, and
-    any of the commands with only `--help` after the subcommand (`docker run --help`). `make clean all` is denied.
+    any of the commands with only `--help` after the subcommand (`docker run --help`). `make clean all` is denied. So is a script of
+    `pnpm`, `yarn` or `bun` with `--help` (`yarn test --help`), because it starts and gets the flag itself.
   - **Containers:** of `docker`, `podman`, `nerdctl`, `buildah` and `compose` only the subcommands that start, build or fetch
     something are denied (`run`, `build`, `create`, `start`, `restart`, `exec`, `pull`, `compose up`, `service create`, ...). `ps`, `logs`,
     `stats`, `stop`, `kill`, `rm`, `prune` and `compose down` always pass: at `critical` they are how an agent finds and stops
@@ -45,7 +46,8 @@ or nothing.
     `cat <<EOF | bash`).
   - A line continued with `\`, a substitution in an argument (`-f "$(pwd)/a.yml"`) and a quoted option value with spaces do not
     hide the subcommand that follows.
-  - `command -v docker` and a lone `--version` or `--help` are lookups and pass. `bash -c '...'` is looked into. It is a
+  - `command -v docker` and a program with only `--version` or `--help` are lookups and pass. `-V` counts as a lookup only for `cargo` and
+    `pytest`: `ctest -V` and `docker compose up -V` start work. `bash -c '...'` is looked into. It is a
     heuristic lexer, not a shell: it never throws and only the first 8 KiB are examined.
 - After a tool, an earlyoom kill from the last 120 s that was not reported yet is explained once. Every post hook (Claude
   and Copilot) first asks `health`, which is fast (normally 8-24 ms). The `earlyoom` tool reads the journal (about 0.4 s
