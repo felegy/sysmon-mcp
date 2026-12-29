@@ -23,6 +23,9 @@ public static class HealthAssessor
     public const string SliceAdvice =
         "reduce parallel containers/jobs inside that cgroup; the kernel OOM-kills inside it at MemoryMax (earlyoom does not act there)";
 
+    /// <summary>The kernel offers the three files together, so this stands for all of them.</summary>
+    public const string NoPressureNote = "memory, IO and CPU pressure not checked: the kernel gives no PSI";
+
     public static bool IsAdvice(string reason) => reason is Advice or RamDropAdvice or IoAdvice or DiskAdvice or CpuAdvice or SliceAdvice;
 
     /// <param name="ioWarnActive">
@@ -63,6 +66,8 @@ public static class HealthAssessor
             found.Reasons.Add("meminfo unavailable");
         }
 
+        // Without PSI three rules are silent, which must not pass for a healthy machine. Only a note: the state is unknown, not bad.
+        if (sample is { MemoryPressure: null, IoPressure: null, CpuPressure: null }) found.Notes.Add(NoPressureNote);
         CheckMemoryPressure(sample.MemoryPressure, t, psiRates, found);
 
         // "meminfo unavailable" is a reason but not a warning: only raised checks earn advice. Taken before the fast fall is

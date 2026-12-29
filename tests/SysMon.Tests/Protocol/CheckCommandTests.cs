@@ -57,6 +57,8 @@ public sealed class CheckCommandTests
             using var d = JsonDocument.Parse(o.ToString());
             Assert.Equal(JsonValueKind.Null, d.RootElement.GetProperty("memory").ValueKind);
             Assert.Contains("meminfo unavailable", o.ToString(), StringComparison.Ordinal);
+            Assert.Equal("ok", d.RootElement.GetProperty("status").GetString());
+            Assert.Equal(HealthAssessor.NoPressureNote, Assert.Single(d.RootElement.GetProperty("notes").EnumerateArray()).GetString());
         }
         finally
         {

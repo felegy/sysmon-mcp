@@ -76,6 +76,9 @@ the `journalctl` child ended or could not be started. The service tries again af
 60 s. Not every retry is logged: a reason gets one line, and another one only after a different reason or after a child
 that ran for at least 30 s.
 
+`no pressure data` (`warn`; `detail`, `try`), once at the start: the kernel gives no PSI, so `health` cannot check memory, IO and CPU
+pressure. See [No pressure data](health.md#health-assessment).
+
 `error dropped` (`warn`; `place`, `error`) means that a step failed that the service can do without, and that its result
 is lost. The service goes on. `error` is only the type of the error, because its text may hold a path or data. Each place
 logs its first failure, then at most one per hour, so one line can stand for many failures.

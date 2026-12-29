@@ -44,6 +44,25 @@ public sealed class ServerHostTests : IDisposable
         Assert.Contains("\"stop\"", events);
     }
 
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData("memory", 0)]
+    [InlineData("io", 0)]
+    [InlineData("cpu", 0)]
+    public async Task A_kernel_without_pressure_data_is_logged_once(string? file, int lines)
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, "proc", "pressure"));
+        if (file is not null)
+            await File.WriteAllTextAsync(Path.Combine(_dir, "proc", "pressure", file), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+                TestContext.Current.CancellationToken);
+        var output = new StringWriter();
+        using var host = new ServerHost(SysMonConfig.Load([], _ => null).Config!, new Log(output, LogLevel.Info), _dir, journalStarter: () => null);
+        for (var i = 0; i < 3; i++) host.Monitor.Tick();
+
+        Assert.Equal(lines, output.ToString().Split('\n')
+            .Count(l => l.EndsWith("level=warn msg=\"no pressure data\" detail=\"" + SysMon.Monitor.HealthAssessor.NoPressureNote + "\" try=\"kernel parameter psi=1\"", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task A_failed_start_records_no_service_stop()
     {

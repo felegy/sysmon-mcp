@@ -200,6 +200,11 @@ Data sources: `/proc/meminfo`, `/proc/pressure/*`, `/sys/block/zram*/{mm_stat,di
 `journalctl -u earlyoom`, `journalctl -k`. A missing or unreadable source is not an error: the value is `null` or empty. If
 `/proc/meminfo` is unreadable the reasons say `meminfo unavailable`. No root is needed.
 
+**No pressure data.** Some kernels have PSI switched off, for example the one of RHEL 8 by default. The rules for memory, IO and CPU
+pressure then cannot work; RAM, swap and disks are still checked. The status does not change, but every answer has the note
+`memory, IO and CPU pressure not checked: the kernel gives no PSI`, and the service logs one `warn` at the start. The kernel parameter
+`psi=1` switches PSI on, if the kernel has it built in.
+
 ## Threshold tuning
 
 `SYSMON_THRESHOLDS` is a comma-separated list of `key=value` items. All values are percentages (0..100, decimals
