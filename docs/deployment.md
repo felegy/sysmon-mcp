@@ -2,6 +2,27 @@
 
 The container image, the systemd service and Kairos. Overview: [README](../README.md#install).
 
+## Requirements
+
+**C library.** The binary needs glibc 2.34 or newer on the host, also for the hooks and the Kairos bundle. Only the container image brings
+its own. Tried with the x64 binary of 0.11.7:
+
+| System | glibc | Result |
+|---|---|---|
+| Ubuntu 22.04, Debian 12, Rocky Linux 9, Amazon Linux 2023 | 2.34 to 2.36 | works |
+| Ubuntu 20.04, Debian 11, Rocky Linux 8 | 2.28 to 2.31 | does not start: ``version `GLIBC_2.34' not found`` |
+| Alpine | none (musl) | does not start: `not found` |
+
+CI compares both binaries with the version in the README (`tests/glibc.sh`).
+
+**Kernel and system.** Nothing here stops the service from starting:
+
+| Missing | Effect |
+|---|---|
+| PSI (`/proc/pressure`, Linux 4.20 or newer) | `health` cannot check memory, IO and CPU pressure. RAM, swap and disks are still checked. RHEL 8 and newer have it [off by default](https://docs.redhat.com/en/documentation/red_hat_lightspeed/1-latest/html-single/assessing_and_monitoring_rhel_resource_optimization_with_red_hat_lightspeed/index); the kernel parameter `psi=1` switches it on |
+| cgroup v2 | `containers` is empty, and a cgroup in `SYSMON_WATCH_CGROUPS` counts as not present |
+| systemd and its journal | No unit: start `sysmon-mcp --http` another way. `earlyoom` reports `active: "unknown"` unless it finds the process, and nobody learns who was killed; only the number of kernel kills is known |
+
 ## Container image
 
 ```bash

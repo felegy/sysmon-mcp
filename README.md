@@ -57,7 +57,18 @@ reduce parallel containers/jobs. Stop starting new work; wait until health is ok
 | Kairos bundle | `ghcr.io/felegy/sysmon-mcp-bundle` | Immutable [Kairos](https://kairos.io) nodes |
 | OCI image | `ghcr.io/felegy/sysmon-mcp` | Containers, stdio use |
 
-The server is a single .NET Native AOT binary (5.2 MiB, about 15 MiB of memory) with no runtime dependencies.
+The server is a single .NET Native AOT binary (5.2 MiB, about 15 MiB of memory). It needs no .NET runtime.
+
+### Requirements
+
+| Needed | Which |
+|---|---|
+| Linux | x64 or arm64 |
+| C library | glibc 2.34 or newer: Ubuntu 22.04, Debian 12, RHEL 9, Amazon Linux 2023. Not Alpine (musl). The OCI image brings its own |
+| Kernel | Pressure data (PSI) and cgroup v2 for all checks. RHEL 8 and newer need the kernel parameter `psi=1` |
+| systemd | For the service and for the details of a kill, which come from its journal |
+
+What is missing without each of them: [deployment guide](docs/deployment.md#requirements).
 
 ### By hand, as a systemd service
 
