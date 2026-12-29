@@ -14,7 +14,8 @@ public sealed class TopMemoryProcessesTool(MetricsReader reader) : ITool
 
     public string Details =>
         "The processes with the largest resident memory (RSS), with their cgroup and container id when known: the 12-char container id, "
-        + "or build:<buildid> for a BuildKit RUN step; both match the id in the containers tool.";
+        + "or build:<buildid> for a BuildKit RUN step; both match the id in the containers tool. "
+        + "limit is the number of processes. n is its old name and still works; limit wins if both are given.";
 
     public string InputSchema => Schemas.TopInput;
 
@@ -24,7 +25,10 @@ public sealed class TopMemoryProcessesTool(MetricsReader reader) : ITool
     {
         var (n, error) = ToolArgs.OptionalInt(args, "n", 10, 1, 50);
         if (error is not null) return ToolResult.Error(error);
-        var processes = reader.TopMemoryProcesses((int)n);
+        // n is the old name of limit, kept for the callers that use it.
+        var (limit, limitError) = ToolArgs.OptionalInt(args, "limit", n, 1, 50);
+        if (limitError is not null) return ToolResult.Error(limitError);
+        var processes = reader.TopMemoryProcesses((int)limit);
         return ToolResult.Ok(w => TopProcessesPayload.Write(w, processes));
     }
 }

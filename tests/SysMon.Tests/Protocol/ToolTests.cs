@@ -207,7 +207,13 @@ public sealed class ToolTests : IDisposable
     [InlineData("{\"n\":-4}", 1)]
     [InlineData("{\"n\":500}", 5)]
     [InlineData("{\"n\":null}", 5)]
-    public void Top_processes_clamps_n(string args, int expected)
+    [InlineData("{\"limit\":2}", 2)]
+    [InlineData("{\"limit\":0}", 1)]
+    [InlineData("{\"limit\":500}", 5)]
+    [InlineData("{\"limit\":null}", 5)]
+    [InlineData("{\"limit\":2,\"n\":4}", 2)] // the new name wins
+    [InlineData("{\"limit\":null,\"n\":3}", 3)]
+    public void Top_processes_clamps_limit_and_its_old_name_n(string args, int expected)
     {
         Assert.Equal(expected, Payload("top_memory_processes", args).GetProperty("processes").GetArrayLength());
     }
@@ -217,12 +223,14 @@ public sealed class ToolTests : IDisposable
     [InlineData("{\"n\":2.5}")]
     [InlineData("{\"n\":true}")]
     [InlineData("{\"n\":[1]}")]
-    public void Top_processes_non_integer_n_is_is_error(string args)
+    [InlineData("{\"limit\":\"3\"}", "'limit'")]
+    [InlineData("{\"limit\":2.5,\"n\":2}", "'limit'")]
+    public void Top_processes_non_integer_limit_is_is_error(string args, string named = "'n'")
     {
         using var doc = _rig.CallTool("top_memory_processes", args);
         var r = doc.RootElement.GetProperty("result");
         Assert.True(r.GetProperty("isError").GetBoolean());
-        Assert.Contains("'n'", r.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Contains(named, r.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -299,7 +307,8 @@ public sealed class ToolTests : IDisposable
         Assert.Equal(2048.0, a.GetProperty("memory_peak_mib").GetDouble());
         Assert.Equal(JsonValueKind.Null, a.GetProperty("memory_max_mib").ValueKind);
         Assert.Equal(9.7, a.GetProperty("memory_pct_of_host").GetDouble());
-        Assert.Equal(12.3, a.GetProperty("cpu_usage_sec").GetDouble());
+        Assert.Equal(12.3, a.GetProperty("cpu_usage_s").GetDouble());
+        Assert.All(rows, r => Assert.Equal(r.GetProperty("cpu_usage_s").GetRawText(), r.GetProperty("cpu_usage_sec").GetRawText())); // the old name
         Assert.Equal(4.0, a.GetProperty("io_read_mib").GetDouble());
         Assert.Equal(2.0, a.GetProperty("io_write_mib").GetDouble());
         Assert.Equal(1.5, a.GetProperty("psi").GetProperty("cpu").GetProperty("some_avg10").GetDouble());
