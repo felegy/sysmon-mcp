@@ -64,7 +64,7 @@ The server is a single .NET Native AOT binary (5.2 MiB, about 15 MiB of memory) 
 Download and check the tarball:
 
 ```bash
-VERSION=0.11.6 ARCH=x64   # or arm64
+VERSION=0.11.7 ARCH=x64   # or arm64
 NAME=sysmon-mcp-$VERSION-linux-$ARCH
 BASE=https://github.com/felegy/sysmon-mcp/releases/download/v$VERSION
 curl -fLO $BASE/$NAME.tar.gz
@@ -97,7 +97,7 @@ On Kairos `/usr` is read-only and most of `/etc` is rebuilt at boot. The bundle 
 `/usr/local`, which writes and starts the service at every boot:
 
 ```bash
-sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.6
+sudo kairos-agent install-bundle run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.7
 sudo reboot
 ```
 
@@ -106,7 +106,7 @@ Or in the cloud-config, when provisioning a node:
 ```yaml
 bundles:
   - targets:
-      - run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.6
+      - run://ghcr.io/felegy/sysmon-mcp-bundle:0.11.7
 ```
 
 Offline install, update and removal: [Kairos bundle guide](deploy/kairos-bundle/README.md).
@@ -114,9 +114,9 @@ Offline install, update and removal: [Kairos bundle guide](deploy/kairos-bundle/
 ### As a container
 
 ```bash
-docker run -i --rm ghcr.io/felegy/sysmon-mcp:0.11.6                       # stdio
+docker run -i --rm ghcr.io/felegy/sysmon-mcp:0.11.7                       # stdio
 docker run --rm -e SYSMON_LISTEN=tcp://0.0.0.0:8765 \
-  -p 127.0.0.1:8765:8765 ghcr.io/felegy/sysmon-mcp:0.11.6                 # HTTP, loopback only
+  -p 127.0.0.1:8765:8765 ghcr.io/felegy/sysmon-mcp:0.11.7                 # HTTP, loopback only
 ```
 
 > In a container, host memory and PSI are correct, but the rest of the host is hidden: its processes, other containers
