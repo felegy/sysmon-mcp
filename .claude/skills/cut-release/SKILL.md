@@ -15,8 +15,8 @@ security holes. If an update is available, tell the user and suggest the `update
 
 ## 1. Version number
 
-Look at `git log --oneline "$(git describe --tags --abbrev=0 origin/main)"..origin/main`. While the major version is 0: a breaking
-change, a new feature or a security release raises the minor version, a pure fix the patch version.
+Look at `git log --oneline "$(git describe --tags --abbrev=0 origin/main)"..origin/main`, and compare a build of `main` with the last release
+(`compatibility` skill). What raises which number is in [docs/compatibility.md](../../../docs/compatibility.md#version-numbers).
 
 ## 2. Version PR
 

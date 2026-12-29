@@ -151,6 +151,7 @@ there, and Codex CLI and Copilot CLI through the link `.agents/skills`.
 | `ship-change` | From an issue to a pull request |
 | `run-checks` | The checks of CI on your machine, red CI, flaky tests |
 | `mcp-surface` | Tools, fields, settings, health rules, hook texts |
+| `compatibility` | What must not break, and comparing a build with the last release |
 | `cut-release` | Version, release notes, verifying a release |
 | `update-sdk` | The pinned .NET SDK and base images: status, update, tests |
 | `security-audit` | Reviewing the repo or a change for security |

@@ -37,6 +37,7 @@ Change it in the same PR. The README is the short user guide; details belong int
 | Hook | `docs/hooks.md` |
 | Unit, container image, Kairos | `docs/deployment.md`, `deploy/kairos-bundle/README.md` |
 | Limit, trust boundary | `docs/security.md` |
+| What users can rely on | `docs/compatibility.md` |
 | MCP behaviour | `docs/protocol.md` |
 | Measured client behaviour | `docs/clients.md` |
 | Tests, layout, release process | `docs/development.md` |
