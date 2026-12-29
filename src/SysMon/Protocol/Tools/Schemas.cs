@@ -20,7 +20,7 @@ internal static class Schemas
     public static readonly string DescribeOutput = Q("{'type':'object','properties':{'tool':{'type':'string'},'description':{'type':'string'}},'required':['tool','description']}");
 
     public static readonly string TopInput = Q(
-        "{'type':'object','properties':{'n':{'type':'integer','default':10,'minimum':1,'maximum':50}},'additionalProperties':false}");
+        "{'type':'object','properties':{'limit':{'type':'integer','default':10,'minimum':1,'maximum':50},'n':{'type':'integer','description':'Old name of limit'}},'additionalProperties':false}");
 
     public static readonly string PeaksInput = Q(
         "{'type':'object','properties':{'window_s':{'type':'integer','default':300,'minimum':1,'maximum':3600}},'additionalProperties':false}");
@@ -110,7 +110,8 @@ internal static class Schemas
     public static readonly string ContainersOutput = Q(
         "{'type':'object','properties':{'cgroup_version':{'type':['integer','null']},'containers_total':{'type':'integer'},'rate_window_ms':{'type':'integer'},'rate_source':{'type':'string','enum':['monitor','sampled']},'containers':{'type':'array','items':{'type':'object','properties':{'id':{'type':'string'},'kind':{'type':'string','enum':['container','daemon','build']},'runtime':{'type':'string'},'cgroup':{'type':'string'},"
         + "'memory_current_mib':" + ContainerNum + ",'memory_anon_mib':" + ContainerNum + ",'memory_file_mib':" + ContainerNum + ",'memory_peak_mib':" + ContainerNum + ",'memory_max_mib':" + ContainerNum + ",'memory_pct_of_host':" + ContainerNum
-        + ",'oom_events':{'type':['integer','null']},'oom_kills':{'type':['integer','null']},'pids':{'type':['integer','null']},'cpu_usage_sec':" + ContainerNum
+        + ",'oom_events':{'type':['integer','null']},'oom_kills':{'type':['integer','null']},'pids':{'type':['integer','null']},'cpu_usage_s':" + ContainerNum
+        + ",'cpu_usage_sec':{'type':['number','null'],'description':'Old name of cpu_usage_s'}"
         + ",'cpu_max_cores':" + ContainerNum + ",'cpu_nr_throttled':{'type':['integer','null']},'cpu_throttled_s':" + ContainerNum
         + ",'io_read_mib':" + ContainerNum + ",'io_write_mib':" + ContainerNum
         + ",'cpu_pct':" + ContainerNum + ",'cpu_throttled_pct':" + ContainerNum + ",'io_read_mib_s':" + ContainerNum + ",'io_write_mib_s':" + ContainerNum

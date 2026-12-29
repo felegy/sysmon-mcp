@@ -39,7 +39,8 @@ public static class ContainersPayload
             PayloadUtil.Long(w, "oom_events", c.OomEvents);
             PayloadUtil.Long(w, "oom_kills", c.OomKills);
             PayloadUtil.Long(w, "pids", c.Pids);
-            PayloadUtil.Number(w, "cpu_usage_sec", c.CpuUsageUsec / 1e6);
+            PayloadUtil.Number(w, "cpu_usage_s", c.CpuUsageUsec / 1e6);
+            PayloadUtil.Number(w, "cpu_usage_sec", c.CpuUsageUsec / 1e6); // the old name, kept for the callers that use it
             PayloadUtil.Number(w, "cpu_max_cores", c.CpuMaxCores, 2);
             PayloadUtil.Long(w, "cpu_nr_throttled", c.CpuNrThrottled);
             PayloadUtil.Number(w, "cpu_throttled_s", c.CpuThrottledUsec / 1e6);

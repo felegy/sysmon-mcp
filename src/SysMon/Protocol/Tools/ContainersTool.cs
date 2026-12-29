@@ -26,6 +26,7 @@ public sealed class ContainersTool(
         + "Daemon rows (docker.service, containerd.service) cover the daemon processes themselves, not the work of builds; a rootless daemon's id carries the uid, e.g. docker.service@uid1000. "
         + "A BuildKit RUN step shows up as its own kind=build row (id build:<buildid>) only while the step runs; builds are short-lived, so use the peaks tool to see their maxima afterwards. Memory values are in MiB. "
         + "cpu_pct (100 = one core) and io_*_mib_s are rates from the monitor's last two ticks (rate_source monitor) or from two reads 500 ms apart (sampled). "
+        + "cpu_usage_s is the CPU time so far; cpu_usage_sec is its old name with the same value. "
         + "cpu_max_cores is the CPU limit (cpu.max quota/period, null = unlimited); cpu_nr_throttled and cpu_throttled_s are cumulative throttling counters, and cpu_throttled_pct is the share of the periods of the rate window in which the container was throttled (null when no period elapsed). Throttling is information only and never changes the health status.";
 
     public string InputSchema => Schemas.ContainersInput;

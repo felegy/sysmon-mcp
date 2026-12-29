@@ -142,11 +142,11 @@ mcp zram
 mcp load
 ```
 
-### top_memory_processes (`n`, 1 to 50, default 10)
+### top_memory_processes (`limit`, 1 to 50, default 10)
 
 ```bash
-mcp top_memory_processes '{"n":5}'
-mcp top_memory_processes '{"n":20}' | jq -r '.processes[] | "\(.rss_mib)\t\(.name)\t\(.container_id // "-")"'
+mcp top_memory_processes '{"limit":5}'
+mcp top_memory_processes '{"limit":20}' | jq -r '.processes[] | "\(.rss_mib)\t\(.name)\t\(.container_id // "-")"'
 ```
 
 ### containers (`limit`, 1 to 50, default 10; `sort`: `memory`, `cpu` or `io`)

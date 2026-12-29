@@ -254,7 +254,7 @@ All tools are read-only.
 |---|---|---|
 | `health` | `detail` | Overall status and the reasons for it. **Call this first** |
 | `containers` | `limit`, `sort`, `detail` | Memory, CPU, IO, limits and OOM counts per container (cgroup v2, no Docker socket) |
-| `top_memory_processes` | `n` | Largest processes with their cgroup and container id |
+| `top_memory_processes` | `limit` | Largest processes with their cgroup and container id |
 | `earlyoom` | | earlyoom state and recent kills by earlyoom or the kernel: who was killed and why |
 | `events` | `window_s`, `kind`, `limit`, `detail` | Status changes, kills and service starts of the last 48 hours |
 | `peaks` | `window_s` | Worst values over up to one hour |
