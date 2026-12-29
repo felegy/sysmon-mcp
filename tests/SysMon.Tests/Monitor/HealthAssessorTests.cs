@@ -156,7 +156,19 @@ public sealed class HealthAssessorTests
     }
 
     [Fact]
-    public void Null_psi_or_null_lines_are_skipped_silently()
+    public void A_kernel_without_psi_gets_a_note_and_the_other_rules_still_work()
+    {
+        var a = A(Make(psi: false));
+        Assert.Equal((HealthStatus.Ok, HealthAssessor.NoPressureNote), (a.Status, Assert.Single(a.Notes)));
+        var low = A(Make(availablePct: 5, psi: false));
+        Assert.Equal((HealthStatus.Critical, HealthAssessor.NoPressureNote), (low.Status, Assert.Single(low.Notes)));
+        Assert.Empty(A(Make()).Notes);
+        Assert.Empty(A(Make(psi: false, ioFull: 0)).Notes);
+        Assert.Empty(A(Make(psi: false, cpuSome10: 0)).Notes);
+    }
+
+    [Fact]
+    public void Null_psi_or_null_lines_give_no_reason()
     {
         Assert.Empty(A(Make(psi: false)).Reasons);
         Assert.Empty(A(Make(some: null, full: null)).Reasons);

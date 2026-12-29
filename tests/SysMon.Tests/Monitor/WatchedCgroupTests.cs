@@ -413,7 +413,7 @@ public sealed class WatchedCgroupTests
         time.Advance(TimeSpan.FromSeconds(1));
         var second = HealthAssessor.Assess(s.Take(), Thresholds.Default);
         Assert.Equal(HealthStatus.Ok, second.Status); // avg10 still 99, total did not grow
-        Assert.Single(second.Notes);
+        Assert.Single(second.Notes, n => n.Contains("still decaying", StringComparison.Ordinal));
     }
 
     // ---- the monitor: hysteresis, held advice, oom ----

@@ -95,6 +95,11 @@ public sealed class ServerHost : IDisposable
         Monitor.Changed += Hub.OnChanged;
         Monitor.FirstSnapshot += _recorder.OnServiceStart;
         Monitor.Changed += _recorder.OnStatusChange;
+        Monitor.FirstSnapshot += first =>
+        {
+            if (first.Raw.Notes.Contains(HealthAssessor.NoPressureNote))
+                log.Warn("no pressure data", ("detail", HealthAssessor.NoPressureNote), ("try", "kernel parameter psi=1"));
+        };
     }
 
     /// <summary>
