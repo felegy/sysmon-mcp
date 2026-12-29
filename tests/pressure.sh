@@ -2,7 +2,7 @@
 # Manual memory pressure test for sysmon-mcp. Run it ON THE TARGET VM, never on a shared or development machine:
 # it starts memory hogs in Docker containers until earlyoom (or the kernel) starts killing things.
 #
-#   tests/pressure.sh [--containers N] [--mb MIB] [--duration SECONDS] [--yes] [--dry-run] [--help]
+#   tests/pressure.sh [--containers N] [--mb MIB] [--duration SECONDS] [--hooks] [--yes] [--dry-run] [--help]
 #
 # What it records (all lines are timestamped, in a log directory printed at the start):
 #   - a modern subscriptions/listen SSE stream and a legacy GET SSE stream (push notifications),
@@ -10,7 +10,8 @@
 #   - journalctl -u earlyoom -f, if this user can read the system journal (adm/systemd-journal group); otherwise
 #     the kill lines come from the sysmon `earlyoom` tool at the end (the service can read the journal),
 # and at the end a timeline: first warn/critical push, earlyoom kills, minimum RAM %, and whether
-# sysmon-mcp survived (systemctl is-active, NRestarts).
+# sysmon-mcp survived (systemctl is-active, NRestarts). With --hooks it also runs the client hooks all the time (tests/hook-load.sh),
+# says whether they did their job, and ends with exit code 1 if they did not.
 #
 # Environment: SYSMON_URL (default http://127.0.0.1:8765/mcp), SYSMON_TOKEN (sent as a Bearer token if set;
 # never printed). Needs docker, curl and jq. Only containers labeled sysmon-pressure=1 by THIS run are removed.
@@ -21,10 +22,12 @@ MB=900
 DURATION=120
 DRY=0
 YES=0
+HOOKS=0
 URL=${SYSMON_URL:-http://127.0.0.1:8765/mcp}
 MV=2026-07-28
 IMAGE=ubuntu:24.04
 LABEL=sysmon-pressure
+HOOK_LOAD=$(dirname "${BASH_SOURCE[0]}")/hook-load.sh
 RUN_ID="$(date +%s)-$$"
 
 usage() {
@@ -33,6 +36,7 @@ usage: tests/pressure.sh [options]
   --containers N   number of memory hogs (default 10)
   --mb MIB         memory each hog holds, roughly, in MiB (default 900)
   --duration S     stop after S seconds (default 120); Ctrl-C stops early
+  --hooks          also run the client hooks all the time and check what they do (see tests/hook-load.sh)
   --yes            do not ask for confirmation
   --dry-run        only print what would be done; touches nothing
   --help           this text
@@ -49,6 +53,7 @@ while (($#)); do
     --containers) [[ $# -ge 2 ]] || die "--containers needs a value"; CONTAINERS=$2; shift 2 ;;
     --mb)         [[ $# -ge 2 ]] || die "--mb needs a value"; MB=$2; shift 2 ;;
     --duration)   [[ $# -ge 2 ]] || die "--duration needs a value"; DURATION=$2; shift 2 ;;
+    --hooks)      HOOKS=1; shift ;;
     --yes|-y)     YES=1; shift ;;
     --dry-run)    DRY=1; shift ;;
     --help|-h)    usage; exit 0 ;;
@@ -80,6 +85,7 @@ if ((DRY)); then
     echo "would run:     docker run -d --rm --name $LABEL-$i --label $LABEL=1 --label $LABEL-run=<run id> $IMAGE bash -c '$(hog_cmd)'"
   done
   echo "would sample:  tools/call health once per second -> <logdir>/health.log"
+  ((!HOOKS)) || echo "would run:     $HOOK_LOAD --out <logdir>/hooks, until the hogs are removed"
   echo "would stop:    after ${DURATION}s or on Ctrl-C; docker rm -f only the containers labeled by this run"
   echo "would print:   first warn/critical push, earlyoom kill lines, min RAM %, systemctl is-active sysmon-mcp, NRestarts"
   exit 0
@@ -87,6 +93,7 @@ fi
 
 # ---- prerequisites ----
 for tool in docker curl jq; do command -v "$tool" >/dev/null || die "$tool is required"; done
+((!HOOKS)) || [[ -f $HOOK_LOAD ]] || die "$HOOK_LOAD is missing: --hooks needs it next to this script"
 AUTH=()
 [[ -n ${SYSMON_TOKEN:-} ]] && AUTH=(-H "Authorization: Bearer $SYSMON_TOKEN")
 
@@ -117,6 +124,7 @@ LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/sysmon-pressure.XXXXXX")
 BG=()
 STARTED=()
 STOP=0
+HOOK_PID=""
 START_TS=$(date -u +%Y-%m-%dT%H:%M:%S)
 
 stamp() { while IFS= read -r line; do printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$line"; done; }
@@ -124,7 +132,7 @@ stamp() { while IFS= read -r line; do printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%
 cleanup() {
   trap - EXIT INT TERM
   local p c
-  for p in "${BG[@]:-}"; do [[ -n $p ]] && kill "$p" 2>/dev/null; done
+  for p in "${BG[@]:-}" "$HOOK_PID"; do [[ -n $p ]] && kill "$p" 2>/dev/null; done
   # Only containers this run created AND labeled.
   for c in "${STARTED[@]:-}"; do
     [[ -n $c ]] || continue
@@ -159,7 +167,13 @@ if [[ -n $(journalctl -q -u earlyoom -n 1 --no-pager -o cat 2>/dev/null) ]]; the
 else
   echo "note: this user cannot read the earlyoom journal; kill lines will come from the sysmon earlyoom tool" >&2
 fi
+if ((HOOKS)); then
+  # It ends when it is told to, after the last sample; the duration is only a safety net.
+  bash "$HOOK_LOAD" --duration $((DURATION + 600)) --out "$LOGDIR/hooks" >"$LOGDIR/hooks.txt" 2>&1 &
+  HOOK_PID=$!
+fi
 sleep 1
+if [[ -n $HOOK_PID ]] && ! kill -0 "$HOOK_PID" 2>/dev/null; then die "the hooks cannot be run: $(cat "$LOGDIR/hooks.txt")"; fi
 
 # ---- hogs ----
 echo "logs: $LOGDIR"
@@ -182,6 +196,14 @@ while ((!STOP && SECONDS - t0 < DURATION)); do
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "${s:-status=unreachable}" >>"$LOGDIR/health.log"
   sleep 1
 done
+# The hooks get their last round while the hogs are still there.
+HOOK_RC=0
+if [[ -n $HOOK_PID ]]; then
+  kill "$HOOK_PID" 2>/dev/null
+  wait "$HOOK_PID"
+  HOOK_RC=$?
+  HOOK_PID=""
+fi
 RUNNING=0
 for c in "${STARTED[@]:-}"; do
   [[ -n $c && -n $(docker ps -q --filter "name=^$c\$" 2>/dev/null) ]] && RUNNING=$((RUNNING + 1))
@@ -243,4 +265,11 @@ if command -v systemctl >/dev/null; then
   echo "systemctl is-active sysmon-mcp: $(systemctl is-active sysmon-mcp 2>&1)"
   echo "NRestarts:                     $(systemctl show -p NRestarts --value sysmon-mcp 2>&1)"
 fi
+if ((HOOKS)); then
+  echo "---------------- client hooks ----------------"
+  cat "$LOGDIR/hooks.txt"
+  # 1 is the script's own verdict; anything else means that it did not get to one, for example because it was killed too.
+  ((HOOK_RC <= 1)) || echo "FAIL  the hook test ended with exit code $HOOK_RC, without a result"
+fi
 echo "=========================================================================="
+exit "$((HOOK_RC != 0))"

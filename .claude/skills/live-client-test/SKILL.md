@@ -11,7 +11,8 @@ Results go into `docs/clients.md`, with date, client version and sysmon version.
 
 - Use a private server on its own port. Never change the installed service, `/etc/claude-code`, `/etc/github-copilot` or the user's client
   settings without asking.
-- Real memory pressure (`tests/pressure.sh`) only on the test VM and only when the user asks; `--dry-run` first.
+- Real memory pressure (`tests/pressure.sh`) only on the test VM and only when the user asks; `--dry-run` first. With `--hooks` it also checks the hooks;
+  do this for a release that changes them.
 - No real token in a file that is kept. Save request bodies, not headers.
 
 ## Force a state
