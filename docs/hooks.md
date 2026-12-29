@@ -112,7 +112,9 @@ The hooks are the main way a health warning reaches an agent, because no tested 
 ## Installing the hooks
 
 Two ready-made configs are in [`deploy/hooks/`](../deploy/hooks). They run `/usr/local/bin/sysmon-mcp --hook ...` with a
-client-side timeout of 5 s as a backstop (the hook's own deadlines are 1 s for `health` and 2 s for `earlyoom`, so 3 s at most plus the 1 s stdin guard, under the 5 s; it always exits 0). Install them as the
+client-side timeout of 15 s as a backstop. The hook's own deadlines are 1 s for `health`, 2 s for `earlyoom` and 1 s for its input, so it normally
+ends long before; it always exits 0. But on a machine that stands still for lack of memory a hook took up to 11.5 s
+([measured](clients.md#client-hooks-measured-live)), and a client that stops waiting runs the command. Install them as the
 machine-wide, agent-proof locations of the clients:
 
 ```bash
@@ -139,6 +141,9 @@ echo 'SYSMON_TOKEN_FILE=/usr/local/etc/sysmon-mcp-hook.token' | sudo tee /etc/sy
 Name the file only if it exists: a `SYSMON_TOKEN_FILE` that cannot be read makes the hook fail (fail open: no context, exit
 0). If the service listens elsewhere than `tcp://127.0.0.1:8765`, add a `SYSMON_LISTEN=` line. The service itself never reads
 this file. On Kairos the bundle does all of this at boot, opt-in: see [Kairos](deployment.md#kairos-immutable-os).
+
+**Upgrading from 0.12.0 or earlier.** Install both config files again to get the timeout of 15 s; the old ones still work, with 5 s. On Kairos
+the bundle does it.
 
 **Upgrading from 0.10.0 or earlier.** Install the new binary first, then both config files again: the old ones have no `--config` and
 read the environment. Settings you had put into the commands or the `env` field go into `/etc/sysmon-mcp-hook.env`.

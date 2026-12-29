@@ -103,7 +103,7 @@ public sealed record HookSettings(Lazy<Regex> Heavy, TimeSpan Repeat, int Timeou
 
     /// <summary>
     /// The deadline for the health call. It is normally 8-24 ms, but under heavy memory pressure the service answered
-    /// in more than 300 ms; the client-side hook timeout is 5 s, so 1 s here plus the earlyoom budget fits.
+    /// in more than 300 ms; the client-side hook timeout is 15 s, so 1 s here plus the earlyoom budget fits.
     /// </summary>
     public const int DefaultTimeoutMs = 1000;
 

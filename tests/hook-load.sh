@@ -19,7 +19,7 @@ DURATION=60 OUT="" REPORT=0
 URL=${SYSMON_URL:-http://127.0.0.1:8765/mcp}
 BIN=${SYSMON_BIN:-/usr/local/bin/sysmon-mcp}
 CONFIG=/etc/sysmon-mcp-hook.env
-LIMIT_MS=5000 # the clients stop waiting for a hook then
+LIMIT_MS=15000 # the clients stop waiting for a hook then: the timeout in deploy/hooks
 
 die() { echo "error: $*" >&2; exit 2; }
 while (($#)); do
@@ -70,7 +70,7 @@ report() {
 
   if ((slow >= LIMIT_MS)); then check FAIL "the slowest hook took $slow ms ($slow_what); the clients wait $LIMIT_MS ms"
   else check ok "the slowest hook took $slow ms ($slow_what)"; fi
-  if ((broken)); then check FAIL "$broken hooks did not end with exit code 0 (124: stopped after 15 s, 137 or 143: killed)"; fi
+  if ((broken)); then check FAIL "$broken hooks did not end with exit code 0 (124: stopped after 30 s, 137 or 143: killed)"; fi
 
   # A process can be killed twice (SIGTERM, then SIGKILL), and each may be explained.
   killed=$(sort -u "$OUT/kills.tsv" 2>/dev/null | wc -l)
@@ -150,7 +150,7 @@ declare -A INPUT=(
 hook() { # CLIENT pre|post
   local out rc=0 start kind=none pids="" rest err=""
   now; start=$NOW
-  out=$(env "${HOOK_ENV[@]}" timeout 15 "$BIN" --hook "$1" "$2-tool-use" "${HOOK_ARGS[@]}" <<<"${INPUT[$1/$2]}" 2>"$OUT/stderr") || rc=$?
+  out=$(env "${HOOK_ENV[@]}" timeout 30 "$BIN" --hook "$1" "$2-tool-use" "${HOOK_ARGS[@]}" <<<"${INPUT[$1/$2]}" 2>"$OUT/stderr") || rc=$?
   now
   if [[ $out == *'"permissionDecision":"deny"'* ]]; then kind=deny; elif [[ -n $out ]]; then kind=context; fi
   rest=$out
