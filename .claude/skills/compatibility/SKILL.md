@@ -31,8 +31,10 @@ commands in the hook files, and whether the new version reads the events of the 
 The script does not see the rest. Look for it in the diff:
 
 - **Breaking:** the same name with another meaning, unit or calculation; a setting that reads its value in another way or moves to another
-  file; kill events of an old `events.jsonl` that are not read any more (the script has only status and service events)
-- **Changed behaviour:** another default of a setting or threshold, another limit, a command that the hooks refuse or allow now
+  file; another default address (`DefaultListen` in `SysMonConfig.cs`; the script always sets its own); kill events of an old `events.jsonl`
+  that are not read any more (the script has only status and service events)
+- **Changed behaviour:** another default of a setting or threshold (not of the address), another limit, a command that the hooks
+  refuse or allow now
 
 ## 2. Change it without breaking
 

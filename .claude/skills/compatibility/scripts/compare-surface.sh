@@ -37,6 +37,9 @@ cat > "$tmp/schemas.jq" <<'EOF_JQ'
 def types: if has("anyOf") then [.anyOf[] | types[]] elif (.type | type) == "array" then .type else [.type // "any"] end;
 def values: (.enum // [] | .[] | select(. != null)), (.anyOf // [] | .[] | values);
 def properties: "type \(types - ["null"] | join(" or "))", "value \(values)", (select(types | index("null") | not) | "never null");
+# An argument may accept more than before, so each accepted type is a line of its own. A number includes the integers.
+def accepts: types | if index("any") then ["array", "boolean", "integer", "null", "number", "object", "string"] else . end
+  | if index("number") then . + ["integer"] else . end | unique[] | "accepts \(.)";
 def fields($path):
   (.required // []) as $always
   | (.anyOf // [] | .[] | fields($path)),
@@ -46,7 +49,7 @@ def fields($path):
 .result.tools[] | .name as $tool
 | "\($tool)\texists",
   (.inputSchema | (.required // []) as $needed | .properties // {} | to_entries[] | .key as $key | .value
-    | "\($tool)(\($key))\t\(properties, (select($needed | index($key) | not) | "optional"),
+    | "\($tool)(\($key))\t\(accepts, "value \(values)", (select($needed | index($key) | not) | "optional"),
         (to_entries[] | select(.key | IN("default", "minimum", "maximum")) | "\(.key) \(.value)"))"),
   (.outputSchema // {} | fields($tool))
 EOF_JQ
@@ -96,6 +99,8 @@ collect "$new" > "$tmp/new.tsv"
 echo "old: $("$old" --version)"
 echo "new: $("$new" --version)"
 awk -F '\t' '
+  # A new argument that is needed breaks every call that worked before.
+  function needed(name, tool) { tool = name; return sub(/\(.*/, "", tool) && (tool in old) && !((name "\toptional") in is) }
   # A lost tool or list is one line, not one for each of its fields.
   function inside(name, set) { while (sub(/(\.[^.[]*|\([^)]*\)|\[\])$/, "", name)) if (name in set) return 1; return 0 }
   FNR == 1 { file++ }
@@ -108,8 +113,9 @@ awk -F '\t' '
     for (n in lost) if (!inside(n, lost)) print "1 LOST     " n
     for (l in was) if (!(l in is)) { split(l, f, "\t"); if (f[1] in new) print "1 LOST     " f[1] ": " f[2] }
     for (n in before) if (n in after && before[n] != after[n]) print "2 CHANGED  " n " " before[n] " -> " after[n]
-    for (n in added) if (!inside(n, added)) print "3 NEW      " n
-    for (l in is) if (!(l in was)) { split(l, f, "\t"); if (f[1] in old && f[2] ~ /^(type|value) /) print "3 NEW      " f[1] ": " f[2] }
+    for (n in added) if (needed(n)) print "1 LOST     " n ": new and required, so calls without it fail"
+      else if (!inside(n, added)) print "3 NEW      " n
+    for (l in is) if (!(l in was)) { split(l, f, "\t"); if (f[1] in old && f[2] ~ /^(type|value|accepts) /) print "3 NEW      " f[1] ": " f[2] }
   }' "$tmp/old.tsv" "$tmp/new.tsv" | sort | cut -c3- | tee "$tmp/result"
 if grep -q '^LOST' "$tmp/result"; then echo "=> breaking"; exit 1; fi
 echo "=> nothing is lost"
