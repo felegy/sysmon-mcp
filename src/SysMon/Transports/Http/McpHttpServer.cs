@@ -28,7 +28,7 @@ public sealed record HttpServerOptions
     /// <summary>
     /// Enough for a burst: when clients connect faster than the server reads their requests, it must not drop them for new ones.
     /// A connection that has sent nothing costs about 20 KiB, and <see cref="MaxBodyBytesInFlight"/> limits the large bodies.
-    /// Not more: with 512, clients that send 1 MB requests without a pause took the service over the 128 MiB of its unit.
+    /// Not more: each one can hold a request and its receive buffer, and the unit allows 128 MiB for all of it.
     /// </summary>
     public int MaxConnections { get; init; } = 256;
 
@@ -44,7 +44,7 @@ public sealed record HttpServerOptions
 
     /// <summary>
     /// Request body bytes held at once across all connections (8 MiB). A request that would exceed it gets 503 with
-    /// Retry-After. Bodies up to <see cref="HttpRequestReader.FreeBodyBytes"/> do not count. Never less than one maximum body (1,000,000 bytes), so a single request always fits.
+    /// Retry-After. Bodies up to <see cref="HttpRequestReader.FreeBodyBytes"/> do not count. Never less than one maximum body, so a single request always fits.
     /// </summary>
     public long MaxBodyBytesInFlight { get; init; } = 8 * 1024 * 1024;
 

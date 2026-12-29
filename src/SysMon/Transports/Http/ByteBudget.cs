@@ -6,16 +6,16 @@ namespace SysMon.Transports.Http;
 /// Request body buffers: a shared cap on body bytes held at once, and a private pool the buffers come from.
 /// <list type="bullet">
 /// <item>The cap: a body buffer is allocated from Content-Length before the body arrives, so without it the connection
-/// limit times the body limit (64 x 1 MB) is reachable by any local client and drives the service to its MemoryMax.</item>
-/// <item>The pool: 1 MB arrays land on the large object heap, which the GC collects rarely, so even capped traffic
+/// limit times the body limit (256 x 64 KiB) is reachable by any local client and drives the service to its MemoryMax.</item>
+/// <item>The pool: arrays of 85 KB and more (up to 0.11.6 a body had up to 1 MB) land on the large object heap, which the GC collects rarely, so even capped traffic
 /// piled up tens of MB of garbage on the test VM. Pooled arrays are reused instead; the pool keeps at most a few arrays
 /// per size, so what it retains stays near the cap.</item>
 /// </list>
 /// </summary>
 public sealed class ByteBudget
 {
-    /// <summary>Covers the largest body (1,000,000 bytes rounds up to a 1 MiB array).</summary>
-    private const int MaxPooledArray = 1 << 20;
+    /// <summary>Covers the largest body.</summary>
+    private const int MaxPooledArray = 64 * 1024;
 
     private readonly ArrayPool<byte> _pool;
     private long _available;

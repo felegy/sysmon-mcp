@@ -856,16 +856,16 @@ public class McpHttpServerTests
     [Fact]
     public async Task Body_budget_answers_503_while_bodies_are_held_and_recovers()
     {
-        // Budget = one maximum body: a connection that announces 1,000,000 bytes and sends nothing holds all of it.
-        var options = Patient with { MaxBodyBytesInFlight = 1_000_000, BodyTimeout = TimeSpan.FromSeconds(30) };
+        // Budget = one maximum body: a connection that announces 65,536 bytes and sends nothing holds all of it.
+        var options = Patient with { MaxBodyBytesInFlight = 65_536, BodyTimeout = TimeSpan.FromSeconds(30) };
         await using var h = HttpHarness.Start(false, options: options);
         using (var holder = await h.ConnectAsync())
         {
-            await holder.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n{");
+            await holder.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 65536\r\n\r\n{");
 
             // Wait until the server has reserved the holder's body, with no other request in flight: a poll sent earlier
-            // could take its few bytes first, and the holder's 1,000,000 would then be the request that is rejected.
-            await h.WaitForBodyBytesInFlightAsync(1_000_000);
+            // could take its few bytes first, and the holder's 65,536 would then be the request that is rejected.
+            await h.WaitForBodyBytesInFlightAsync(65_536);
             var r = await h.SendAsync("POST", "/mcp", Pad(Discover, 20_000), HttpHarness.Modern("server/discover"));
             Assert.Equal(503, r.Status);
             Assert.Equal("1", r.Headers["Retry-After"]);
@@ -886,15 +886,15 @@ public class McpHttpServerTests
     public async Task Listen_stream_does_not_keep_its_body_reserved()
     {
         var body = Pad(ListenBody(), 20_000);
-        var options = Patient with { MaxBodyBytesInFlight = 1_000_000 };
+        var options = Patient with { MaxBodyBytesInFlight = 65_536 };
         await using var h = HttpHarness.Start(false, options: options);
         using var c = await h.ConnectAsync();
         await c.SendAsync(RawClient.Request("POST", "/mcp", body, HttpHarness.Modern("subscriptions/listen")));
         await c.ReadUntilAsync("acknowledged");
 
-        // With the listen's bytes still reserved this would not fit (budget 1,000,000 = one maximum body).
-        var big = Pad(Discover, 999_000);
-        Assert.InRange(big.Length, 990_000, 1_000_000);
+        // With the listen's bytes still reserved this would not fit (budget 65,536 = one maximum body).
+        var big = Pad(Discover, 65_000);
+        Assert.InRange(big.Length, 60_000, 65_536);
         var r = await h.SendAsync("POST", "/mcp", big, HttpHarness.Modern("server/discover"));
         Assert.Equal(200, r.Status);
     }

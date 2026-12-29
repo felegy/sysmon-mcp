@@ -18,6 +18,31 @@ public sealed class McpServerTests : IDisposable
     private static readonly string[] ToolOrder =
         ["health", "memory", "pressure", "zram", "load", "top_memory_processes", "earlyoom", "peaks", "disk", "containers", "events", "describe"];
 
+    [Theory]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"TEXT"}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"TEXT"}}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"TEXT"}}""")]
+    [InlineData("""{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"TEXT"}}}""")]
+    public void An_error_repeats_only_the_start_of_a_long_text(string json)
+    {
+        // The answer waits in memory until the client has read it, and each "<" takes six bytes there.
+        foreach (var ctx in new[] { Stdio, LegacyHttp(), ModernHttp("ping") })
+        {
+            var reply = Assert.IsType<Reply>(_rig.Send(json.Replace("TEXT", new string('<', 60_000), StringComparison.Ordinal), ctx));
+            Assert.InRange(reply.Body.Length, 1, 5_000);
+            using var doc = Json(reply);
+            Assert.True(doc.RootElement.TryGetProperty("error", out _));
+        }
+    }
+
+    [Fact]
+    public void A_quoted_text_is_cut_after_200_characters_and_not_inside_one()
+    {
+        Assert.Equal(new string('a', 200), Quote.Cut(new string('a', 200)));
+        Assert.Equal(new string('a', 200) + "…", Quote.Cut(new string('a', 201)));
+        Assert.Equal(new string('a', 199) + "…", Quote.Cut(new string('a', 199) + "😀"));
+    }
+
     // ---- modern ----
 
     [Fact]

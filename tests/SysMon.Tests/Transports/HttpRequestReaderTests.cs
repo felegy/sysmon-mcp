@@ -229,17 +229,17 @@ public class HttpRequestReaderTests
     }
 
     [Fact]
-    public async Task Content_length_limit_is_one_million()
+    public async Task Content_length_limit_is_64_kib()
     {
         var s = new DuplexStream();
-        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 1000001\r\n\r\n");
+        await s.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 65537\r\n\r\n");
         Assert.Equal(413, (await Read(s)).ErrorStatus);
 
         var ok = new DuplexStream();
-        await ok.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 1000000\r\n\r\n");
+        await ok.FeedAsync("POST /mcp HTTP/1.1\r\nContent-Length: 65536\r\n\r\n");
         var task = Read(ok, new HttpReaderOptions(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)));
-        await ok.FeedAsync(new byte[1_000_000]);
-        Assert.Equal(1_000_000, (await task).Request!.Body.Length);
+        await ok.FeedAsync(new byte[65_536]);
+        Assert.Equal(65_536, (await task).Request!.Body.Length);
     }
 
     [Fact]

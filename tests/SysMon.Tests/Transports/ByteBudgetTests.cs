@@ -32,11 +32,11 @@ public class ByteBudgetTests
     public void Large_buffers_are_reused_instead_of_allocated_again()
     {
         var b = new ByteBudget(8 * 1024 * 1024);
-        var first = b.TryRent(1_000_000)!;
+        var first = b.TryRent(65_536)!;
         var array = first.Buffer;
         first.Dispose();
 
-        using var second = b.TryRent(999_000)!;
+        using var second = b.TryRent(65_000)!;
         Assert.Same(array, second.Buffer);
     }
 

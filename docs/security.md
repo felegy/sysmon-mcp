@@ -20,7 +20,8 @@ What the service can and cannot do, how requests are checked, and its limits.
 
   | Limit | Value |
   |---|---|
-  | Request body | 1,000,000 bytes (413 above; chunked bodies get 411) |
+  | Request body | 64 KiB (413 above; chunked bodies get 411). Normal requests have a few KB; handling one takes a multiple of its size |
+  | Request text in an error | the first 200 characters |
   | Request headers | 16 KiB (431 above) |
   | Header deadline | 10 s for the whole header block (408), so trickling bytes does not hold a connection |
   | Body deadline / write timeout | 10 s / 5 s |

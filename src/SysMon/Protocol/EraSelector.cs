@@ -107,7 +107,7 @@ public static class EraSelector
 
     private static EraFail Mismatch(string header, string headerValue, string bodyValue) =>
         new(McpErrors.HeaderMismatch,
-            $"Header mismatch: {header} header value '{headerValue}' does not match body value '{bodyValue}'");
+            $"Header mismatch: {header} header value '{Quote.Cut(headerValue)}' does not match body value '{Quote.Cut(bodyValue)}'");
 
     private static EraFail Unsupported(string requested) =>
         new(McpErrors.UnsupportedProtocolVersion, "Unsupported protocol version", w =>
@@ -116,7 +116,7 @@ public static class EraSelector
             w.WriteStartArray("supported");
             foreach (var v in ProtocolVersions.All) w.WriteStringValue(v);
             w.WriteEndArray();
-            w.WriteString("requested", requested);
+            w.WriteString("requested", Quote.Cut(requested));
             w.WriteEndObject();
         });
 }
