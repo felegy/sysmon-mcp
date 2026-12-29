@@ -181,8 +181,7 @@ health sample; under pressure the sampling interval stretched from 1 s to 1 to 1
 
 `MemoryMax` test: 64 parallel clients, each posting a 1 MB body in a loop for 30 s, as the agent user. This was the
 worst load a local client can create within the per-request limits while the server took 64 connections (64 x 1 MB).
-It takes 256 now, with a receive buffer of 32 KiB each; the last rows were measured with 500 clients in a cgroup limited to
-128 MiB and without swap, for 10 s each.
+The table shows how the limits grew; the last part is about the systemd unit, where the .NET runtime behaves differently.
 
 | Server version and setting | Result |
 |---|---|
@@ -190,12 +189,25 @@ It takes 256 now, with a receive buffer of 32 KiB each; the last rows were measu
 | no body budget, `MemoryMax=16M` | all 4021 requests answered, slower; still swapping, no kill |
 | no body budget, `MemoryMax=16M`, `MemorySwapMax=0` | OOM-kill loop: 13 kills and restarts in 30 s, 343 of 6523 requests answered; `Restart=on-failure` brought it back each time within about 2 s |
 | 8 MiB body budget, `MemoryMax=64M` | 4781 answered, 104 got 503; peak still about 61 MB (anonymous memory: 1 MB arrays piling up on the large object heap), 10.5 MB swap peak |
-| 8 MiB body budget + pooled body buffers (current), `MemoryMax=64M` | 4769 answered, 86 got 503; peak **19 MB**, cap never reached, no swap; `health` answers in 10 to 40 ms during the load |
-| current, 64 connections that announce 1 MB and never send it | no memory growth (peak 19 MB) |
-| 256 connections, 500 clients posting 1 MB bodies | peak 40 to 43 MiB, no OOM kill |
-| 256 connections, 500 clients sending a client name of 1 MB (the worst load found) | peak 81 to 106 MiB, no OOM kill; v0.11.5 with 64 connections: 90 to 100 MiB |
-| 256 connections, 500 clients that send nothing, or half of an announced 1 MB body | peak 20 MiB, or 18 MiB |
-| for comparison: 512 connections and the default receive buffers, client name of 1 MB | OOM kill within seconds, 3 of 3 runs. Unread requests in the kernel count against `MemoryMax`, but not against the body budget |
+| 8 MiB body budget + pooled body buffers, `MemoryMax=64M` | 4769 answered, 86 got 503; peak **19 MB**, cap never reached, no swap; `health` answers in 10 to 40 ms during the load |
+| the same, 64 connections that announce 1 MB and never send it | no memory growth (peak 19 MB) |
+
+**The runtime does not see the limit of the unit** (issue #178). In a container with `--memory 128m` the .NET runtime keeps its heap
+below 75% of the limit. In the unit it does not: on a Kairos host the service had 17 GB of address space, as without a limit,
+instead of 1.2 GB. With requests of 1 MB, the limit up to v0.11.6, garbage then grew until the kernel killed the service: 100
+clients that sent a client name of 1 MB were enough on that host, and 16 in a test. So a container test with `--memory` alone says
+nothing about the unit. To imitate it, set a heap limit out of reach: `DOTNET_GCHeapHardLimit=40000000` (hex, 1 GiB).
+
+Peaks measured that way, 128 MiB without swap, 4 CPUs, clients that send without a pause for 7 s:
+
+| Request | 1 MB (v0.11.6), 100 clients | 128 KiB, 100 / 500 clients | 64 KiB (current), 100 / 500 clients |
+|---|---|---|---|
+| client name | OOM kill | 115 / 102 MiB | 60 to 71 / 58 to 77 MiB |
+| unknown resource uri, sent back in the error up to v0.11.6 | OOM kill | 76 / 122 MiB | 61 to 72 / 55 to 60 MiB |
+| many small JSON values | OOM kill | 35 / 48 MiB | 31 / 44 to 47 MiB |
+
+A baked `System.GC.HeapHardLimit` of 48 or 64 MiB does not replace the smaller requests: with 1 MB they ended in
+`OutOfMemoryException`, and many small JSON values could still end the process.
 
 Do not add `MemorySwapMax=0`: if the cap is ever reached, it turns swapping into a restart loop.
 

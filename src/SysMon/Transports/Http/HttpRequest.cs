@@ -24,11 +24,15 @@ public sealed record HttpReadResult(HttpRequest? Request, int ErrorStatus = 0, B
     public static HttpReadResult Fail(int status) => new((HttpRequest?)null, status);
 }
 
+/// <param name="MaxBodyBytes">
+/// Far more than a normal request needs (a few KB). Not more: handling a request takes a multiple of its size, and the .NET
+/// runtime does not see the memory limit of the systemd unit, so with 1 MB a few clients could get the service killed.
+/// </param>
 public sealed record HttpReaderOptions(
     TimeSpan HeaderTimeout,
     TimeSpan BodyTimeout,
     int MaxHeaderBytes = 16 * 1024,
-    int MaxBodyBytes = 1_000_000)
+    int MaxBodyBytes = 64 * 1024)
 {
     public static HttpReaderOptions Default { get; } = new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
 }

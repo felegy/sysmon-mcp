@@ -135,7 +135,7 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
         };
     }
 
-    private static Failure NotFound(string method) => new(McpErrors.MethodNotFound, $"Method not found: {method}");
+    private static Failure NotFound(string method) => new(McpErrors.MethodNotFound, $"Method not found: {Quote.Cut(method)}");
 
     // ---- method handlers -----------------------------------------------------------------------------------
 
@@ -227,7 +227,7 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
         }
 
         var tool = tools.Find(name);
-        if (tool is null) return new Failure(McpErrors.InvalidParams, $"Unknown tool: {name}");
+        if (tool is null) return new Failure(McpErrors.InvalidParams, $"Unknown tool: {Quote.Cut(name)}");
 
         byte[]? json = null;
         string? error = null;
@@ -291,11 +291,11 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
         {
             return new Failure(
                 modern ? McpErrors.InvalidParams : McpErrors.LegacyResourceNotFound,
-                $"Resource not found: {uri}",
+                $"Resource not found: {Quote.Cut(uri)}",
                 w =>
                 {
                     w.WriteStartObject();
-                    w.WriteString("uri", uri);
+                    w.WriteString("uri", Quote.Cut(uri));
                     w.WriteEndObject();
                 });
         }
@@ -413,7 +413,7 @@ public sealed class McpServer(ToolRegistry tools, HealthService health, string s
         return new RequestLog(era, version, method, name, clientVersion, errorCode);
     }
 
-    // An open stream keeps these texts, and a request may be 1 MB long. The log shows 200 characters; one more lets it mark the cut.
+    // An open stream keeps these texts, and a request may be 64 KiB long. The log shows 200 characters; one more lets it mark the cut.
     private const int MaxClientLength = 201;
 
     private static string? Cut(string? text) => text is { Length: > MaxClientLength } ? text[..MaxClientLength] : text;

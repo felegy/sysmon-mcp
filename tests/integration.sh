@@ -489,6 +489,30 @@ if ((GA_UP == 0 && GB_UP == 0)); then
   mpost tools/call '{"name":"peaks","arguments":{"window_s":60}}' peaks
   expect "gc budget: peaks reports max_server_rss_mib" 200 '.result.structuredContent.max_server_rss_mib > 0'
 fi
+# Large requests (#178): this server has no memory limit that the runtime could see, as in the systemd unit, which allows
+# 128 MiB. v0.11.6 sent a long uri back in the error, six bytes for each "<", and reached 182 to 209 MiB here (now 39 to 59).
+GC_LARGE_MIB=96
+start_big() { gc_start big "$1"; }
+big_hammer() { # COUNT: posts big.json, 100 at a time; prints the number of answers per status
+  curl -Zs --parallel-immediate --parallel-max 100 --max-time 20 -o /dev/null -w '%{http_code}\n' -H 'Content-Type: application/json' \
+    --data-binary "@$TMP/big.json" "http://127.0.0.1:$BIGPORT/mcp?[1-$1]" | sort | uniq -c | tr -s ' \n' ' '
+}
+if start_ready big BIGPORT start_big; then
+  BIGPID=$LAST_PID
+  printf '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"%s"}}' "$(head -c 60000 /dev/zero | tr '\0' '<')" >"$TMP/big.json"
+  codes=$(big_hammer 3000)
+  hwm=$(vm_mib VmHWM "$BIGPID" 2>/dev/null)
+  echo "      3000 requests of 60 KB, 100 at a time:${codes% }, VmHWM ${hwm:-?} MiB (limit $GC_LARGE_MIB MiB)"
+  if [[ -n $hwm ]] && ((hwm < GC_LARGE_MIB)); then
+    ok "large requests keep VmHWM under $GC_LARGE_MIB MiB"
+  else
+    bad "large requests keep VmHWM under $GC_LARGE_MIB MiB" "VmHWM=${hwm:-?} MiB"
+  fi
+  head -c 1000000 /dev/zero >"$TMP/big.json"
+  codes=$(big_hammer 200)
+  if [[ $codes == " 200 413 " ]]; then ok "requests of 1 MB get 413"; else bad "requests of 1 MB get 413" "answers:$codes"; fi
+  kill "$BIGPID" 2>/dev/null || true
+fi
 # Wait for these two only: earlier background jobs (the sd_notify listener, other servers) live until the cleanup trap.
 for p in "$GAPID" "$GBPID"; do kill "$p" 2>/dev/null || true; done
 wait "$GAPID" "$GBPID" 2>/dev/null || true
