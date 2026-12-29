@@ -28,6 +28,8 @@ bash deploy/kairos-bundle/check.sh
 - JSON is written and read without reflection, because of Native AOT. A new trim or AOT warning in the publish step is a failure.
 - The integration test needs the AOT binary: a JIT build fails the memory budget (40 MiB).
 - If the number of integration checks changes, correct it in `docs/development.md`.
+- Changed the hooks: `bash tests/hook-load.sh` runs them against a running service and needs no memory. It fails when nothing was `critical`, so
+  use a private server with `SYSMON_THRESHOLDS=ram_warn=100,ram_crit=99.99` and set `SYSMON_URL` and `SYSMON_BIN`.
 - Never run `tests/pressure.sh` here. It fills the memory until something is killed: only on the test VM, and only when the user asks.
 
 Report the numbers (tests passed, checks passed) and name what was skipped.
