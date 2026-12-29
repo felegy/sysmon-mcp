@@ -74,6 +74,9 @@ jobs:
       - name: Integration tests
         run: bash tests/integration.sh out/sysmon-mcp
 
+      - name: Check the needed C library
+        run: bash tests/glibc.sh out/sysmon-mcp
+
       # Static checks of the Kairos bundle (yip file shape, unit drift). yq is preinstalled on the runner.
       - name: Check the Kairos bundle
         if: matrix.arch == 'x64'
@@ -268,6 +271,8 @@ jobs:
           printed=$("${RUNNER_TEMP}/bundle-sysmon-mcp" --version)
           echo "$printed"
           [[ $printed == "sysmon-mcp ${version}+${SHA}" ]] || { echo "bundle --version is not 'sysmon-mcp ${version}+${SHA}'" >&2; exit 1; }
+          # It runs on the C library of the host, but another image than that of the tarball has built it.
+          bash tests/glibc.sh "${RUNNER_TEMP}/bundle-sysmon-mcp"
 
       - name: Push the bundle by digest
         id: push-bundle

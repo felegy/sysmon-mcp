@@ -13,6 +13,7 @@ dotnet build -c Release
 dotnet test -c Release --no-build
 dotnet publish src/SysMon/SysMon.csproj -c Release -r linux-x64 -o out/
 bash tests/integration.sh out/sysmon-mcp
+bash tests/glibc.sh out/sysmon-mcp
 bash deploy/kairos-bundle/check.sh
 ```
 
