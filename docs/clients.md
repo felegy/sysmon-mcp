@@ -89,6 +89,35 @@ To repeat it, use a local endpoint, an empty `COPILOT_HOME` or `CODEX_HOME` and 
 
 ### Client hooks, measured live
 
+#### v0.12.0: real memory pressure without earlyoom and swap
+
+Run on 2026-12-29 on an x64 Kairos host with 4 CPUs, 8 GB RAM, **no swap and no earlyoom**, with the released bundle:
+`tests/pressure.sh --hooks --containers 9 --mb 900 --duration 100`. Agents of Claude Code, Codex CLI and Copilot CLI were running. The test calls the
+hooks itself, with the installed settings; a live session did not take part.
+
+| Check | Result |
+|---|---|
+| Heavy commands at `critical` | the hook refused all 22 |
+| Processes that were killed | 12, all by the kernel. Each was explained once to both clients |
+| Service | not restarted, `health` answered every sample |
+| Slowest hook | **11.5 s**. 3 of 124 calls took longer than 5 s; half of them took up to 84 ms |
+
+The three slow calls were two pre hooks (11.5 s and 7.6 s) and one post hook (10.9 s). The installed files made the clients wait only 5 s,
+so in a live session the two refusals would have come too late, and the commands would have run. That is why they now wait 15 s. Tried with a
+hook that refuses a command after 8 s, with Claude Code 2.1.335 and Copilot CLI 1.0.129 and a local stand-in for the model API:
+
+| Timeout in the hook file | Both clients |
+|---|---|
+| 5 s | stop the hook and run the command |
+| 15 s | wait, and refuse the command |
+
+The whole machine stood still then: the test asks for `health` every second, and once two answers were 23 s apart. Without swap and
+earlyoom the kernel first drops the programs from memory and reads them from the disk again, and it kills late. The first `critical` came
+11 s before the first kill, with 9 % of the RAM available; the lowest value was 1.3 %. Five of the first six victims were agents and their
+helpers, not the containers that filled the memory. So on a machine without swap, earlyoom matters even more.
+
+Not comparable with the runs of v0.3.0 to v0.3.3 below, which had swap and earlyoom. A run with both is still to be done (#171).
+
 #### v0.11.5: forced states
 
 Runs on 2026-12-28 with Claude Code 2.1.335 (`claude -p`) and Copilot CLI 1.0.129 (`copilot -p`) on an 8 GB x64 Kairos host with

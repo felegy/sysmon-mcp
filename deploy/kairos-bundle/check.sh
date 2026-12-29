@@ -173,12 +173,12 @@ yq -p json -o json -e '
   (([.hooks[][].hooks[].command] | length) == 3) and
   ([.hooks[][].hooks[].command] | all_c(test("^/usr/local/bin/sysmon-mcp --hook claude (pre|post)-tool-use --config /etc/sysmon-mcp-hook[.]env$"))) and
   ((.hooks | keys | sort | join(",")) == "PostToolUse,PostToolUseFailure,PreToolUse") and
-  ([.hooks[][].matcher] | all_c(. == "*")) and ([.hooks[][].hooks[].timeout] | all_c(. > 0 and . <= 10))
+  ([.hooks[][].matcher] | all_c(. == "*")) and ([.hooks[][].hooks[].timeout] | all_c(. == 15))
 ' "$hooks_dir/claude-managed-settings.json" >/dev/null || fail "deploy/hooks/claude-managed-settings.json is invalid or off the expected shape"
 yq -p json -o json -e '
   (.version == 1) and ((.hooks | keys | sort | join(",")) == "postToolUse,preToolUse") and
   (([.hooks[][].bash] | length) == 2) and (([.hooks[][].bash] | all_c(test("^/usr/local/bin/sysmon-mcp --hook copilot (pre|post)-tool-use --config /etc/sysmon-mcp-hook[.]env$")))) and
-  ([.hooks[][].timeoutSec] | all_c(. > 0 and . <= 10)) and ([.hooks[][] | has("env")] | all_c(. == false))
+  ([.hooks[][].timeoutSec] | all_c(. == 15)) and ([.hooks[][] | has("env")] | all_c(. == false))
 ' "$hooks_dir/copilot-policy.json" >/dev/null || fail "deploy/hooks/copilot-policy.json is invalid or off the expected shape"
 ! grep -qiE 'token|bearer' "$hooks_dir"/*.json || fail "a hook config mentions a token: only the --config file may name the token file"
 echo "ok: hook configs"
